@@ -446,6 +446,9 @@ Size limits are inclusive, in bytes, and apply to regular files. A dry run skips
 archive object writes but can still read and compress source data; it is not
 necessarily fast. The archive-directory creation prompt still applies.
 
+The running counter shows source bytes processed for the current file in
+human-readable decimal units (B, KB, MB, GB, TB), with 1 KB = 1,000 bytes.
+
 To exclude names, put a file called `.erwtensoep` in a source directory:
 
 ```text

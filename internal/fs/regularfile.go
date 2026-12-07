@@ -8,6 +8,7 @@ import (
 	"io"
 	"josvisser.nl/erwtensoep/internal/utils"
 	"os"
+	"strings"
 	"sync"
 )
 
@@ -97,7 +98,7 @@ func (rf *RegularFile) blobifyReader(sb *Superblock, source io.Reader) (*Blob, e
 		if sb.sigReceived.Load() {
 			return nil, errors.New("signal received")
 		}
-		fmt.Printf("%d\r", countBytesRead)
+		fmt.Printf("%-12s\r", strings.ReplaceAll(humanize.Bytes(uint64(countBytesRead)), "kB", "KB"))
 		n, err := io.ReadFull(source, buf)
 		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 			return nil, err
