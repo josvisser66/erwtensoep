@@ -33,6 +33,9 @@ func RebuildSuperblock(options *Options) error {
 	if err := ensureStorage(options); err != nil {
 		return err
 	}
+	if storage.IsReadOnly(options.Storage) {
+		return storage.ErrReadOnly
+	}
 	sb := newSuperblock(options)
 	sb.fix("rebuilt_superblock.json")
 

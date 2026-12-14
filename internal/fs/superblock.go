@@ -49,6 +49,9 @@ type Superblock struct {
 }
 
 func (sb *Superblock) Write() error {
+	if err := sb.requireWritable(); err != nil {
+		return err
+	}
 	sw := utils.NewStopwatch("Writing the super block")
 	defer sw.Stop()
 
@@ -160,9 +163,12 @@ func GetSuperblock(options *Options) (sb *Superblock, err error) {
 		return nil, err
 	}
 	sbFile := "superblock.json.gz"
-	var fin io.ReadCloser
-	if fin, err = options.Storage.GetBlob(sbFile); err != nil {
+	fin, sourceKey, err := openStoredSuperblock(options.Storage)
+	if err != nil {
 		if os.IsNotExist(err) {
+			if storage.IsReadOnly(options.Storage) {
+				return nil, fmt.Errorf("read-only repository has no superblock; use fsck -n to inspect stored objects: %w", err)
+			}
 			fmt.Println("Creating new super block in", options.ArchiveDir)
 			sb = newSuperblock(options)
 		} else {
@@ -170,15 +176,20 @@ func GetSuperblock(options *Options) (sb *Superblock, err error) {
 		}
 	} else {
 		defer fin.Close()
-		var rdr *gzip.Reader
-
-		rdr, err = gzip.NewReader(fin)
-		if err != nil {
-			return nil, err
+		var rdr io.Reader = fin
+		if sourceKey == "superblock.json.gz" {
+			gz, err := gzip.NewReader(fin)
+			if err != nil {
+				return nil, err
+			}
+			defer gz.Close()
+			rdr = gz
 		}
-		defer rdr.Close()
 		if err = json.NewDecoder(rdr).Decode(&sb); err != nil {
 			return nil, err
+		}
+		if sb == nil {
+			return nil, fmt.Errorf("invalid null superblock in %s", sourceKey)
 		}
 
 		sb.readFromDisk = true
@@ -198,6 +209,9 @@ func (sb *Superblock) jsonWrite(baseDir, hash string, data interface{}) error {
 }
 
 func (sb *Superblock) dataWrite(baseDir, hash string, data []byte) error {
+	if err := sb.requireWritable(); err != nil {
+		return err
+	}
 	if sb.options.DryRun {
 		sb.totalBytesWritten += uint64(len(data))
 		return nil

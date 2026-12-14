@@ -51,6 +51,9 @@ func (sb *Superblock) RemoveVersions(selected map[string][]string) (int, error) 
 }
 
 func (sb *Superblock) removeVersions(selected map[string][]string) (int, int, error) {
+	if err := sb.requireWritable(); err != nil {
+		return 0, 0, err
+	}
 	entries := maps.Clone(sb.Entries)
 	var garbage []string
 	pathsRemoved, versionsRemoved := 0, 0

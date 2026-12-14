@@ -10,6 +10,8 @@ type Options struct {
 	MaxSize                  int64
 	SuperblockWriteThreshold int64
 	DryRun                   bool
-	// Storage is optional; when nil, ArchiveDir selects local or S3 storage.
+	ReadOnly                 bool
+	TarPrefix                string
+	// Storage is optional; when nil, ArchiveDir selects local, tar or S3 storage.
 	Storage storage.Backend
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/spf13/pflag"
+	"josvisser.nl/erwtensoep/internal/storage"
 )
 
 // The last -f or -i wins, including within combined flags such as -fi.
@@ -47,6 +48,9 @@ func (s *archiveShell) rm(args []string) error {
 	f.Lookup("interactive").NoOptDefVal = "true"
 	if err := s.parseFlags(f, args, "rm [-rRfiv] [--all-versions] PATH... (choose versions when multiple are saved; -f/-i: last wins)"); err != nil {
 		return err
+	}
+	if s.sb.ReadOnly() {
+		return storage.ErrReadOnly
 	}
 	force := promptMode == "force"
 	if f.NArg() == 0 {

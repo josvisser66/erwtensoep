@@ -193,7 +193,7 @@ func (b *S3Backend) BlobSize(key string) (int64, error) {
 
 // listPhysical returns exact physical keys relative to the archive prefix.
 // Always retain the prefix's slash boundary: archive/ must not match archive-old/.
-func (b *S3Backend) listPhysical(prefix string, fn func(string) error) error {
+func (b *S3Backend) listPhysical(prefix string, fn func(string, *int64) error) error {
 	requestPrefix := b.prefix + prefix
 	input := &s3.ListObjectsV2Input{Bucket: &b.bucket, Prefix: &requestPrefix}
 	tokens := make(map[string]bool)
@@ -206,7 +206,7 @@ func (b *S3Backend) listPhysical(prefix string, fn func(string) error) error {
 			if object.Key == nil || !strings.HasPrefix(*object.Key, requestPrefix) {
 				return fmt.Errorf("S3 listing returned an object outside the requested prefix")
 			}
-			if err := fn(strings.TrimPrefix(*object.Key, b.prefix)); err != nil {
+			if err := fn(strings.TrimPrefix(*object.Key, b.prefix), object.Size); err != nil {
 				return err
 			}
 		}
@@ -243,7 +243,7 @@ func (b *S3Backend) ListBlobs(prefix string, fn func(string) error) error {
 		prefix += "/"
 	}
 	var keys []string
-	if err := b.listPhysical(prefix, func(physical string) error {
+	if err := b.listPhysical(prefix, func(physical string, _ *int64) error {
 		if key, ok := canonicalS3Object(physical); ok {
 			keys = append(keys, key)
 		}
@@ -263,7 +263,7 @@ func (b *S3Backend) ListBlobs(prefix string, fn func(string) error) error {
 func (b *S3Backend) InspectArchive() (*Inventory, error) {
 	result := &Inventory{}
 	for _, section := range []string{"blocks/", "blobs/", "entries/"} {
-		if err := b.listPhysical(section, func(physical string) error {
+		if err := b.listPhysical(section, func(physical string, _ *int64) error {
 			if key, ok := canonicalS3Object(physical); ok {
 				result.Objects = append(result.Objects, key)
 			} else {

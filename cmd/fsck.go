@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"josvisser.nl/erwtensoep/internal/fs"
+	"josvisser.nl/erwtensoep/internal/storage"
 )
 
 func init() {
@@ -36,6 +37,9 @@ func init() {
 var errFSCKUnrepaired = errors.New("archive has unrepaired discrepancies")
 
 func runFSCK(options *fs.Options, in io.Reader, out, progressOut io.Writer, yes, no, verbose bool) error {
+	if yes && (options.ReadOnly || storage.IsReadOnly(options.Storage) || storage.IsTarArchive(options.ArchiveDir)) {
+		return fmt.Errorf("fsck --yes requires write access: %w", storage.ErrReadOnly)
+	}
 	lastPhase := ""
 	lastCount := 0
 	lastTotal := 0
@@ -59,6 +63,9 @@ func runFSCK(options *fs.Options, in io.Reader, out, progressOut io.Writer, yes,
 	}
 	if err != nil {
 		return err
+	}
+	if report.ReadOnly() {
+		no = true
 	}
 	if len(report.Issues) == 0 {
 		fmt.Fprintf(out, "Archive is consistent: %d entries, %d blobs, %d blocks.\n", report.Entries, report.Blobs, report.Blocks)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"josvisser.nl/erwtensoep/internal/tarutil"
 	"os"
 	"path"
 	"reflect"
@@ -32,19 +33,7 @@ func tarRegular(h *tar.Header) bool {
 }
 
 func tarPath(name string, directory bool) (string, error) {
-	if name == "" || path.IsAbs(name) || strings.ContainsRune(name, 0) {
-		return "", fmt.Errorf("unsafe tar member path %q", name)
-	}
-	for _, part := range strings.Split(name, "/") {
-		if part == ".." {
-			return "", fmt.Errorf("unsafe tar member path %q", name)
-		}
-	}
-	clean := path.Clean(name)
-	if clean == "." && !directory {
-		return "", fmt.Errorf("invalid tar file path %q", name)
-	}
-	return clean, nil
+	return tarutil.Path(name, directory)
 }
 
 func tarStats(h *tar.Header) FileStats {

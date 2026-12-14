@@ -33,6 +33,7 @@ type CheckReport struct {
 	sb            *Superblock
 	original      []byte
 	hadSuperblock bool
+	indexKey      string
 	newEntries    map[string]Entry
 	remove        map[string]bool
 	invalidPaths  []string
@@ -59,7 +60,8 @@ type checkIndex struct {
 
 func (r *CheckReport) readIndex() (*checkIndex, error) {
 	index := &checkIndex{}
-	data, err := readRawObject(r.sb.storage, "superblock.json.gz")
+	reader, key, err := openStoredSuperblock(r.sb.storage)
+	r.indexKey = key
 	if errors.Is(err, os.ErrNotExist) {
 		r.add("missing", "superblock.json.gz", "archive index is absent", "rebuild from valid stored objects")
 		return index, nil
@@ -67,30 +69,39 @@ func (r *CheckReport) readIndex() (*checkIndex, error) {
 	if err != nil {
 		return nil, err
 	}
+	data, err := io.ReadAll(reader)
+	if err := errors.Join(err, reader.Close()); err != nil {
+		return nil, err
+	}
 	r.original, r.hadSuperblock = data, true
 	var fields map[string]json.RawMessage
-	gz, err := gzip.NewReader(bytes.NewReader(data))
-	if err == nil {
-		err = decodeCheckedJSON(gz, &fields)
-		_ = gz.Close()
+	if key == "superblock.json" {
+		err = decodeCheckedJSON(bytes.NewReader(data), &fields)
+	} else {
+		var gz *gzip.Reader
+		gz, err = gzip.NewReader(bytes.NewReader(data))
+		if err == nil {
+			err = decodeCheckedJSON(gz, &fields)
+			_ = gz.Close()
+		}
 	}
 	if err != nil || fields == nil {
-		r.add("corrupt", "superblock.json.gz", fmt.Sprintf("unreadable index: %v", err), "rebuild from valid stored objects")
+		r.add("corrupt", key, fmt.Sprintf("unreadable index: %v", err), "rebuild from valid stored objects")
 		return index, nil
 	}
 	// Do not rewrite an archive produced by an unsupported future format.
 	if err := json.Unmarshal(fields["version"], &r.sb.Version); err == nil && r.sb.Version != 0 {
 		return nil, fmt.Errorf("unsupported archive version %d", r.sb.Version)
 	} else if err != nil {
-		r.add("corrupt", "superblock.json.gz", "invalid or missing format version", "rebuild version 0 index")
+		r.add("corrupt", key, "invalid or missing format version", "rebuild version 0 index")
 		r.sb.Version = 0
 	}
 	if err := json.Unmarshal(fields["generation"], &r.sb.Generation); err != nil || r.sb.Generation < 0 || r.sb.Generation == int(^uint(0)>>1) {
 		r.sb.Generation = 0
-		r.add("corrupt", "superblock.json.gz", "invalid generation", "reset generation")
+		r.add("corrupt", key, "invalid generation", "reset generation")
 	}
 	if err := json.Unmarshal(fields["last_update"], &r.sb.LastUpdate); err != nil {
-		r.add("corrupt", "superblock.json.gz", "invalid last-update timestamp", "replace timestamp")
+		r.add("corrupt", key, "invalid last-update timestamp", "replace timestamp")
 	}
 	for _, section := range []struct {
 		name string
@@ -99,7 +110,7 @@ func (r *CheckReport) readIndex() (*checkIndex, error) {
 		{"entries", &index.entries}, {"blobs", &index.blobs}, {"blocks", &index.blocks},
 	} {
 		if err := json.Unmarshal(fields[section.name], section.dst); err != nil || string(fields[section.name]) == "null" {
-			r.add("corrupt", "superblock.json.gz/"+section.name, "invalid index section", "rebuild section from disk")
+			r.add("corrupt", key+"/"+section.name, "invalid index section", "rebuild section from disk")
 		}
 	}
 	return index, nil
@@ -245,7 +256,7 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 	indexedEntries := make(map[string]Entry)
 	for name, versions := range index.entries {
 		if len(versions) == 0 {
-			r.add("index mismatch", "superblock.json.gz/entries/"+name, "empty version group", "remove empty group")
+			r.add("index mismatch", r.indexKey+"/entries/"+name, "empty version group", "remove empty group")
 		}
 		for id, raw := range versions {
 			entry, err := parseCheckedEntry(raw, id)
@@ -412,10 +423,15 @@ func (r *CheckReport) recoverBlobs(entries map[string]Entry) error {
 	return nil
 }
 
+func (r *CheckReport) ReadOnly() bool { return r.sb.ReadOnly() }
+
 // Repair applies the reviewed plan, preserves the old superblock, and writes a
 // complete replacement index. Failures are reported; no repair is called clean
 // if object deletion or directory pruning fails.
 func (r *CheckReport) Repair() error {
+	if err := r.sb.requireWritable(); err != nil {
+		return err
+	}
 	if r.blocked != nil {
 		return r.blocked
 	}

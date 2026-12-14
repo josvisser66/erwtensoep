@@ -143,6 +143,9 @@ func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int,
 }
 
 func (sb *Superblock) Merge(srcDir string) (changes int, errors int, err error) {
+	if err := sb.requireWritable(); err != nil {
+		return 0, 1, err
+	}
 	sw := utils.NewStopwatch(fmt.Sprintf("Merging of %s", srcDir))
 	defer sw.Stop()
 

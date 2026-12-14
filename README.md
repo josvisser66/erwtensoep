@@ -24,12 +24,47 @@ erwtensoep -a s3://your-bucket/erwtensoep/work \
 The endpoint is required, including for AWS. `--endpoint_url` is an alias;
 the JSON configuration key is `endpoint_url`. AWS, IDrive e2, Backblaze B2,
 Wasabi, and other compatible services use the same backend with their own
-endpoint and credentials. Buckets must already exist. All archive commands
-work with the S3 location, including `cli`, `stats`, and `fsck`.
+endpoint and credentials. Buckets must already exist. Archive commands work
+with the S3 location, including `cli`, `stats`, `fsck`, and `compare`.
 
 See [S3 setup and provider examples](docs/user-manual.md#use-s3-compatible-storage)
 and the [sample S3 configuration](erwtensoep-s3.json). Credentials are not stored
 in the configuration or archive.
+
+## Read-only repositories and tar storage
+
+Use `--read-only` to protect a local or S3 repository from changes:
+
+```sh
+erwtensoep --read-only -a /path/to/archive cli
+erwtensoep --read-only -a /path/to/archive fsck
+```
+
+An existing `.tar` file can itself be the repository. Tar repositories are
+always read-only, with automatic selection from the filename:
+
+```sh
+erwtensoep -a /Volumes/S4/tmp/archive.DeepSpaceX.tar cli
+erwtensoep -a /Volumes/S4/tmp/archive.DeepSpaceX.tar stats
+erwtensoep -a /path/to/archive.tar restore --latest -o /path/to/output '*'
+erwtensoep -a /path/to/archive.tar fsck -n
+```
+
+The tar must contain repository storage files, including the superblock and
+`blocks`, `blobs`, and `entries`. Its headers are indexed once per command;
+object contents are read directly by offset without extraction. Both current
+`superblock.json.gz` and legacy `superblock.json` indexes are supported. The tar
+container must be uncompressed; its stored objects retain their normal gzip
+compression. Use `--storage-backend tar` for filenames without a tar suffix and
+`--tar-prefix` to override enclosing-directory detection.
+
+On any read-only repository, `merge`, `rm`, `rebuild`, and `fsck -y` fail before
+opening the repository or prompting. Interactive `rm` is also denied. `fsck`
+automatically checks without offering repairs; restore still writes its output
+to the requested destination. The storage API independently rejects writes,
+deletions, and repair operations. `--read-only=false` can override configuration
+for local/S3 storage, but cannot make a tar repository writable. See the
+[tar repository instructions](docs/user-manual.md#use-a-tar-file-as-a-read-only-repository).
 
 ## Merging tar archives
 
@@ -63,6 +98,28 @@ local and S3 archive destinations support tar imports. See the
 [tar import task](docs/user-manual.md#import-files-from-tar-archives) for details.
 
 ## Checking and repairing an archive
+
+To compare two repositories, supply directories, tar files, or S3 locations
+in either position:
+
+```sh
+erwtensoep compare /path/to/archive /path/to/archive.tar
+erwtensoep -a /path/to/archive compare -v /path/to/other-archive
+erwtensoep compare --shallow first.tar second.tar.gz
+```
+
+`compare` reports files only on the left, files only on the right, and
+different contents, sizes, types, or symlink targets. It compares physical
+files, including all blocks, blobs, entries, superblocks, backups, and unindexed
+objects, without loading the index or extracting anything. Full comparison uses
+SHA-256 of stored bytes; `--shallow` skips content hashing. Tar and gzip-compressed
+tar inputs are supported. A containing directory prefix is detected automatically;
+use `--tar-prefix=.` for unwrapped contents, or `--left-tar-prefix` and
+`--right-tar-prefix` for different enclosing directories. Directory records,
+permissions, ownership, and timestamps are ignored. The comparison is always
+read-only; use `fsck` separately for internal integrity checks. Keep both inputs
+idle. Differences and incomplete checks exit nonzero. See the
+[`compare` reference](docs/user-manual.md#compare-left-right).
 
 ```sh
 erwtensoep --archive-dir /path/to/archive fsck       # Report, then ask to repair

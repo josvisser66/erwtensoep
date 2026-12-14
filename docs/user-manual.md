@@ -2,7 +2,8 @@
 
 [README](../README.md) · [Technical manual](technical-manual.md)
 
-erwtensoep stores files in a local directory or S3-compatible object storage.
+erwtensoep stores files in a local directory or S3-compatible object storage,
+and can open a tar copy of a repository for read-only access.
 It keeps saved versions,
 shares identical file contents and data blocks, and compresses stored objects
 with gzip. You can merge source directories or tar contents, browse archived files, restore
@@ -43,8 +44,10 @@ erwtensoep --archive-dir ARCHIVE SUBCOMMAND [OPTIONS] [ARGUMENTS...]
 
 | Global option | Meaning |
 | --- | --- |
-| `-a`, `--archive-dir LOCATION` | Local directory or `s3://bucket/prefix`. Required for archive operations unless configured. |
-| `--storage-backend NAME` | `auto` by default: local paths use local storage and S3 URLs use S3. Also accepts `local`, `s3`, and temporary `memory`. An S3 URL selects S3 even with the older `local` setting; `memory` cannot be combined with an S3 URL. |
+| `-a`, `--archive-dir LOCATION` | Local directory, existing tar repository file, or `s3://bucket/prefix`. Required for archive operations unless configured. |
+| `--storage-backend NAME` | `auto` by default: directories use local storage, tar filenames select read-only tar storage, and S3 URLs use S3. Also accepts `local`, `tar`, `s3`, and temporary `memory`. S3 URLs and tar filenames override the older `local` setting; a directory ending in `.tar` still uses local storage. |
+| `--read-only` | Treat any repository as read-only. Write commands fail before repository access; interactive removal and repairs are also denied. Tar repositories are always read-only. |
+| `--tar-prefix PREFIX` | Enclosing repository directory inside a tar. Default: detect from the first member; `.` disables prefix removal. |
 | `--endpoint-url URL`, `--endpoint_url URL` | S3 provider's service endpoint. Required for S3, including AWS. |
 | `--region REGION` | S3 signing region. Defaults to `AWS_REGION`, then `AWS_DEFAULT_REGION`, then `us-east-1`. |
 | `-h`, `--help` | Help for the selected command. |
@@ -56,7 +59,7 @@ human-readable sizes.
 ## Understand archive paths and versions
 
 The archive location contains erwtensoep's storage objects. Its physical
-directory layout or S3 object keys are separate from the file paths displayed
+directory layout, tar members, or S3 object keys are separate from the file paths displayed
 when browsing.
 
 Merging `/home/alice/work` stores `/home/alice/work/documents/notes.txt` as
@@ -258,8 +261,8 @@ erwtensoep -a "$HOME/archives/work" ls
 
 Keep local archives outside the source tree. If the archive directory does not
 exist, ordinary archive commands offer to create it; answer `y` or `yes`.
-Creating it in advance avoids that prompt. `fsck` requires an existing directory
-and never creates one.
+Creating it in advance avoids that prompt. `fsck` requires existing storage.
+`compare` never creates either input. `--read-only` also disables creation.
 
 Run the same merge again to add changed or new files:
 
@@ -357,7 +360,8 @@ does not create buckets, list all buckets, or manage provider policies. A
 missing bucket, invalid credentials, and access-denied responses are errors;
 they are not treated as corrupt data to delete.
 
-All archive commands use the same data format in S3. Keys under the chosen
+S3 archive commands use the same data format. `compare` accepts S3 on either
+side alongside local directories and tar files. Keys under the chosen
 prefix retain the local archive's layout; for example, the index is
 `erwtensoep/work/superblock.json.gz`. S3 has no real directories, so removing
 objects leaves no empty directories to prune. `fsck` can remove invalid keys
@@ -378,6 +382,80 @@ S3 usage differs from local disk usage:
 - Use only one archive writer at a time. S3 does not add an
   archive lock or make a multi-object update transactional. Keep it idle during
   `fsck` and `rebuild` as with local storage.
+
+### Use a tar file as a read-only repository
+
+Pass an existing tar of a repository as the archive location:
+
+```sh
+erwtensoep -a /Volumes/S4/tmp/archive.DeepSpaceX.tar cli
+erwtensoep -a /path/to/archive.tar ls
+erwtensoep -a /path/to/archive.tar stats
+erwtensoep -a /path/to/archive.tar restore --latest -o /path/to/output '*'
+erwtensoep -a /path/to/archive.tar verify
+erwtensoep -a /path/to/archive.tar fsck -nv
+```
+
+`auto` (and the older `local` setting) recognizes tar filenames. Select
+`--storage-backend tar` explicitly for a filename without a tar suffix.
+A directory whose name ends in `.tar` remains a local directory repository.
+Tar storage requires an existing regular file; it never creates an archive.
+
+The tar contains the physical repository: its superblock and stored blocks,
+blobs, and entries in their usual fan-out layout. The containing directory
+prefix is detected as with `compare`; use `--tar-prefix=.` for unwrapped
+contents or `--tar-prefix=some/directory` for an explicit prefix. Paths outside
+the selected prefix, unsafe paths, duplicate file members, damaged headers,
+truncated payloads, and non-padding trailing data are errors.
+
+Only uncompressed tar containers support direct access. Decompress a `.tar.gz`
+or `.tgz` container before opening it as a repository. Objects inside the tar
+retain their usual gzip compression. Hard links resolve to regular members;
+symlinks and special files in the storage layout are never followed and are
+reported by `fsck`. Sparse tar members are unsupported. Directory records are
+ignored, so tar storage has no empty-directory repair work.
+
+Headers are scanned once per command to build an in-memory offset index. The
+scan skips payloads by seeking, prints progress on stderr, and does not extract
+files or create a sidecar index. Objects are read directly from the tar as
+needed. Large tars can take several minutes to index; an interactive `cli`
+session reuses its index. Keep the tar unchanged during use. Replacing or
+modifying it is detected when objects are opened or the inventory is listed.
+
+The current `superblock.json.gz` is preferred. Read-only repositories also
+support legacy `superblock.json` when the compressed index is absent; a corrupt
+compressed index does not silently fall back. Browsing a repository without
+either index fails; `fsck -n` can still inspect its stored objects.
+
+### Protect a repository with read-only mode
+
+Use `--read-only` with local or S3 repositories. The setting also works as
+`"read-only": true` in global or command-specific configuration.
+
+```sh
+erwtensoep --read-only -a /path/to/archive cli
+erwtensoep --read-only -a /path/to/archive fsck
+```
+
+`merge` (including `--dry-run`), top-level `rm`, `rebuild`, and `fsck -y` fail
+before opening or indexing the repository, accessing S3, or prompting to create
+storage. The interactive command dispatcher checks each command's write-access
+requirement before argument expansion or running its handler. `rm` is the current
+write command; it fails before selecting versions or confirming removal.
+`help rm` and `rm --help` remain available, as do navigation and read commands.
+`fsck` automatically runs as check-only and never asks to apply repairs; it
+exits nonzero if discrepancies remain. Reads, statistics, verification and
+restore are available. Restore writes to its chosen output directory, and
+interactive history retains its normal host-file behavior.
+
+Protection is enforced by the repository API as well as the commands: object
+writes, deletions, index writes, rebuilds, merges, removals, and fsck repairs
+return a read-only error. Missing repositories are never created in this mode.
+`--read-only=false` overrides a configured setting for writable backends. Tar
+storage remains intrinsically read-only regardless of that flag. To change a
+tar repository, extract it to a local directory. If it has only the legacy
+`superblock.json`, first gzip that index into `superblock.json.gz` before using
+writable commands; legacy-index fallback is limited to read-only access.
 
 ### Import files from tar archives
 
@@ -660,10 +738,10 @@ Edit or merge settings into your home configuration as appropriate:
 Explicit command-line flags override configuration. A command's section
 overrides top-level configuration; top-level values override built-in defaults.
 Values only apply where the command has a corresponding flag. Recognized
-command sections are `merge`, `ls`, `cli`, `rm`, `restore`, `verify`, `fsck`,
+command sections are `merge`, `ls`, `cli`, `rm`, `restore`, `verify`, `compare`, `fsck`,
 `stats`, `rebuild`, `hello`, and `recipe`.
 
-The usable settings are `archive-dir`, `storage-backend`, `endpoint_url`, `region`,
+The usable settings are `archive-dir`, `storage-backend`, `read-only`, `tar-prefix`, `endpoint_url`, `region`,
 `min-size`, `max-size`,
 `dry-run`, `sb-write-threshold`, `output-dir`, and `shallow`. JSON sizes are
 integer byte counts, not strings such as `100MB`. Paths are used literally:
@@ -776,6 +854,85 @@ Progress is printed without a verbosity flag. Missing, unreferenced, or corrupt
 objects are reported, and the command exits nonzero on failure. This command
 does not offer repair or perform fsck's content-hash and metadata validation.
 It depends on loading the existing index; use `fsck` if that fails.
+
+### `compare [LEFT] RIGHT`
+
+Compare the physical storage of two repositories. Either location can be a
+local directory, tar file, gzip-compressed tar, or `s3://bucket/prefix`.
+Supply both locations as arguments, or select `LEFT` with `-a` /
+`--archive-dir` or configuration and provide only `RIGHT`. Do not provide both
+a positional left location and `-a`.
+
+```sh
+erwtensoep compare -v /Volumes/S4/archive.DeepSpaceX /Volumes/S4/tmp/archive.DeepSpaceX.tar
+erwtensoep -a /path/to/archive compare /path/to/other-archive
+erwtensoep compare --shallow first.tar second.tar.gz
+erwtensoep compare /path/to/archive s3://bucket/backup \
+  --endpoint-url https://s3.us-east-1.amazonaws.com --region us-east-1
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--shallow` | Compare names, types, sizes and symlink targets without hashing file contents. Same-sized changes will not be detected. |
+| `-v`, `--verbose` | Print scan progress to stderr about every two seconds, with comma-separated path counts and file bytes scaled in binary units (Ki, Mi, Gi, Ti). |
+| `--tar-prefix PREFIX` | Remove this enclosing directory from tar member names on either side. Use `.` for no prefix; the default detects each input's prefix from its first member. |
+| `--left-tar-prefix PREFIX` | Override `--tar-prefix` for the left input only. |
+| `--right-tar-prefix PREFIX` | Override `--tar-prefix` for the right input only. |
+| `--storage-backend BACKEND` | Select the left backend: `auto`, `local`, `tar`, or `s3`. |
+| `--right-backend BACKEND` | Select the right backend; defaults to `auto` independently of the left. |
+| `--endpoint-url URL`, `--region REGION` | S3 endpoint and signing region, shared by both sides unless overridden below. |
+| `--right-endpoint-url URL`, `--right-region REGION` | Override the S3 endpoint and signing region for the right input. |
+
+Both S3 inputs use the environment credentials described in the
+[S3 setup instructions](#use-s3-compatible-storage). Comparison requires only
+list/read permissions. Unlike direct tar repository browsing, comparison also
+supports gzip containers and recognizes local regular files regardless of
+their filename suffix.
+
+Auto-detection accepts `archive-name/blocks/...` and unwrapped `./blocks/...`
+or `blocks/...`. A leading directory other than `blocks`, `blobs`, or `entries`
+is assumed to wrap the repository. For ambiguous layouts or multiple enclosing
+directories, specify `--tar-prefix` or the individual side's prefix flag.
+Members outside the selected prefix are errors rather than silently excluded.
+
+Every physical file participates, including all saved entry, blob and block
+objects, unindexed or oddly placed files, old superblocks, and backups. The
+command does not load or validate the superblock and does not compare restored
+source files. Full mode compares SHA-256 hashes of the exact stored bytes:
+recompressing an object can produce a difference even if its decoded data is
+unchanged. Use `fsck -n` separately to validate internal archive integrity.
+
+Directory records (including empty directories), permissions, ownership,
+timestamps, and extended attributes are ignored. A file opposite a directory
+is reported as present only on the file's side. Symlinks are compared by their
+literal target and never followed. Tar hard links resolve to the contents of
+their regular-file target, including forward references. Duplicate file paths
+and unsupported special members are reported as discrepancies. Unsafe member
+paths, invalid hard links, truncated payloads, gzip checksum failures, and
+non-padding data after the tar end marker fail the check.
+
+Output lists `[left only]`, `[right only]`, and `[different]` paths, plus
+side-specific duplicate or unsupported member reports, followed by counts and
+the comparison mode. Exit status is zero only for a completed
+comparison with no discrepancies; a shallow success explicitly says file
+contents were not checked. Files are never extracted, repaired, or changed,
+and missing inputs are never created. Keep both inputs idle throughout the check.
+
+The progress `paths` count measures visited physical filesystem entries, tar
+members, or S3 objects on the named side; it resets when the other side starts.
+It includes directory records where present, so it can exceed the final file
+count. It does not count original source paths or saved file versions in the
+superblock. File bytes are the accumulated regular-file payload sizes, scaled
+in binary units; tar hard-link aliases do not add payload bytes.
+
+Full mode reads every regular file on both sides, including unmatched files.
+Plain tar payloads can be skipped by seeking in shallow mode; gzip inputs still
+require decompression. Shallow S3 comparison uses listed sizes without
+downloading objects. S3 keys retain their exact physical layout, including
+unindexed or misplaced objects; only current objects under the selected prefix
+are compared. Memory grows with the number of file paths on both sides, not
+their contents. Large repositories can take substantial time even in shallow
+mode because all directory entries, tar headers, and S3 listings must be visited.
 
 ### `fsck`
 

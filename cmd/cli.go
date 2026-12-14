@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/pflag"
 	"golang.org/x/term"
 	"josvisser.nl/erwtensoep/internal/fs"
+	"josvisser.nl/erwtensoep/internal/storage"
 )
 
 func init() { rootCmd.AddCommand(cliCmd) }
@@ -102,7 +103,7 @@ const shellHelp = `Commands (use COMMAND --help for flags):
   cat [-nbsET] [--latest] FILE...  Print file contents
   more [-s] [-n LINES] [+LINE] [--latest] FILE...  Page through file contents
   du [-ahskbmc] [-d DEPTH] [--latest] [PATH...]  Show uncompressed sizes
-  rm [-rRfiv] [--all-versions] PATH...  Choose saved versions to remove
+  rm [-rRfiv] [--all-versions] PATH...  Remove saved versions (requires write access)
   help [COMMAND]         Show help
   exit, quit             Leave the shell (EOF also exits)
 
@@ -132,7 +133,45 @@ enter numbers/ranges, all, Enter to skip, or q to cancel the command.
 removals. -r/-R includes directory contents; -f skips missing paths, removes all
 versions without prompts; -v lists removals. Other commands leave the
 archive unchanged. Shared file data is retained while another entry needs it.
+Read-only repositories, including tar repositories, block write commands before
+argument expansion or confirmation. Help for these commands remains available.
 `
+
+// Register repository access requirements alongside each command's handler.
+// Navigation changes shell state only and does not require repository writes.
+type shellCommand struct {
+	run           func(*archiveShell, []string) error
+	requiresWrite bool
+}
+
+var shellCommandHandlers = map[string]shellCommand{
+	"cd":       {run: (*archiveShell).cd},
+	"pwd":      {run: (*archiveShell).pwd},
+	"ls":       {run: (*archiveShell).ls},
+	"versions": {run: (*archiveShell).versions},
+	"cat":      {run: (*archiveShell).cat},
+	"more":     {run: (*archiveShell).more},
+	"du":       {run: (*archiveShell).du},
+	"rm":       {run: (*archiveShell).rm, requiresWrite: true},
+}
+
+// A help request may reach a write command's flag parser, which returns before
+// its handler performs work. Respect -- and the last explicit boolean value;
+// a file operand named --help must not bypass the access check.
+func shellHelpRequested(words []shellWord) bool {
+	help := false
+	for _, word := range words {
+		switch word.text {
+		case "--":
+			return help
+		case "--help", "--help=true":
+			help = true
+		case "--help=false":
+			help = false
+		}
+	}
+	return help
+}
 
 func (s *archiveShell) execute(line string) error {
 	words, err := splitShellWords(line)
@@ -140,6 +179,10 @@ func (s *archiveShell) execute(line string) error {
 		return err
 	}
 	name := words[0].text
+	command, known := shellCommandHandlers[name]
+	if known && command.requiresWrite && s.sb.ReadOnly() && !shellHelpRequested(words[1:]) {
+		return fmt.Errorf("%s: requires write access: %w", name, storage.ErrReadOnly)
+	}
 	var args []string
 	for _, word := range words[1:] {
 		args = append(args, s.expand(word)...)
@@ -158,24 +201,12 @@ func (s *archiveShell) execute(line string) error {
 		} else {
 			err = fmt.Errorf("usage: help [COMMAND]")
 		}
-	case "cd":
-		err = s.cd(args)
-	case "pwd":
-		err = s.pwd(args)
-	case "ls":
-		err = s.ls(args)
-	case "versions":
-		err = s.versions(args)
-	case "cat":
-		err = s.cat(args)
-	case "more":
-		err = s.more(args)
-	case "du":
-		err = s.du(args)
-	case "rm":
-		err = s.rm(args)
 	default:
-		err = fmt.Errorf("unknown command; type help for available commands")
+		if known {
+			err = command.run(s, args)
+		} else {
+			err = fmt.Errorf("unknown command; type help for available commands")
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)

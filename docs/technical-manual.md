@@ -56,7 +56,9 @@ erwtensoep/
 | `internal/fs/merge_tar.go` | Tar/gzip source validation, exclusion discovery, metadata conversion, hard-link resolution, and streamed member import. |
 | [`internal/fs/fsck.go`](../internal/fs/fsck.go), [`fsck_objects.go`](../internal/fs/fsck_objects.go) | Inspection, validation, repair planning, and repair execution. |
 | `internal/fs/verify.go`, `rebuild.go` | Earlier presence/gzip verifier and separate index reconstruction. |
+| `cmd/compare.go`, `internal/fs/compare.go`, `internal/storage/walk.go` | Read-only physical comparison of local, tar/gzip, and S3 repositories, independent of the superblock. |
 | [`internal/storage/backend.go`](../internal/storage/backend.go), `local.go`, [`s3.go`](../internal/storage/s3.go), `memory.go`, `path.go`, `inventory.go` | Object operations, local/S3 fan-out mapping, memory backend, key validation, inventory/pruning. |
+| `internal/storage/tar.go`, `readonly.go`, `internal/tarutil/paths.go` | Direct read-only tar access, backend write protection, and shared tar path/framing rules. |
 
 Direct dependencies declared in [go.mod](../go.mod) are Cobra and pflag for
 commands/options, `go-humanize` for formatted sizes, and `golang.org/x/term` for
@@ -70,19 +72,27 @@ requirement. Exact dependency versions are recorded in the module files.
 ## Program initialization
 
 Package `main` registers commands through `init` functions. Cobra's root
-`PersistentPreRunE` performs three steps before ordinary command execution:
+`PersistentPreRunE` performs these steps before ordinary command execution:
 
 1. Load `~/.erwtensoep.json` and apply top-level settings, then the selected
    command section. Flags explicitly set by the user retain precedence.
-2. Require an archive location, except for `hello` and `recipe`, which skip
+2. Determine read-only access from the flag/configuration or inherent tar
+   backend. Reject `merge`, `rm`, `rebuild`, and `fsck -y` before storage access
+   or creation prompts. For other read-only fsck runs, force check-only mode.
+3. Require an archive location, except for `hello` and `recipe`, which skip
    storage initialization. Local archive commands offer to create a missing
-   directory; `fsck` returns an error. S3 locations are parsed without host
+   directory; read-only mode and `fsck` return an error. S3 locations are parsed without host
    filesystem operations or bucket-creation prompts.
-3. Select storage. The default `auto` selects S3 for an `s3://bucket/prefix`
-   URL and local storage for host paths. S3 URLs also override the old `local`
-   configuration value. Explicit `s3` requires a URL; `memory` rejects S3 URLs
+4. Select storage. The default `auto` selects S3 for an `s3://bucket/prefix`
+   URL, read-only tar storage for tar filenames, and local storage for directories.
+   S3 URLs and tar filenames also override the old `local` configuration value.
+   Explicit `tar` supports other filename suffixes. Explicit `s3` requires a URL; `memory` rejects S3 URLs
    and creates a fresh in-memory store. S3 construction validates the endpoint
    and environment credentials before sending requests.
+
+`compare` has its own initialization hook: apply configuration, select both
+locations, and open read-only physical walkers. It never creates storage or
+loads a superblock. Both locations are validated before scanning starts.
 
 Configuration uses pointer fields to distinguish an omitted value from zero or
 false. `setIfNotChanged` checks whether a flag exists and was explicitly set,
@@ -148,8 +158,10 @@ The superblock contains enough metadata to navigate entries and locate data
 blocks without reading every descriptor. Separately stored blob and entry
 records allow reconstruction when the index is missing or damaged.
 
-`GetSuperblock` reads the whole index into memory. A missing index produces a
-new empty in-memory superblock; it does not automatically discover existing
+`GetSuperblock` reads the whole index into memory. For writable storage, a missing
+index produces a new empty in-memory superblock. Read-only storage falls back
+from an absent `superblock.json.gz` to legacy `superblock.json`, and errors if
+both are absent. Corrupt compressed indexes never fall back. It does not automatically discover existing
 object files. The `fix` method converts generic decoded entry maps to concrete
 types, parses size caches, and reconstructs each block's in-memory blob back
 pointers. Missing block metadata produces an error. Some malformed metadata
@@ -271,6 +283,42 @@ fall back to reading and counting the object bytes, then closing the reader.
 `MemoryBackend` is an in-process, mutex-protected object store used by tests and
 development. It does not persist across executable invocations. Its thread
 safety does not make a `Superblock` safe for concurrent mutation.
+
+### Read-only capability
+
+`storage.IsReadOnly` queries an optional `ReadOnly() bool` capability. Tar
+storage reports it inherently. `storage.AsReadOnly` wraps any backend while
+preserving object reads, sorted listing, size queries, and physical inventory.
+It denies `PutBlob`, `DeleteBlob`, `RemoveInvalidArchivePath`, and directory
+pruning with `storage.ErrReadOnly`. `ensureStorage` applies the wrapper for
+library callers as well as command initialization. High-level mutation methods
+check the capability before changing in-memory indexes or reading write inputs.
+Read-only fsck reports proposals but its `Repair` method refuses execution.
+The interactive command registry records each handler's write-access requirement.
+The dispatcher checks it before glob expansion or invoking a write handler;
+explicit help requests remain available. The `rm` handler and storage API retain
+their own checks as well, so direct callers also cannot mutate the repository.
+
+### Tar repository storage
+
+`TarBackend` indexes a plain tar's regular-member payload offsets, sizes, and
+types in a map keyed by physical repository-relative paths. It shares path,
+prefix and trailing-padding rules with tar import/verification via
+`internal/tarutil`. Forward and chained hard links resolve to payload ranges;
+duplicates, unsafe paths, invalid links and sparse members are rejected.
+Directory records are ignored. Special files and symlinks are not readable
+objects and are reported as invalid storage layout by inspection.
+
+The initial scan retains `os.File` seeking so `archive/tar.Reader` can skip
+payloads. Gzip containers are explicitly rejected; no temporary extraction or
+sidecar index is used. Each `GetBlob` opens the tar read-only, checks inode,
+size and modification time against the indexed file, then returns a bounded
+`io.SectionReader` with its own file handle, closed by the caller. Independent
+readers cannot interfere with one another's offsets. `BlobSize` uses indexed
+sizes. Listings and inventory validate the source and translate the same
+fan-out layout used by local and S3 backends. The tar must stay idle during use.
+Memory scales with member paths and metadata, not stored payload bytes; the
+superblock is still loaded into memory by ordinary repository commands.
 
 ### S3-compatible storage
 
@@ -654,6 +702,40 @@ This verifier does not perform fsck's schema, CRC64-name, path, or physical
 layout checks. “Unreferenced” here means absent from the corresponding index
 map, which is less comprehensive than checking reachability from entries.
 
+### Archive comparison
+
+`CompareArchives` compares two physical repositories independently of key
+normalization and superblock loading. Either side can be a directory, tar/gzip
+file, or S3 location. `ArchiveWalker` exposes literal storage paths, types,
+sizes, link targets, and a reader valid during each visit. Local walking does
+not follow child symlinks; S3 listing retains exact physical keys and sizes,
+including malformed or misplaced objects that normal `ListBlobs` filters out.
+S3 reads use those literal keys without fan-out remapping.
+
+Each side is scanned once into a map of file fingerprints. Full mode hashes
+every regular file with SHA-256; shallow mode uses metadata only. Tar hard-link
+chains resolve after scanning, allowing forward references. Matching paths are
+removed from the right map; unmatched left paths and remaining right paths
+produce the two directional reports. Every physical file, including backups,
+legacy names and unindexed objects, participates. Payloads stream through a
+bounded buffer; memory scales with file paths on both sides. Directory records
+and filesystem metadata are ignored.
+
+Gzip is detected by its magic bytes and read through the checksum trailer.
+Plain tar retains the underlying file's seek capability so shallow checks can
+skip payloads. Nonzero trailing bytes are rejected, preventing a concatenated
+tar from silently hiding extra members. Unsafe paths and invalid hard links
+abort checking; duplicate file paths and unsupported types prevent success.
+Shallow S3 comparison only lists objects and their sizes; full comparison also
+downloads each object. I/O failures abort comparison rather than appearing as
+missing files. The command accepts two positional locations, or the left
+location via `-a`/configuration and the right as an argument. Global backend/S3
+settings apply to the left; right-side flags override inherited endpoint and
+region settings. Issue callbacks stream discrepancies; optional progress
+callbacks report the side, visited path counts, and processed regular-file
+bytes. Both inputs must remain idle; comparison does not take a snapshot or
+acquire locks. Neither input is extracted or modified.
+
 ### Fsck inspection
 
 `CheckArchive` returns a `CheckReport` without mutating storage. It does not
@@ -782,7 +864,7 @@ go vet ./...
 Tests use temporary directories, memory backends, and a local HTTP S3 fixture
 with dummy credentials. No live provider account is required. S3 tests need
 permission to bind a localhost port. The command integration
-tests build temporary executables and exercise local and S3 archives through
+tests build temporary executables and exercise local, tar, and S3 archives through
 merge, reconstruction, restoration, shell commands, statistics, deletion, and
 fsck. Run focused areas with:
 
@@ -798,6 +880,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | --- | --- |
 | `internal/fs/backup_test.go`, `restore_test.go`, `rebuild_test.go` | Versions, sharing, restoration patterns, independent index reconstruction. |
 | `internal/fs/merge_tar_test.go`, `cmd/merge_tar_test.go` | Tar/gzip formats, metadata, hard links, exclusion order, size limits, dry runs, damaged/unsafe sources, fixed block boundaries, warnings, mixed sources, and local/S3 round trips. |
+| `internal/storage/tar_test.go`, `readonly_test.go`, `internal/fs/readonly_test.go`, `cmd/tar_backend_test.go` | Tar offset reads, bounds, hard links, malformed/replaced inputs, modern/legacy indexes, read-only API enforcement, early command rejection, configuration overrides, and S3 reads without write requests. |
 | `internal/fs/read_test.go` | Streaming across blocks, early close, missing/corrupt content. |
 | `internal/fs/remove*_test.go`, `cmd/remove_versions_test.go`, `cmd/remove_collision_test.go` | Partial/all-version removal, file/directory collisions, shared data retention, exact paths, persistence, cancellation, dry run, failed index writes and prompt I/O. |
 | `internal/fs/stats_test.go`, `cmd/stats_test.go` | Sharing calculations, stored sizes, compression expansion, report formatting. |

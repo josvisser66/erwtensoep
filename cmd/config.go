@@ -22,6 +22,8 @@ type config struct {
 	MinSize        *int64  `json:"min-size"`
 	MaxSize        *int64  `json:"max-size"`
 	DryRun         *bool   `json:"dry-run"`
+	ReadOnly       *bool   `json:"read-only"`
+	TarPrefix      *string `json:"tar-prefix"`
 	SBThreshold    *int64  `json:"sb-write-threshold"`
 	Long           *bool   `json:"long"`
 	OutputDir      *string `json:"output-dir"`
@@ -32,6 +34,7 @@ type config struct {
 	Rm             *config `json:"rm"`
 	Restore        *config `json:"restore"`
 	Verify         *config `json:"verify"`
+	Compare        *config `json:"compare"`
 	Fsck           *config `json:"fsck"`
 	Stats          *config `json:"stats"`
 	Rebuild        *config `json:"rebuild"`
@@ -83,6 +86,8 @@ func applyConfig(cmd *cobra.Command) error {
 		applyConfigSection(cmd, cfg.Restore)
 	case "verify":
 		applyConfigSection(cmd, cfg.Verify)
+	case "compare":
+		applyConfigSection(cmd, cfg.Compare)
 	case "fsck":
 		applyConfigSection(cmd, cfg.Fsck)
 	case "stats":
@@ -110,6 +115,8 @@ func applyConfigSection(cmd *cobra.Command, cfg *config) {
 	setIfNotChanged(cmd, "min-size", cfg.MinSize)
 	setIfNotChanged(cmd, "max-size", cfg.MaxSize)
 	setIfNotChanged(cmd, "dry-run", cfg.DryRun)
+	setIfNotChanged(cmd, "read-only", cfg.ReadOnly)
+	setIfNotChanged(cmd, "tar-prefix", cfg.TarPrefix)
 	setIfNotChanged(cmd, "sb-write-threshold", cfg.SBThreshold)
 	setIfNotChanged(cmd, "long", cfg.Long)
 	setIfNotChanged(cmd, "output-dir", cfg.OutputDir)
@@ -176,13 +183,23 @@ func ensureArchiveDir(cmd *cobra.Command) error {
 	if strings.EqualFold(backend, "s3") {
 		return errors.New("S3 storage requires archive-dir in the form s3://bucket/prefix")
 	}
+	if tarRepositorySelected() {
+		info, err := os.Stat(options.ArchiveDir)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("tar repository %q is not a regular file", options.ArchiveDir)
+		}
+		return nil
+	}
 
 	if _, err := os.Stat(options.ArchiveDir); err == nil {
 		return nil
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if cmd.Name() == "fsck" {
+	if options.ReadOnly || cmd.Name() == "fsck" {
 		return fmt.Errorf("archive directory %q does not exist", options.ArchiveDir)
 	}
 
