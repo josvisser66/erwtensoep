@@ -1,0 +1,8 @@
+{
+  "generator": "filegen 0.1.0-beta.10 (625c6d558 2026-12-14)",
+  "seed": 42,
+  "steps": 80,
+  "rounds": 3,
+  "max_file_size": "8K",
+  "max_total_size": "64K"
+}

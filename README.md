@@ -1,6 +1,9 @@
 # erwtensoep — a homegrown backup tool
 
 Build with `make build` and run tests with `make test`.
+Run `make test-filegen` to replay the seeded backup histories on their own.
+See [the filegen regression suite](cmd/testdata/filegen/README.md) to generate
+and replay additional workloads.
 
 ## Manuals
 
