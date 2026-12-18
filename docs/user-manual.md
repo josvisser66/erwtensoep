@@ -871,8 +871,8 @@ Choose the maintenance command according to the task:
 ## Configuration
 
 Configuration is read from `~/.erwtensoep.json`. The similarly named file in
-the repository is an example, not an automatically loaded project configuration.
-Edit or merge settings into your home configuration as appropriate:
+the repository is an example. After editing your home configuration, run
+[`erwtensoep config`](#config-command) to check it and see which settings apply.
 
 ```json
 {
@@ -911,6 +911,47 @@ leading `$` environment references. Fsck's `yes`, `no`, and
 ## Subcommand reference
 
 The options below are in addition to global options and `--help`.
+
+### `config [COMMAND]`
+
+Validate `~/.erwtensoep.json` and print the effective settings as formatted
+JSON. No archive is required. The command never creates a directory, opens a
+repository, indexes a tar or contacts S3. If the optional file is absent,
+erwtensoep reports that on standard error and uses the built-in defaults.
+
+```sh
+erwtensoep config
+erwtensoep config --check
+erwtensoep config merge
+erwtensoep -a @offsite --read-only config restore
+```
+
+| Invocation | Result |
+| --- | --- |
+| `config` | Shared settings and named repositories, with command-specific settings and differences under each command name. |
+| `config COMMAND` | The settings that apply to one command, including inherited defaults and explicit global flags. The named command does not run. |
+| `config --check` | A short success message without a settings report. Invalid configurations return a nonzero exit status in every mode. |
+
+For a selected repository, `archive-dir` shows the selection, such as
+`@offsite`. The `resolved-archive` and `resolved-backend` fields show where
+it points and which backend will be used. The report accounts for read-only
+aliases and tar storage. For S3, it resolves the server and signing region
+and shows the older `s3-credentials` entries under `s3-buckets`.
+
+Both `access-key` and `secret-key` appear as `[redacted]`, including when
+they use environment references. The default AWS credential source appears
+as `AWS environment`. The report contains repository paths, bucket names and
+server addresses. Review these before sharing it. Keep the original file,
+since the report includes derived fields and cannot restore the hidden keys.
+
+Validation checks the entire file even when you name a single command.
+It catches malformed JSON, unknown or duplicate keys, nulls, misplaced
+settings, invalid repository references, incompatible backends, unsafe tar
+prefixes, invalid size ranges and incomplete S3 key pairs. Each explicit
+`$NAME` reference must be set and nonempty, including in unused buckets.
+Ordinary archive commands still look up credentials only for the selected
+buckets. A selected S3 repository needs a server. The check does not test
+default AWS credentials, permissions, connectivity or repository contents.
 
 ### `merge SOURCE...`
 

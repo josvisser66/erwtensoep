@@ -46,6 +46,7 @@ erwtensoep/
 | Source area | Responsibilities |
 | --- | --- |
 | [`cmd/main.go`](../cmd/main.go), [`config.go`](../cmd/config.go), [`flags.go`](../cmd/flags.go) | Root Cobra command, home configuration, shared options, backend selection, exit status. |
+| [`cmd/config_command.go`](../cmd/config_command.go), [`config_validate.go`](../cmd/config_validate.go) | Effective configuration, strict validation and credential redaction. |
 | `cmd/merge.go`, `list.go`, `remove.go`, `restore.go`, `verify.go`, `rebuild.go`, `stats.go`, `fsck.go` | Top-level command arguments, output, and confirmation behavior. |
 | [`cmd/cli.go`](../cmd/cli.go), [`cli_fs.go`](../cmd/cli_fs.go) | Shell loop, tokenizer/globbing, virtual directory tree, archive path resolution. |
 | `cmd/cli_commands.go`, `cli_versions.go`, `cli_display.go`, `cli_rm.go`, `version_selection.go`, `remove_versions.go` | Navigation/listing/usage, saved-version tables, streaming display/pager, and shared single/multiple version-selection prompts. |
@@ -106,9 +107,9 @@ before opening read-only physical walkers. It never creates storage or loads
 a superblock. Both locations are validated before scanning starts.
 
 Configuration uses pointer fields to distinguish an omitted value from zero or
-false. `setIfNotChanged` checks whether a flag exists and was explicitly set,
-then updates its value without marking it as a command-line override. This
-allows a command section to override the general configuration. Fsck's repair
+false. `applyConfigSection` sets the value of each applicable flag unless it
+was explicitly supplied on the command line. It leaves the flag's changed
+marker intact so command settings can override shared defaults. Fsck's repair
 and verbosity flags are local command variables, not configuration fields.
 S3 settings include the shared `endpoint_url` and `region` defaults and a
 configuration-only `s3-buckets` map. Each section loads the legacy
@@ -118,6 +119,15 @@ section inherits omitted fields and replaces a supplied credential pair
 as a unit. Global flag normalization aliases `--endpoint_url` to
 `--endpoint-url`. The explicit flag markers in `storage.S3Options` keep
 command-line overrides distinct from shared defaults, even for empty values.
+
+`config` bypasses normal startup. It reads the same file, decodes it with
+unknown-field checking and scans JSON tokens for duplicate keys and nulls.
+The ordinary loader remains permissive. Both paths share command section
+selection, scalar fields, alias resolution, S3 bucket merging and region
+selection. Inspection validates every section and explicit credential
+reference before writing output. It builds a separate report with redacted
+credential fields and never serializes the original credential structures.
+It can stat a bare path to recognize a tar, but never opens a backend.
 
 Archive methods receive [`fs.Options`](../internal/fs/options.go). Most commands
 load the index with `GetSuperblock`. Fsck and rebuild take independent paths to
@@ -902,6 +912,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 
 | Test area | Important behaviors |
 | --- | --- |
+| `cmd/config_command_test.go` | Strict validation, effective defaults and overrides, alias resolution, credential redaction on both output streams and offline inspection. |
 | `internal/storage/location_test.go`, `cmd/repository_url_test.go`, `cmd/repository_alias_test.go` | Named repositories, literal `@` paths, URL parsing, legacy path selection, configuration, read-only access, comparison operands and local merge exclusions. |
 | `internal/fs/backup_test.go`, `restore_test.go`, `rebuild_test.go` | Versions, sharing, restoration patterns, independent index reconstruction. |
 | `internal/fs/merge_tar_test.go`, `cmd/merge_tar_test.go` | Tar/gzip formats, metadata, hard links, exclusion order, size limits, dry runs, damaged/unsafe sources, fixed block boundaries, warnings, mixed sources, and local/S3 round trips. |

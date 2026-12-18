@@ -12,6 +12,23 @@ and replay additional workloads.
 - [Technical manual](docs/technical-manual.md): repository structure, archive
   format, implementation, storage, integrity checking, and development.
 
+## Check your configuration
+
+Run `erwtensoep config` to validate `~/.erwtensoep.json` and inspect the
+effective settings as JSON. No archive is required. Both S3 keys are redacted.
+
+```sh
+erwtensoep config
+erwtensoep config --check
+erwtensoep config merge
+erwtensoep -a @deepspace config restore
+```
+
+Use `--check` for validation alone. Naming a command shows its merged defaults
+and overrides. The check covers all sections and explicit environment
+references, without connecting to S3 or opening any repository.
+See [configuration inspection](docs/user-manual.md#config-command).
+
 ## Repository locations
 
 Pass the location with `-a` / `--archive-dir`, or set `archive-dir` in

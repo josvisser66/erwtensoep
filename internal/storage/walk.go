@@ -47,6 +47,15 @@ type ArchiveWalkOptions struct {
 	S3                 S3Options
 }
 
+// ComparisonBackend preserves compare's shorthand for a bare regular file
+// of any suffix. An explicit file:// URL always selects a directory.
+func (loc RepositoryLocation) ComparisonBackend(info os.FileInfo) string {
+	if loc.Backend == "local" && loc.barePath && info != nil && info.Mode().IsRegular() {
+		return "tar"
+	}
+	return loc.Backend
+}
+
 // OpenArchiveWalker validates a comparison source without creating storage or
 // loading its superblock. Explicit file URLs select directories. Bare regular
 // files retain the comparison shorthand for plain or gzip tars of any suffix.
@@ -70,14 +79,11 @@ func OpenArchiveWalker(location string, options ArchiveWalkOptions) (ArchiveWalk
 	if err != nil {
 		return nil, err
 	}
-	if loc.Backend == "local" {
-		if info.IsDir() {
-			return AsReadOnly(NewLocalBackend(name)).(ArchiveWalker), nil
-		}
-		if !loc.barePath {
+	if loc.ComparisonBackend(info) == "local" {
+		if !info.IsDir() {
 			return nil, fmt.Errorf("archive %q is not a directory", name)
 		}
-		// Historically compare also accepts bare tar files without a tar suffix.
+		return AsReadOnly(NewLocalBackend(name)).(ArchiveWalker), nil
 	}
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("archive %q must be a directory or a regular tar file", location)

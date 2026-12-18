@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -18,7 +17,7 @@ import (
 // a different default name with archive-dir.
 type namedRepository struct {
 	URL      string `json:"url"`
-	ReadOnly bool   `json:"read-only"`
+	ReadOnly bool   `json:"read-only,omitempty"`
 }
 
 type repositoryAliases map[string]namedRepository
@@ -57,7 +56,6 @@ type config struct {
 	ReadOnly       *bool   `json:"read-only"`
 	TarPrefix      *string `json:"tar-prefix"`
 	SBThreshold    *int64  `json:"sb-write-threshold"`
-	Long           *bool   `json:"long"`
 	OutputDir      *string `json:"output-dir"`
 	Shallow        *bool   `json:"shallow"`
 	Merge          *config `json:"merge"`
@@ -79,7 +77,7 @@ type config struct {
 	S3Credentials map[string]storage.S3Credentials `json:"s3-credentials"` // Legacy credentials-only format.
 }
 
-func loadConfig() (*config, error) {
+func readConfigFile() ([]byte, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -90,6 +88,14 @@ func loadConfig() (*config, error) {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
+		return nil, err
+	}
+	return data, nil
+}
+
+func loadConfig() (*config, error) {
+	data, err := readConfigFile()
+	if err != nil || data == nil {
 		return nil, err
 	}
 	var cfg config
@@ -111,56 +117,46 @@ func applyConfig(cmd *cobra.Command) (repositoryAliases, error) {
 	}
 
 	applyConfigSection(cmd, cfg)
-
-	switch cmd.Name() {
-	case "merge":
-		applyConfigSection(cmd, cfg.Merge)
-	case "ls":
-		applyConfigSection(cmd, cfg.Ls)
-	case "cli":
-		applyConfigSection(cmd, cfg.Cli)
-	case "mc":
-		applyConfigSection(cmd, cfg.MC)
-	case "rm":
-		applyConfigSection(cmd, cfg.Rm)
-	case "restore":
-		applyConfigSection(cmd, cfg.Restore)
-	case "verify":
-		applyConfigSection(cmd, cfg.Verify)
-	case "compare":
-		applyConfigSection(cmd, cfg.Compare)
-	case "fsck":
-		applyConfigSection(cmd, cfg.Fsck)
-	case "stats":
-		applyConfigSection(cmd, cfg.Stats)
-	case "rebuild":
-		applyConfigSection(cmd, cfg.Rebuild)
-	case "hello":
-		applyConfigSection(cmd, cfg.Hello)
-	case "recipe":
-		applyConfigSection(cmd, cfg.Recipe)
-	}
-
+	applyConfigSection(cmd, cfg.sections()[cmd.Name()])
 	return cfg.Repositories, nil
+}
+
+// Keep command selection and the settings inspected by config in sync.
+func (cfg *config) sections() map[string]*config {
+	return map[string]*config{
+		"merge": cfg.Merge, "ls": cfg.Ls, "cli": cfg.Cli, "mc": cfg.MC,
+		"rm": cfg.Rm, "restore": cfg.Restore, "verify": cfg.Verify,
+		"compare": cfg.Compare, "fsck": cfg.Fsck, "stats": cfg.Stats,
+		"rebuild": cfg.Rebuild, "hello": cfg.Hello, "recipe": cfg.Recipe,
+	}
 }
 
 func applyConfigSection(cmd *cobra.Command, cfg *config) {
 	if cfg == nil {
 		return
 	}
+	cfg.mergeBuckets(&options.S3)
+	for name, value := range cfg.values() {
+		flag := cmd.Flag(name)
+		if flag != nil && !flag.Changed {
+			_ = flag.Value.Set(fmt.Sprint(value))
+		}
+	}
+}
 
+func (cfg *config) mergeBuckets(s3 *storage.S3Options) {
 	// Overlay individual settings, keeping each credential pair together.
 	// Within a section, s3-buckets takes precedence over s3-credentials.
-	if options.S3.Buckets == nil && (len(cfg.S3Buckets) > 0 || len(cfg.S3Credentials) > 0) {
-		options.S3.Buckets = make(map[string]storage.S3Bucket)
+	if s3.Buckets == nil && (len(cfg.S3Buckets) > 0 || len(cfg.S3Credentials) > 0) {
+		s3.Buckets = make(map[string]storage.S3Bucket)
 	}
 	for name, credentials := range cfg.S3Credentials {
-		bucket := options.S3.Buckets[name]
+		bucket := s3.Buckets[name]
 		bucket.Credentials = &credentials
-		options.S3.Buckets[name] = bucket
+		s3.Buckets[name] = bucket
 	}
 	for name, settings := range cfg.S3Buckets {
-		bucket := options.S3.Buckets[name]
+		bucket := s3.Buckets[name]
 		if settings.Server != nil {
 			bucket.Server = settings.Server
 		}
@@ -170,56 +166,33 @@ func applyConfigSection(cmd *cobra.Command, cfg *config) {
 		if settings.Credentials != nil {
 			bucket.Credentials = settings.Credentials
 		}
-		options.S3.Buckets[name] = bucket
-	}
-
-	setIfNotChanged(cmd, "archive-dir", cfg.ArchiveDir)
-	setIfNotChanged(cmd, "storage-backend", cfg.StorageBackend)
-	setIfNotChanged(cmd, "endpoint-url", cfg.EndpointURL)
-	setIfNotChanged(cmd, "region", cfg.Region)
-	setIfNotChanged(cmd, "min-size", cfg.MinSize)
-	setIfNotChanged(cmd, "max-size", cfg.MaxSize)
-	setIfNotChanged(cmd, "dry-run", cfg.DryRun)
-	setIfNotChanged(cmd, "read-only", cfg.ReadOnly)
-	setIfNotChanged(cmd, "tar-prefix", cfg.TarPrefix)
-	setIfNotChanged(cmd, "sb-write-threshold", cfg.SBThreshold)
-	setIfNotChanged(cmd, "long", cfg.Long)
-	setIfNotChanged(cmd, "output-dir", cfg.OutputDir)
-	setIfNotChanged(cmd, "shallow", cfg.Shallow)
-}
-
-func setIfNotChanged[T any](cmd *cobra.Command, name string, value *T) {
-	if value == nil {
-		return
-	}
-	flag := cmd.Flags().Lookup(name)
-	if flag == nil {
-		flag = cmd.InheritedFlags().Lookup(name)
-	}
-	if flag == nil || flag.Changed {
-		return
-	}
-	_ = flag.Value.Set(toString(value))
-}
-
-func toString[T any](value *T) string {
-	switch v := any(*value).(type) {
-	case string:
-		return v
-	case int64:
-		return formatInt64(v)
-	case bool:
-		if v {
-			return "true"
-		}
-		return "false"
-	default:
-		return ""
+		s3.Buckets[name] = bucket
 	}
 }
 
-func formatInt64(v int64) string {
-	return strconv.FormatInt(v, 10)
+// values returns only explicitly configured scalars, including false and zero.
+// Maps, credentials and command sections are handled separately.
+func (cfg *config) values() map[string]any {
+	v := make(map[string]any)
+	addValue(v, "archive-dir", cfg.ArchiveDir)
+	addValue(v, "storage-backend", cfg.StorageBackend)
+	addValue(v, "endpoint_url", cfg.EndpointURL)
+	addValue(v, "region", cfg.Region)
+	addValue(v, "min-size", cfg.MinSize)
+	addValue(v, "max-size", cfg.MaxSize)
+	addValue(v, "dry-run", cfg.DryRun)
+	addValue(v, "read-only", cfg.ReadOnly)
+	addValue(v, "tar-prefix", cfg.TarPrefix)
+	addValue(v, "sb-write-threshold", cfg.SBThreshold)
+	addValue(v, "output-dir", cfg.OutputDir)
+	addValue(v, "shallow", cfg.Shallow)
+	return v
+}
+
+func addValue[T any](values map[string]any, key string, value *T) {
+	if value != nil {
+		values[key] = *value
+	}
 }
 
 func requireArchive(cmd *cobra.Command) bool {

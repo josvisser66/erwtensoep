@@ -76,10 +76,26 @@ type S3Bucket struct {
 	Credentials *S3Credentials `json:"credentials"`
 }
 
-// S3Credentials references are resolved only when opening the selected bucket.
+// S3Credentials references are resolved when opening the selected bucket.
 type S3Credentials struct {
 	AccessKey string `json:"access-key"`
 	SecretKey string `json:"secret-key"`
+}
+
+// Validate checks the same references as client creation, without exposing
+// either the values or the environment variable names in a config report.
+func (c S3Credentials) Validate() error {
+	for _, key := range []struct{ field, value string }{
+		{"access-key", c.AccessKey}, {"secret-key", c.SecretKey},
+	} {
+		if _, err := credentialValue(key.field, key.value); err != nil {
+			if key.value == "" {
+				return err
+			}
+			return fmt.Errorf("%s references a missing or empty environment variable", key.field)
+		}
+	}
+	return nil
 }
 
 func credentialValue(field, value string) (string, error) {
@@ -128,30 +144,16 @@ func NewS3Backend(location, endpoint, region string) (*S3Backend, error) {
 	return newS3Backend(location, S3Options{EndpointURL: endpoint, Region: region})
 }
 
-func newS3Backend(location string, options S3Options) (*S3Backend, error) {
-	bucket, prefix, err := ParseS3Archive(location)
-	if err != nil {
-		return nil, err
-	}
+// ServerRegion resolves the connection settings without reading credentials
+// or opening a client. An empty bucket selects the shared defaults.
+func (options S3Options) ServerRegion(bucket string) (endpoint, region string) {
 	settings := options.Buckets[bucket]
-	endpoint, region := options.EndpointURL, options.Region
+	endpoint, region = options.EndpointURL, options.Region
 	if settings.Server != nil && !options.OverrideEndpoint {
 		endpoint = *settings.Server
 	}
 	if settings.Region != nil && !options.OverrideRegion {
 		region = *settings.Region
-	}
-	if endpoint == "" {
-		return nil, fmt.Errorf("S3 endpoint required for bucket %q (set server under s3-buckets, endpoint_url or --endpoint-url)", bucket)
-	}
-	u, err := url.Parse(endpoint)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil ||
-		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return nil, fmt.Errorf("S3 server (endpoint_url) for bucket %q must be an http(s) service URL without credentials, bucket, path, query, or fragment", bucket)
-	}
-	creds, err := credentialsForBucket(bucket, settings.Credentials)
-	if err != nil {
-		return nil, err
 	}
 	if region == "" {
 		region = os.Getenv("AWS_REGION")
@@ -161,6 +163,35 @@ func newS3Backend(location string, options S3Options) (*S3Backend, error) {
 	}
 	if region == "" {
 		region = "us-east-1"
+	}
+	return endpoint, region
+}
+
+// ValidateS3Endpoint never includes the supplied URL in an error.
+func ValidateS3Endpoint(endpoint string) error {
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || strings.Contains(endpoint, "#") || (u.Path != "" && u.Path != "/") {
+		return errors.New("expected an http(s) service URL without credentials, bucket, path, query, or fragment")
+	}
+	return nil
+}
+
+func newS3Backend(location string, options S3Options) (*S3Backend, error) {
+	bucket, prefix, err := ParseS3Archive(location)
+	if err != nil {
+		return nil, err
+	}
+	endpoint, region := options.ServerRegion(bucket)
+	if endpoint == "" {
+		return nil, fmt.Errorf("S3 endpoint required for bucket %q (set server under s3-buckets, endpoint_url or --endpoint-url)", bucket)
+	}
+	if err := ValidateS3Endpoint(endpoint); err != nil {
+		return nil, fmt.Errorf("S3 server (endpoint_url) for bucket %q: %w", bucket, err)
+	}
+	creds, err := credentialsForBucket(bucket, options.Buckets[bucket].Credentials)
+	if err != nil {
+		return nil, err
 	}
 	client := s3.New(s3.Options{
 		Region: region, BaseEndpoint: aws.String(strings.TrimSuffix(endpoint, "/")), UsePathStyle: true,

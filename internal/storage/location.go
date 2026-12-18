@@ -19,6 +19,15 @@ type RepositoryLocation struct {
 
 var schemePrefix = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 
+// ValidBackend also accepts the implicit automatic selector.
+func ValidBackend(backend string) bool {
+	switch strings.ToLower(backend) {
+	case "", "auto", "local", "tar", "s3", "memory":
+		return true
+	}
+	return false
+}
+
 // ParseRepositoryLocation is shared by ordinary commands and both sides of
 // compare. Only URLs are percent-decoded. Bare paths default to directories;
 // an existing tar filename and explicit legacy backend selectors are supported.
@@ -28,9 +37,7 @@ func ParseRepositoryLocation(raw, backend string) (RepositoryLocation, error) {
 		return loc, errors.New("archive-dir is required")
 	}
 	backend = strings.ToLower(backend)
-	switch backend {
-	case "", "auto", "local", "tar", "s3", "memory":
-	default:
+	if !ValidBackend(backend) {
 		return loc, fmt.Errorf("unknown storage backend %q", backend)
 	}
 
