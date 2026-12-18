@@ -3,7 +3,9 @@ package fs
 import "josvisser.nl/erwtensoep/internal/storage"
 
 type Options struct {
+	// ArchiveDir accepts a repository URL or a bare filesystem path.
 	ArchiveDir               string
+	StorageBackend           string
 	EndpointURL              string
 	Region                   string
 	MinSize                  int64
@@ -14,6 +16,9 @@ type Options struct {
 	TarPrefix                string
 	// QuietIndex suppresses index progress messages while a TUI owns the terminal.
 	QuietIndex bool
-	// Storage is optional; when nil, ArchiveDir selects local, tar or S3 storage.
+	// Storage optionally supplies an already-open backend.
 	Storage storage.Backend
+
+	// Absolute directory to exclude when merging a tree containing this repository.
+	localArchiveDir string
 }

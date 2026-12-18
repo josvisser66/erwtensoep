@@ -29,16 +29,12 @@ type S3Backend struct {
 	prefix string // Empty at bucket root, otherwise ends in exactly one slash.
 }
 
-func IsS3Archive(location string) bool {
-	return strings.HasPrefix(strings.ToLower(location), "s3:")
-}
-
 // ParseS3Archive rejects ambiguous locations instead of silently cleaning them
 // into a different archive. A trailing slash and a bucket-root archive are valid.
 func ParseS3Archive(location string) (bucket, prefix string, err error) {
 	u, err := url.Parse(location)
 	if err != nil || u.Scheme != "s3" || u.Host == "" || u.User != nil || u.Opaque != "" ||
-		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(u.Host, ":\\") {
+		strings.ContainsAny(location, "?#") || strings.ContainsAny(u.Host, ":\\") {
 		return "", "", fmt.Errorf("archive must be s3://bucket/prefix without credentials, query, or fragment")
 	}
 	for _, c := range u.Host {

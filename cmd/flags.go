@@ -10,15 +10,14 @@ import (
 var (
 	options       fs.Options
 	long          bool
-	backend       string
 	outputDir     string
 	shallowVerify bool
 )
 
 func addArchiveDirFlag(cmd *cobra.Command) string {
 	flagName := "archive-dir"
-	// ArchiveDir points to the root of the backup archive.
-	cmd.PersistentFlags().StringVarP(&options.ArchiveDir, flagName, "a", "", "Archive directory, read-only tar file, or s3://bucket/prefix")
+	// --archive-dir and the archive-dir configuration key accept the same locations.
+	cmd.PersistentFlags().StringVarP(&options.ArchiveDir, flagName, "a", "", "Repository directory, existing tar filename, or URL (file:///dir, tar:///file, s3://bucket/prefix, memory://)")
 	return flagName
 }
 
@@ -44,8 +43,8 @@ func addLongFlag(cmd *cobra.Command) {
 }
 
 func addBackendFlag(cmd *cobra.Command) {
-	cmd.PersistentFlags().StringVar(&backend, "storage-backend", "auto", "Storage backend (auto, local, tar, s3, memory); tar is read-only")
-	cmd.PersistentFlags().BoolVar(&options.ReadOnly, "read-only", false, "Deny all repository writes, including repairs and interactive removal")
+	cmd.PersistentFlags().StringVar(&options.StorageBackend, "storage-backend", "auto", "Storage backend (auto, local, tar, s3, memory). URLs select storage automatically. Tar is read-only.")
+	cmd.PersistentFlags().BoolVar(&options.ReadOnly, "read-only", false, "Deny all repository writes, including repairs and interactive edits")
 	cmd.PersistentFlags().StringVar(&options.TarPrefix, "tar-prefix", "", "Repository prefix inside a tar (default: detect; use . for none)")
 	cmd.PersistentFlags().StringVar(&options.EndpointURL, "endpoint-url", "", "S3 provider service URL (required for S3 archives; also --endpoint_url)")
 	cmd.PersistentFlags().StringVar(&options.Region, "region", "", "S3 signing region (default AWS_REGION, AWS_DEFAULT_REGION, then us-east-1)")

@@ -10,7 +10,8 @@ import (
 	"time"
 )
 
-// MemoryBackend stores objects in memory. It is intended for tests only.
+// MemoryBackend stores objects for the lifetime of one backend instance.
+// Opening memory:// creates a fresh store without touching the filesystem.
 type MemoryBackend struct {
 	mu    sync.RWMutex
 	files map[string]*memEntry

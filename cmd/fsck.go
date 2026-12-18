@@ -37,8 +37,14 @@ func init() {
 var errFSCKUnrepaired = errors.New("archive has unrepaired discrepancies")
 
 func runFSCK(options *fs.Options, in io.Reader, out, progressOut io.Writer, yes, no, verbose bool) error {
-	if yes && (options.ReadOnly || storage.IsReadOnly(options.Storage) || storage.IsTarArchive(options.ArchiveDir)) {
-		return fmt.Errorf("fsck --yes requires write access: %w", storage.ErrReadOnly)
+	if yes {
+		loc, err := storage.ParseRepositoryLocation(options.ArchiveDir, options.StorageBackend)
+		if err != nil {
+			return err
+		}
+		if options.ReadOnly || storage.IsReadOnly(options.Storage) || (options.Storage == nil && loc.Backend == "tar") {
+			return fmt.Errorf("fsck --yes requires write access: %w", storage.ErrReadOnly)
+		}
 	}
 	lastPhase := ""
 	lastCount := 0

@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"josvisser.nl/erwtensoep/internal/storage"
 )
 
 type config struct {
@@ -169,49 +168,26 @@ func requireArchive(cmd *cobra.Command) bool {
 	}
 }
 
-func ensureArchiveDir(cmd *cobra.Command) error {
-	if !requireArchive(cmd) {
-		return nil
-	}
-	if options.ArchiveDir == "" {
-		return errors.New("archive-dir is required")
-	}
-	if storage.IsS3Archive(options.ArchiveDir) {
-		_, _, err := storage.ParseS3Archive(options.ArchiveDir)
-		return err // S3 buckets must already exist; never create a local s3: tree.
-	}
-	if strings.Contains(options.ArchiveDir, "://") {
-		return errors.New("unsupported archive URL scheme")
-	}
-	if strings.EqualFold(backend, "s3") {
-		return errors.New("S3 storage requires archive-dir in the form s3://bucket/prefix")
-	}
-	if tarRepositorySelected() {
-		info, err := os.Stat(options.ArchiveDir)
-		if err != nil {
-			return err
+// Only directory repositories can be created at a missing filesystem path.
+func ensureArchiveDir(cmd *cobra.Command, dir string) error {
+	if info, err := os.Stat(dir); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("archive %q is not a directory", dir)
 		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("tar repository %q is not a regular file", options.ArchiveDir)
-		}
-		return nil
-	}
-
-	if _, err := os.Stat(options.ArchiveDir); err == nil {
 		return nil
 	} else if !os.IsNotExist(err) {
 		return err
 	}
 	if options.ReadOnly || cmd.Name() == "fsck" {
-		return fmt.Errorf("archive directory %q does not exist", options.ArchiveDir)
+		return fmt.Errorf("archive directory %q does not exist", dir)
 	}
 
-	fmt.Fprintf(os.Stderr, "Archive directory %q does not exist. Create it? [y/N]: ", options.ArchiveDir)
+	fmt.Fprintf(os.Stderr, "Archive directory %q does not exist. Create it? [y/N]: ", dir)
 	reader := bufio.NewReader(os.Stdin)
 	answer, _ := reader.ReadString('\n')
 	answer = strings.TrimSpace(strings.ToLower(answer))
 	if answer != "y" && answer != "yes" {
 		return errors.New("archive directory does not exist")
 	}
-	return os.MkdirAll(options.ArchiveDir, 0700)
+	return os.MkdirAll(dir, 0700)
 }

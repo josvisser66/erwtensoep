@@ -12,6 +12,23 @@ and replay additional workloads.
 - [Technical manual](docs/technical-manual.md): repository structure, archive
   format, implementation, storage, integrity checking, and development.
 
+## Repository locations
+
+Pass the location with `-a` / `--archive-dir`, or set `archive-dir` in
+`~/.erwtensoep.json`.
+
+| Repository | Location example |
+| --- | --- |
+| Local directory | `./backups/work` or `file:///Volumes/S4/archive.DeepSpaceX` |
+| Read-only tar | `tar:///Volumes/S4/tmp/archive.DeepSpaceX.tar` or an existing `backup.tar` |
+| S3 | `s3://my-bucket/backups/work` |
+| Temporary in-memory store | `memory://` (fresh for each command) |
+
+Bare paths default to local directories. An existing regular file with a tar
+suffix keeps its tar shorthand. Use percent escapes in URLs for special
+characters, such as `%23` for a literal `#`. Bare paths use the filename as typed.
+[Repository URL details](docs/user-manual.md#repository-locations)
+
 ## S3-compatible storage
 
 An `s3://bucket/prefix` archive selects S3 storage automatically. Set
@@ -44,10 +61,10 @@ erwtensoep --read-only -a /path/to/archive fsck
 ```
 
 An existing `.tar` file can itself be the repository. Tar repositories are
-always read-only, with automatic selection from the filename:
+always read-only. Both URL and filename forms work:
 
 ```sh
-erwtensoep -a /Volumes/S4/tmp/archive.DeepSpaceX.tar cli
+erwtensoep -a tar:///Volumes/S4/tmp/archive.DeepSpaceX.tar cli
 erwtensoep -a /Volumes/S4/tmp/archive.DeepSpaceX.tar stats
 erwtensoep -a /path/to/archive.tar restore --latest -o /path/to/output '*'
 erwtensoep -a /path/to/archive.tar fsck -n
@@ -58,8 +75,8 @@ The tar must contain repository storage files, including the superblock and
 object contents are read directly by offset without extraction. Both current
 `superblock.json.gz` and legacy `superblock.json` indexes are supported. The tar
 container must be uncompressed; its stored objects retain their normal gzip
-compression. Use `--storage-backend tar` for filenames without a tar suffix and
-`--tar-prefix` to override enclosing-directory detection.
+compression. A `tar:///` URL or `--storage-backend tar` selects tar storage for
+any filename. Use `--tar-prefix` to specify the enclosing directory.
 
 On any read-only repository, `merge`, `rm`, `rebuild`, and `fsck -y` fail before
 opening the repository or prompting. The shell blocks `rm`, and the file manager blocks Move and Delete. `fsck`
@@ -106,7 +123,7 @@ To compare two repositories, supply directories, tar files, or S3 locations
 in either position:
 
 ```sh
-erwtensoep compare /path/to/archive /path/to/archive.tar
+erwtensoep compare file:///path/to/archive tar:///path/to/archive.tar
 erwtensoep -a /path/to/archive compare -v /path/to/other-archive
 erwtensoep compare --shallow first.tar second.tar.gz
 ```

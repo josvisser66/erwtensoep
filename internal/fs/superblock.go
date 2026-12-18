@@ -154,7 +154,7 @@ func (sb *Superblock) fix(sbFile string) (err error) {
 
 func GetSuperblock(options *Options) (sb *Superblock, err error) {
 	if options.ArchiveDir == "" {
-		return nil, errors.New("Please specify the location of the archive directory")
+		return nil, errors.New("archive-dir is required")
 	}
 
 	if !options.QuietIndex {

@@ -1,48 +1,28 @@
 package fs
 
-import (
-	"fmt"
-	"path/filepath"
-	"strings"
+import "josvisser.nl/erwtensoep/internal/storage"
 
-	"josvisser.nl/erwtensoep/internal/storage"
-)
-
-func ensureStorage(options *Options) (err error) {
-	defer func() {
-		if err == nil && options.ReadOnly {
-			options.Storage = storage.AsReadOnly(options.Storage)
-		}
-	}()
-	if storage.IsS3Archive(options.ArchiveDir) {
-		if _, _, err := storage.ParseS3Archive(options.ArchiveDir); err != nil {
-			return err
-		}
-		if options.Storage == nil {
-			backend, err := storage.NewS3Backend(options.ArchiveDir, options.EndpointURL, options.Region)
-			if err != nil {
-				return err
-			}
-			options.Storage = backend
-		}
-		return nil
-	}
-	if strings.Contains(options.ArchiveDir, "://") {
-		return fmt.Errorf("unsupported archive URL scheme")
-	}
-	options.ArchiveDir, err = filepath.Abs(options.ArchiveDir)
+// Direct filesystem callers accept the same repository URLs and path shorthand
+// as the CLI. An injected backend is reused, including a tar already indexed by
+// the CLI or a memory repository opened earlier in this process.
+func ensureStorage(options *Options) error {
+	loc, err := storage.ParseRepositoryLocation(options.ArchiveDir, options.StorageBackend)
 	if err != nil {
 		return err
 	}
 	if options.Storage == nil {
-		if storage.IsTarArchive(options.ArchiveDir) {
-			options.Storage, err = storage.NewTarBackend(options.ArchiveDir, storage.TarOptions{Prefix: options.TarPrefix})
-			if err != nil {
-				return err
-			}
-		} else {
-			options.Storage = storage.NewLocalBackend(options.ArchiveDir)
+		b, err := loc.Open(options.EndpointURL, options.Region, storage.TarOptions{Prefix: options.TarPrefix})
+		if err != nil {
+			return err
 		}
+		options.Storage = b
+	}
+	if options.ReadOnly {
+		options.Storage = storage.AsReadOnly(options.Storage)
+	}
+	options.localArchiveDir = ""
+	if loc.Backend == "local" {
+		options.localArchiveDir = loc.Path
 	}
 	return nil
 }

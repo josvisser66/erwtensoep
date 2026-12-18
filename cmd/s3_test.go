@@ -19,8 +19,8 @@ import (
 )
 
 func TestS3FlagsConfigAndBackendSelection(t *testing.T) {
-	previousOptions, previousBackend := options, backend
-	t.Cleanup(func() { options, backend = previousOptions, previousBackend })
+	previousOptions := options
+	t.Cleanup(func() { options = previousOptions })
 	t.Setenv("AWS_ACCESS_KEY_ID", s3test.AccessKey)
 	t.Setenv("AWS_SECRET_ACCESS_KEY", s3test.SecretKey)
 	cmd := &cobra.Command{Use: "fsck"}
@@ -42,25 +42,22 @@ func TestS3FlagsConfigAndBackendSelection(t *testing.T) {
 	if options.EndpointURL != "https://override.example.com" {
 		t.Fatal("configuration replaced an explicit endpoint alias flag")
 	}
-	if err := ensureArchiveDir(cmd); err != nil {
-		t.Fatal(err)
-	}
 	for _, name := range []string{"auto", "s3", "local"} {
-		backend = name
-		if err := configureBackend(); err != nil {
+		options.StorageBackend = name
+		if err := configureRepository(cmd); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok := options.Storage.(*storage.S3Backend); !ok {
 			t.Fatalf("S3 URI did not select S3 with backend %s", name)
 		}
 	}
-	backend = "memory"
-	if err := configureBackend(); err == nil {
+	options.StorageBackend = "memory"
+	if err := configureRepository(cmd); err == nil {
 		t.Fatal("memory backend accepted S3 URL")
 	}
-	backend = "s3"
+	options.StorageBackend = "s3"
 	options.ArchiveDir = filepath.Join(t.TempDir(), "missing")
-	if err := ensureArchiveDir(cmd); err == nil || !strings.Contains(err.Error(), "s3://") {
+	if err := configureRepository(cmd); err == nil || !strings.Contains(err.Error(), "s3://") {
 		t.Fatalf("S3 selector accepted local location: %v", err)
 	}
 	if _, err := os.Stat(options.ArchiveDir); !os.IsNotExist(err) {

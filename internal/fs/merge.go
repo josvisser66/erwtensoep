@@ -82,7 +82,8 @@ func readIgnorePatterns(fullPath string, prev *ignorePatterns) (*ignorePatterns,
 
 func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int, errors int, err error) {
 	// Skip the archive directory to avoid self-ingesting metadata.
-	if strings.HasPrefix(fullPath, sb.options.ArchiveDir) {
+	root := sb.options.localArchiveDir
+	if root != "" && (fullPath == root || strings.HasPrefix(fullPath, strings.TrimSuffix(root, "/")+"/")) {
 		fmt.Println("WARNING: the archive directory is in the source directory (skipped)")
 		return
 	}

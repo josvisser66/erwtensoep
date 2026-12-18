@@ -24,6 +24,8 @@ func init() {
 			"superblocks, backups and unindexed files, without loading a superblock.\n" +
 			"Ignore directories, timestamps, ownership and permissions. Never extract\n" +
 			"or modify files. Keep both inputs idle throughout the comparison.\n" +
+			"Use a directory path, file:///dir, tar:///file, or s3://bucket/prefix on either side.\n" +
+			"Bare regular files are also accepted as tar inputs. Compare requires persistent storage.\n" +
 			"Supply LEFT as the first argument or use --archive-dir / -a.\n" +
 			"Global backend/S3 flags select LEFT; RIGHT defaults to auto detection\n" +
 			"and inherits the global endpoint/region unless overridden.",
@@ -46,7 +48,7 @@ func init() {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			left := storage.ArchiveWalkOptions{Backend: backend, EndpointURL: options.EndpointURL, Region: options.Region, TarPrefix: options.TarPrefix}
+			left := storage.ArchiveWalkOptions{Backend: options.StorageBackend, EndpointURL: options.EndpointURL, Region: options.Region, TarPrefix: options.TarPrefix}
 			right := left
 			right.Backend = rightBackend
 			if cmd.Flags().Changed("left-tar-prefix") {

@@ -12,6 +12,7 @@ them, remove paths, and check or repair the archive.
 ## Contents
 
 - [Build and run](#build-and-run)
+- [Repository locations](#repository-locations)
 - [Understand archive paths and versions](#understand-archive-paths-and-versions)
 - [Files and directories with the same name](#files-and-directories-with-the-same-name)
 - [Common tasks](#common-tasks)
@@ -44,8 +45,8 @@ erwtensoep --archive-dir ARCHIVE SUBCOMMAND [OPTIONS] [ARGUMENTS...]
 
 | Global option | Meaning |
 | --- | --- |
-| `-a`, `--archive-dir LOCATION` | Local directory, existing tar repository file, or `s3://bucket/prefix`. Required for archive operations unless configured. |
-| `--storage-backend NAME` | `auto` by default: directories use local storage, tar filenames select read-only tar storage, and S3 URLs use S3. Also accepts `local`, `tar`, `s3`, and temporary `memory`. S3 URLs and tar filenames override the older `local` setting; a directory ending in `.tar` still uses local storage. |
+| `-a`, `--archive-dir LOCATION` | Repository URL or bare path. Supply it here or in configuration for archive operations. |
+| `--storage-backend NAME` | `auto` selects storage from the location. Also accepts `local`, `tar`, `s3`, and `memory`. See the selection rules below. |
 | `--read-only` | Treat any repository as read-only. Write commands fail before repository access; interactive removal and repairs are also denied. Tar repositories are always read-only. |
 | `--tar-prefix PREFIX` | Enclosing repository directory inside a tar. Default: detect from the first member; `.` disables prefix removal. |
 | `--endpoint-url URL`, `--endpoint_url URL` | S3 provider's service endpoint. Required for S3, including AWS. |
@@ -55,6 +56,40 @@ erwtensoep --archive-dir ARCHIVE SUBCOMMAND [OPTIONS] [ARGUMENTS...]
 Use `erwtensoep help COMMAND` or `erwtensoep COMMAND --help` for built-in help.
 Inside `cli`, use `help COMMAND` or `COMMAND --help`; there, `-h` can mean
 human-readable sizes.
+
+## Repository locations
+
+The same repository address works in `-a`, in the `archive-dir` configuration
+key, and on either side of `compare` for persistent repositories.
+
+| Backend | URL example | Meaning |
+| --- | --- | --- |
+| Local | `file:///Volumes/S4/archive.DeepSpaceX` | Directory on this machine |
+| Tar | `tar:///Volumes/S4/tmp/archive.DeepSpaceX.tar` | Read-only repository in a tar file, with any filename suffix |
+| S3 | `s3://my-bucket/backups/work` | Repository under a bucket prefix. Supply the service endpoint separately. |
+| Memory | `memory://` | Fresh temporary store for this command. Its contents disappear when the command exits. |
+
+**Bare paths** can be relative or absolute and default to local directories.
+An existing regular file ending in `.tar`, `.tar.gz`, or `.tgz` selects tar
+storage. Direct browsing requires an uncompressed tar. A directory or missing
+path named `backup.tar` follows the normal directory rules. For compatibility,
+`compare` also accepts bare regular files with other suffixes as tar inputs and
+can stream gzip-compressed tars.
+
+**URL paths** in `file:///` and `tar:///` are absolute. The empty host and
+`localhost` refer to this machine. Use `%20` for a space, `%23` for a literal
+`#`, `%3F` for `?`, and `%25` for `%`. For example,
+`file:///Volumes/S4/My%20Archive` and the quoted bare path
+`'/Volumes/S4/My Archive'` select the same directory. Bare paths are used
+literally. Prefix a relative name such as `file:notes` with `./` to distinguish
+it from a URL scheme. Repository URLs take no username, password, query, or fragment.
+Use `--tar-prefix` to select an enclosing tar directory and `--endpoint-url`
+and `--region` to configure S3.
+
+The default `auto` and the older `local` backend setting both honor the URL.
+An explicit `tar`, `s3`, or `memory` selector must agree with the URL.
+Merge source operands and restore output directories keep their ordinary
+filesystem path syntax.
 
 ## Understand archive paths and versions
 
@@ -388,7 +423,7 @@ S3 usage differs from local disk usage:
 Pass an existing tar of a repository as the archive location:
 
 ```sh
-erwtensoep -a /Volumes/S4/tmp/archive.DeepSpaceX.tar cli
+erwtensoep -a tar:///Volumes/S4/tmp/archive.DeepSpaceX.tar cli
 erwtensoep -a /path/to/archive.tar ls
 erwtensoep -a /path/to/archive.tar stats
 erwtensoep -a /path/to/archive.tar restore --latest -o /path/to/output '*'
@@ -396,8 +431,8 @@ erwtensoep -a /path/to/archive.tar verify
 erwtensoep -a /path/to/archive.tar fsck -nv
 ```
 
-`auto` (and the older `local` setting) recognizes tar filenames. Select
-`--storage-backend tar` explicitly for a filename without a tar suffix.
+An existing tar filename still works as shorthand. For a filename without
+a tar suffix, use a `tar:///` URL or `--storage-backend tar`.
 A directory whose name ends in `.tar` remains a local directory repository.
 Tar storage requires an existing regular file; it never creates an archive.
 
@@ -720,7 +755,7 @@ Edit or merge settings into your home configuration as appropriate:
 
 ```json
 {
-  "archive-dir": "/absolute/path/to/archive",
+  "archive-dir": "file:///absolute/path/to/archive",
   "storage-backend": "auto",
   "merge": {
     "min-size": 0,
@@ -745,8 +780,8 @@ command sections are `merge`, `ls`, `cli`, `mc`, `rm`, `restore`, `verify`, `com
 The usable settings are `archive-dir`, `storage-backend`, `read-only`, `tar-prefix`, `endpoint_url`, `region`,
 `min-size`, `max-size`,
 `dry-run`, `sb-write-threshold`, `output-dir`, and `shallow`. JSON sizes are
-integer byte counts, not strings such as `100MB`. Paths are used literally:
-JSON values do not expand `~` or environment variables. Fsck's `yes`, `no`, and
+integer byte counts. Repository addresses use the same URL and bare-path rules
+as `-a`. JSON strings do not expand `~` or environment variables. Fsck's `yes`, `no`, and
 `verbose` flags are not configurable in this file. History has its own file.
 
 ## Subcommand reference
@@ -900,14 +935,15 @@ It depends on loading the existing index; use `fsck` if that fails.
 
 ### `compare [LEFT] RIGHT`
 
-Compare the physical storage of two repositories. Either location can be a
-local directory, tar file, gzip-compressed tar, or `s3://bucket/prefix`.
+Compare the physical storage of two repositories. Either operand accepts a
+`file:///`, `tar:///`, or `s3://` URL, a bare directory, or a bare tar filename.
+The temporary `memory://` backend has no stored repository to compare.
 Supply both locations as arguments, or select `LEFT` with `-a` /
 `--archive-dir` or configuration and provide only `RIGHT`. Do not provide both
 a positional left location and `-a`.
 
 ```sh
-erwtensoep compare -v /Volumes/S4/archive.DeepSpaceX /Volumes/S4/tmp/archive.DeepSpaceX.tar
+erwtensoep compare -v /Volumes/S4/archive.DeepSpaceX tar:///Volumes/S4/tmp/archive.DeepSpaceX.tar
 erwtensoep -a /path/to/archive compare /path/to/other-archive
 erwtensoep compare --shallow first.tar second.tar.gz
 erwtensoep compare /path/to/archive s3://bucket/backup \

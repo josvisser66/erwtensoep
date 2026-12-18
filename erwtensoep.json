@@ -1,5 +1,5 @@
 {
-  "archive-dir": "/path/to/archive",
+  "archive-dir": "file:///path/to/archive",
   "storage-backend": "auto",
   "merge": {
     "min-size": 0,

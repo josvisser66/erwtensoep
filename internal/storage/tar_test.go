@@ -198,7 +198,7 @@ func TestTarBackendExplicitPrefixAndSelection(t *testing.T) {
 	if n, err := b.BlobSize("file"); err != nil || n != 4 {
 		t.Fatalf("%d %v", n, err)
 	}
-	if !IsTarArchive(filename) || !IsTarArchive(filename+".gz") || IsTarArchive("s3://bucket/file.tar") {
+	if !IsTarArchive(filename) || IsTarArchive(filename+".gz") {
 		t.Fatal("wrong backend selection")
 	}
 	directory := filepath.Join(t.TempDir(), "directory.tar")

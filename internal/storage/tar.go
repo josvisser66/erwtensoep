@@ -34,18 +34,16 @@ type tarObject struct {
 	link         string
 }
 
-// IsTarArchive recognizes tar filenames without mistaking an existing directory
-// with a tar suffix for a file. Compressed names select tar to give a clear error.
+// IsTarArchive recognizes the bare-path shorthand for an existing regular tar
+// file. Missing paths and directories, including those ending in .tar, default
+// to directory repositories. Compressed filenames select tar for its gzip diagnostic.
 func IsTarArchive(location string) bool {
-	if strings.Contains(location, "://") {
-		return false
-	}
 	name := strings.ToLower(location)
 	if !strings.HasSuffix(name, ".tar") && !strings.HasSuffix(name, ".tar.gz") && !strings.HasSuffix(name, ".tgz") {
 		return false
 	}
 	info, err := os.Stat(location)
-	return err != nil || !info.IsDir()
+	return err == nil && info.Mode().IsRegular()
 }
 
 func NewTarBackend(filename string, options TarOptions) (*TarBackend, error) {

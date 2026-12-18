@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"josvisser.nl/erwtensoep/internal/tarutil"
@@ -48,44 +47,36 @@ type ArchiveWalkOptions struct {
 }
 
 // OpenArchiveWalker validates a comparison source without creating storage or
-// loading its superblock. Regular local files are treated as tar regardless of
-// suffix, preserving comparison of gzip tars and files with arbitrary names.
+// loading its superblock. Explicit file URLs select directories. Bare regular
+// files retain the comparison shorthand for plain or gzip tars of any suffix.
 func OpenArchiveWalker(location string, options ArchiveWalkOptions) (ArchiveWalker, error) {
-	if location == "" {
-		return nil, errors.New("archive location is required")
+	loc, err := ParseRepositoryLocation(location, options.Backend)
+	if err != nil {
+		return nil, err
 	}
-	backend := strings.ToLower(options.Backend)
-	switch backend {
-	case "", "auto", "local", "tar", "s3":
-	default:
-		return nil, fmt.Errorf("unsupported comparison backend %q (use auto, local, tar, or s3)", options.Backend)
-	}
-	if IsS3Archive(location) {
-		if backend == "tar" {
-			return nil, errors.New("tar storage requires a local tar file")
-		}
-		b, err := NewS3Backend(location, options.EndpointURL, options.Region)
+	switch loc.Backend {
+	case "memory":
+		return nil, errors.New("compare needs stored objects; memory repositories last for a single invocation")
+	case "s3":
+		b, err := NewS3Backend(loc.Path, options.EndpointURL, options.Region)
 		if err != nil {
 			return nil, err
 		}
 		return AsReadOnly(b).(ArchiveWalker), nil
 	}
-	if strings.Contains(location, "://") {
-		return nil, errors.New("unsupported archive URL scheme")
-	}
-	if backend == "s3" {
-		return nil, errors.New("S3 storage requires an s3://bucket/prefix location")
-	}
-	name, err := filepath.Abs(location)
-	if err != nil {
-		return nil, err
-	}
+	name := loc.Path
 	info, err := os.Stat(name)
 	if err != nil {
 		return nil, err
 	}
-	if info.IsDir() && backend != "tar" {
-		return AsReadOnly(NewLocalBackend(name)).(ArchiveWalker), nil
+	if loc.Backend == "local" {
+		if info.IsDir() {
+			return AsReadOnly(NewLocalBackend(name)).(ArchiveWalker), nil
+		}
+		if !loc.barePath {
+			return nil, fmt.Errorf("archive %q is not a directory", name)
+		}
+		// Historically compare also accepts bare tar files without a tar suffix.
 	}
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("archive %q must be a directory or a regular tar file", location)

@@ -187,7 +187,7 @@ func TestReadOnlyCommandsExitBeforeAccess(t *testing.T) {
 	for _, prefix := range [][]string{
 		{"--read-only", "-a", filepath.Join(t.TempDir(), "missing")},
 		{"--read-only", "-a", "s3://bucket/work", "--endpoint-url="},
-		{"-a", filepath.Join(t.TempDir(), "missing.tar")},
+		{"-a", "tar://" + filepath.ToSlash(filepath.Join(t.TempDir(), "missing.tar"))},
 		{"--read-only=false", "--storage-backend=tar", "-a", filepath.Join(t.TempDir(), "missing.backup")},
 	} {
 		for _, args := range [][]string{{"merge", "missing"}, {"merge", "--dry-run", "missing"}, {"rm", "file"}, {"rebuild"}, {"fsck", "-y"}} {

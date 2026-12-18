@@ -57,7 +57,7 @@ erwtensoep/
 | [`internal/fs/fsck.go`](../internal/fs/fsck.go), [`fsck_objects.go`](../internal/fs/fsck_objects.go) | Inspection, validation, repair planning, and repair execution. |
 | `internal/fs/verify.go`, `rebuild.go` | Earlier presence/gzip verifier and separate index reconstruction. |
 | `cmd/compare.go`, `internal/fs/compare.go`, `internal/storage/walk.go` | Read-only physical comparison of local, tar/gzip, and S3 repositories, independent of the superblock. |
-| [`internal/storage/backend.go`](../internal/storage/backend.go), `local.go`, [`s3.go`](../internal/storage/s3.go), `memory.go`, `path.go`, `inventory.go` | Object operations, local/S3 fan-out mapping, memory backend, key validation, inventory/pruning. |
+| [`internal/storage/backend.go`](../internal/storage/backend.go), [`location.go`](../internal/storage/location.go), `local.go`, [`s3.go`](../internal/storage/s3.go), `memory.go`, `path.go`, `inventory.go` | Object operations, local/S3 fan-out mapping, memory backend, key validation, inventory/pruning. |
 | `internal/storage/tar.go`, `readonly.go`, `internal/tarutil/paths.go` | Direct read-only tar access, backend write protection, and shared tar path/framing rules. |
 
 Direct dependencies declared in [go.mod](../go.mod) are Cobra and pflag for
@@ -76,22 +76,23 @@ Package `main` registers commands through `init` functions. Cobra's root
 
 1. Load `~/.erwtensoep.json` and apply top-level settings, then the selected
    command section. Flags explicitly set by the user retain precedence.
-2. Determine read-only access from the flag/configuration or inherent tar
-   backend. Reject `merge`, `rm`, `rebuild`, and `fsck -y` before storage access
-   or creation prompts. For other read-only fsck runs, force check-only mode.
-3. Require an archive location, except for `hello` and `recipe`, which skip
-   storage initialization. Local archive commands offer to create a missing
-   directory; read-only mode and `fsck` return an error. S3 locations are parsed without host
-   filesystem operations or bucket-creation prompts.
-4. Select storage. The default `auto` selects S3 for an `s3://bucket/prefix`
-   URL, read-only tar storage for tar filenames, and local storage for directories.
-   S3 URLs and tar filenames also override the old `local` configuration value.
-   Explicit `tar` supports other filename suffixes. Explicit `s3` requires a URL; `memory` rejects S3 URLs
-   and creates a fresh in-memory store. S3 construction validates the endpoint
-   and environment credentials before sending requests.
+2. Resolve the configured location with `storage.ParseRepositoryLocation`.
+   The schemes `file`, `tar`, `s3`, and `memory` select the corresponding
+   backend. Bare paths default to directories. Existing regular files with a
+   tar suffix keep their tar shorthand. Local and tar paths become absolute,
+   and URL paths are percent-decoded once. The old `local` selector accepts
+   all URL schemes like `auto`. The other selectors must agree with a URL.
+3. Check the explicit read-only flag and the resolved tar backend before
+   opening storage. Reject write commands and force check-only mode for fsck.
+   Only a local directory backend can prompt to create a missing directory.
+   Read-only mode and fsck require an existing repository. `hello` and
+   `recipe` skip repository initialization.
+4. Open the selected backend with `RepositoryLocation.Open`. S3 validates its
+   endpoint, region and environment credentials through the existing S3
+   constructor. Memory creates a fresh store for this invocation.
 
 `compare` has its own initialization hook: apply configuration, select both
-locations, and open read-only physical walkers. It never creates storage or
+locations with the shared resolver, and open read-only physical walkers. It never creates storage or
 loads a superblock. Both locations are validated before scanning starts.
 
 Configuration uses pointer fields to distinguish an omitted value from zero or
@@ -105,9 +106,10 @@ S3 settings are `endpoint_url` and `region`. Global flag normalization aliases
 Archive methods receive [`fs.Options`](../internal/fs/options.go). Most commands
 load the index with `GetSuperblock`. Fsck and rebuild take independent paths to
 avoid requiring a healthy loaded index. All three use `ensureStorage`, which
-preserves S3 URLs and only applies `filepath.Abs` to local locations. This also
-supports direct filesystem-package callers supplying an S3 location, endpoint,
-and region without an injected backend. `main` exits with status 1 when Cobra
+uses the same resolver and backend constructors for direct filesystem-package
+callers. It keeps the configured address intact, opens filesystem repositories by
+absolute path, and reuses an injected backend. Merge uses the resolved local
+directory to exclude the repository from its own input tree. `main` exits with status 1 when Cobra
 returns an error. Individual merge failures can be accumulated as reported
 counts, and the interactive shell catches command errors and keeps running;
 neither necessarily produces a failing process exit.
@@ -878,6 +880,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 
 | Test area | Important behaviors |
 | --- | --- |
+| `internal/storage/location_test.go`, `cmd/repository_url_test.go` | URL parsing, legacy path selection, configuration, read-only access, comparison operands, and local merge exclusions. |
 | `internal/fs/backup_test.go`, `restore_test.go`, `rebuild_test.go` | Versions, sharing, restoration patterns, independent index reconstruction. |
 | `internal/fs/merge_tar_test.go`, `cmd/merge_tar_test.go` | Tar/gzip formats, metadata, hard links, exclusion order, size limits, dry runs, damaged/unsafe sources, fixed block boundaries, warnings, mixed sources, and local/S3 round trips. |
 | `internal/storage/tar_test.go`, `readonly_test.go`, `internal/fs/readonly_test.go`, `cmd/tar_backend_test.go` | Tar offset reads, bounds, hard links, malformed/replaced inputs, modern/legacy indexes, read-only API enforcement, early command rejection, configuration overrides, and S3 reads without write requests. |
