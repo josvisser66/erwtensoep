@@ -17,7 +17,7 @@ var (
 func addArchiveDirFlag(cmd *cobra.Command) string {
 	flagName := "archive-dir"
 	// --archive-dir and the archive-dir configuration key accept the same locations.
-	cmd.PersistentFlags().StringVarP(&options.ArchiveDir, flagName, "a", "", "Repository directory, existing tar filename, or URL (file:///dir, tar:///file, s3://bucket/prefix, memory://)")
+	cmd.PersistentFlags().StringVarP(&options.ArchiveDir, flagName, "a", "", "Repository @name, directory, existing tar filename, or URL (file:///dir, tar:///file, s3://bucket/prefix, memory://)")
 	return flagName
 }
 
@@ -46,8 +46,8 @@ func addBackendFlag(cmd *cobra.Command) {
 	cmd.PersistentFlags().StringVar(&options.StorageBackend, "storage-backend", "auto", "Storage backend (auto, local, tar, s3, memory). URLs select storage automatically. Tar is read-only.")
 	cmd.PersistentFlags().BoolVar(&options.ReadOnly, "read-only", false, "Deny all repository writes, including repairs and interactive edits")
 	cmd.PersistentFlags().StringVar(&options.TarPrefix, "tar-prefix", "", "Repository prefix inside a tar (default: detect; use . for none)")
-	cmd.PersistentFlags().StringVar(&options.EndpointURL, "endpoint-url", "", "S3 provider service URL (required for S3 archives; also --endpoint_url)")
-	cmd.PersistentFlags().StringVar(&options.Region, "region", "", "S3 signing region (default AWS_REGION, AWS_DEFAULT_REGION, then us-east-1)")
+	cmd.PersistentFlags().StringVar(&options.S3.EndpointURL, "endpoint-url", "", "Override the S3 server URL from s3-buckets or endpoint_url (also --endpoint_url)")
+	cmd.PersistentFlags().StringVar(&options.S3.Region, "region", "", "Override the configured S3 signing region (fallback AWS_REGION, AWS_DEFAULT_REGION, then us-east-1)")
 }
 
 func addOutputDirFlag(cmd *cobra.Command) {

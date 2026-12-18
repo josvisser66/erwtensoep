@@ -18,7 +18,7 @@ func TestS3StorageInitializationAndOrphanRecovery(t *testing.T) {
 	t.Setenv("AWS_SESSION_TOKEN", "")
 	server := s3test.New(t)
 	newOptions := func() *Options {
-		return &Options{ArchiveDir: "s3://bucket/work", EndpointURL: server.URL, Region: "test-region-1",
+		return &Options{ArchiveDir: "s3://bucket/work", S3: storage.S3Options{EndpointURL: server.URL, Region: "test-region-1"},
 			MaxSize: math.MaxInt64, SuperblockWriteThreshold: math.MaxInt64}
 	}
 	opts := newOptions()

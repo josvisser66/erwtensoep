@@ -14,6 +14,7 @@ import (
 
 func init() {
 	var shallow, verbose bool
+	var leftArchive, rightArchive string
 	var leftPrefix, rightPrefix, rightBackend, rightEndpoint, rightRegion string
 	command := &cobra.Command{
 		Use:   "compare [LEFT] RIGHT",
@@ -24,31 +25,46 @@ func init() {
 			"superblocks, backups and unindexed files, without loading a superblock.\n" +
 			"Ignore directories, timestamps, ownership and permissions. Never extract\n" +
 			"or modify files. Keep both inputs idle throughout the comparison.\n" +
-			"Use a directory path, file:///dir, tar:///file, or s3://bucket/prefix on either side.\n" +
+			"Use @name, a directory path, file:///dir, tar:///file, or s3://bucket/prefix on either side.\n" +
 			"Bare regular files are also accepted as tar inputs. Compare requires persistent storage.\n" +
 			"Supply LEFT as the first argument or use --archive-dir / -a.\n" +
-			"Global backend/S3 flags select LEFT; RIGHT defaults to auto detection\n" +
-			"and inherits the global endpoint/region unless overridden.",
+			"Global backend selection applies to LEFT. RIGHT defaults to auto detection.\n" +
+			"Each S3 input uses its own server, region and credentials from s3-buckets\n" +
+			"in ~/.erwtensoep.json. Explicit --endpoint-url and --region override both\n" +
+			"inputs unless you supply the corresponding --right-* flag.",
 		Args: cobra.RangeArgs(1, 2),
 		// Open both sources through read-only physical walkers, avoiding normal
 		// repository initialization, creation prompts and superblock loading.
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			if err := applyConfig(cmd); err != nil {
+			aliases, err := applyConfig(cmd)
+			if err != nil {
 				return err
 			}
+			leftLocation := options.ArchiveDir
 			if len(args) == 2 {
 				if cmd.Flags().Changed("archive-dir") {
 					return errors.New("specify LEFT either positionally or with --archive-dir, not both")
 				}
-				options.ArchiveDir = args[0]
+				leftLocation = args[0]
 			}
-			if options.ArchiveDir == "" {
+			if leftLocation == "" {
 				return errors.New("left archive is required (supply LEFT or --archive-dir)")
 			}
+			left, err := aliases.resolve(leftLocation)
+			if err != nil {
+				return fmt.Errorf("left archive: %w", err)
+			}
+			right, err := aliases.resolve(args[len(args)-1])
+			if err != nil {
+				return fmt.Errorf("right archive: %w", err)
+			}
+			leftArchive, rightArchive = left.URL, right.URL
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			left := storage.ArchiveWalkOptions{Backend: options.StorageBackend, EndpointURL: options.EndpointURL, Region: options.Region, TarPrefix: options.TarPrefix}
+			left := storage.ArchiveWalkOptions{
+				Backend: options.StorageBackend, TarPrefix: options.TarPrefix, S3: options.S3,
+			}
 			right := left
 			right.Backend = rightBackend
 			if cmd.Flags().Changed("left-tar-prefix") {
@@ -58,10 +74,12 @@ func init() {
 				right.TarPrefix = rightPrefix
 			}
 			if cmd.Flags().Changed("right-endpoint-url") {
-				right.EndpointURL = rightEndpoint
+				right.S3.EndpointURL = rightEndpoint
+				right.S3.OverrideEndpoint = true
 			}
 			if cmd.Flags().Changed("right-region") {
-				right.Region = rightRegion
+				right.S3.Region = rightRegion
+				right.S3.OverrideRegion = true
 			}
 			compareOptions := fs.CompareOptions{Shallow: shallow, Left: left, Right: right,
 				Issue: func(issue fs.CompareIssue) error {
@@ -84,7 +102,7 @@ func init() {
 					}
 				}
 			}
-			report, err := fs.CompareArchives(options.ArchiveDir, args[len(args)-1], compareOptions)
+			report, err := fs.CompareArchives(leftArchive, rightArchive, compareOptions)
 			if err != nil {
 				return fmt.Errorf("compare incomplete: %w", err)
 			}
@@ -102,7 +120,7 @@ func init() {
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Left: %q; right: %q.\n%sComparison: %s.\n"+
 				"Left: %s files; right: %s files; matched: %s.\n"+
 				"Left only: %s; right only: %s; different: %s; invalid members: %s.\n",
-				options.ArchiveDir, args[len(args)-1], prefixes, mode,
+				leftArchive, rightArchive, prefixes, mode,
 				humanize.Comma(report.LeftFiles), humanize.Comma(report.RightFiles), humanize.Comma(report.Matched),
 				humanize.Comma(report.LeftOnly), humanize.Comma(report.RightOnly), humanize.Comma(report.Different), humanize.Comma(report.InvalidMembers)); err != nil {
 				return err
@@ -119,7 +137,7 @@ func init() {
 	command.Flags().StringVar(&leftPrefix, "left-tar-prefix", "", "Override --tar-prefix for LEFT (use . for none)")
 	command.Flags().StringVar(&rightPrefix, "right-tar-prefix", "", "Override --tar-prefix for RIGHT (use . for none)")
 	command.Flags().StringVar(&rightBackend, "right-backend", "auto", "RIGHT storage backend (auto, local, tar, s3)")
-	command.Flags().StringVar(&rightEndpoint, "right-endpoint-url", "", "RIGHT S3 endpoint (default: --endpoint-url)")
-	command.Flags().StringVar(&rightRegion, "right-region", "", "RIGHT S3 signing region (default: --region)")
+	command.Flags().StringVar(&rightEndpoint, "right-endpoint-url", "", "Override the S3 server URL for RIGHT only")
+	command.Flags().StringVar(&rightRegion, "right-region", "", "Override the S3 signing region for RIGHT only")
 	rootCmd.AddCommand(command)
 }

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"josvisser.nl/erwtensoep/internal/testutil/s3test"
 )
 
@@ -80,6 +82,60 @@ func TestS3Configuration(t *testing.T) {
 				t.Fatalf("missing credential: %v", err)
 			}
 		})
+	}
+}
+
+func TestS3BucketCredentials(t *testing.T) {
+	s3Environment(t)
+	t.Setenv("WORK_ACCESS", "work-id")
+	t.Setenv("WORK_SECRET", "$literal-after-lookup")
+	t.Setenv("EMPTY_SECRET", "")
+	options := S3Options{EndpointURL: "https://example.com", Buckets: map[string]S3Bucket{
+		"home":        {Credentials: &S3Credentials{AccessKey: "home-id", SecretKey: "literal$secret"}},
+		"work":        {Credentials: &S3Credentials{AccessKey: "$WORK_ACCESS", SecretKey: "$WORK_SECRET"}},
+		"other":       {Credentials: &S3Credentials{AccessKey: "unused", SecretKey: "$EMPTY_SECRET"}},
+		"server-only": {Server: aws.String("https://server.example.com")},
+	}}
+	for _, tc := range []struct{ location, access, secret, token string }{
+		{"s3://home", "home-id", "literal$secret", ""},
+		{"s3://home/a/b", "home-id", "literal$secret", ""},
+		{"s3://work/archive", "work-id", "$literal-after-lookup", ""},
+		{"s3://work-2/archive", s3test.AccessKey, s3test.SecretKey, "test-session"},
+		{"s3://server-only/archive", s3test.AccessKey, s3test.SecretKey, "test-session"},
+	} {
+		loc, err := ParseRepositoryLocation(tc.location, "auto")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := loc.Open(options, TarOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := b.(*S3Backend).client.Options().Credentials.Retrieve(context.Background())
+		if err != nil || got.AccessKeyID != tc.access || got.SecretAccessKey != tc.secret || got.SessionToken != tc.token {
+			t.Fatalf("incorrect credentials for %s: %v", tc.location, err)
+		}
+	}
+}
+
+func TestS3BucketCredentialsInvalid(t *testing.T) {
+	s3Environment(t) // A malformed entry must fail even with a working environment.
+	t.Setenv("EMPTY_SECRET", "")
+	t.Setenv("UNSET_SECRET", "")
+	if err := os.Unsetenv("UNSET_SECRET"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ access, secret, want string }{
+		{"", "private-secret", "access-key"},
+		{"private-id", "", "secret-key"},
+		{"private-id", "$", "environment variable name"},
+		{"private-id", "$EMPTY_SECRET", "EMPTY_SECRET"},
+		{"private-id", "$UNSET_SECRET", "UNSET_SECRET"},
+	} {
+		_, err := credentialsForBucket("work", &S3Credentials{AccessKey: tc.access, SecretKey: tc.secret})
+		if err == nil || !strings.Contains(err.Error(), "work") || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private-") {
+			t.Fatalf("unexpected credential error for %s: %v", tc.want, err)
+		}
 	}
 }
 

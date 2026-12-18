@@ -1,5 +1,17 @@
 {
-  "archive-dir": "file:///path/to/archive",
+  "archive-dir": "@work",
+  "repositories": {
+    "work": {
+      "url": "file:///path/to/archive"
+    },
+    "snapshot": {
+      "url": "tar:///path/to/archive.tar"
+    },
+    "reference": {
+      "url": "/path/to/other/archive",
+      "read-only": true
+    }
+  },
   "storage-backend": "auto",
   "merge": {
     "min-size": 0,

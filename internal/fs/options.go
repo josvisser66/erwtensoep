@@ -6,8 +6,7 @@ type Options struct {
 	// ArchiveDir accepts a repository URL or a bare filesystem path.
 	ArchiveDir               string
 	StorageBackend           string
-	EndpointURL              string
-	Region                   string
+	S3                       storage.S3Options
 	MinSize                  int64
 	MaxSize                  int64
 	SuperblockWriteThreshold int64

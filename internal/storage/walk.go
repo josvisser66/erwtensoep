@@ -43,7 +43,8 @@ type ArchiveWalker interface {
 }
 
 type ArchiveWalkOptions struct {
-	Backend, EndpointURL, Region, TarPrefix string
+	Backend, TarPrefix string
+	S3                 S3Options
 }
 
 // OpenArchiveWalker validates a comparison source without creating storage or
@@ -58,7 +59,7 @@ func OpenArchiveWalker(location string, options ArchiveWalkOptions) (ArchiveWalk
 	case "memory":
 		return nil, errors.New("compare needs stored objects; memory repositories last for a single invocation")
 	case "s3":
-		b, err := NewS3Backend(loc.Path, options.EndpointURL, options.Region)
+		b, err := newS3Backend(loc.Path, options.S3)
 		if err != nil {
 			return nil, err
 		}

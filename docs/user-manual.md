@@ -13,6 +13,7 @@ them, remove paths, and check or repair the archive.
 
 - [Build and run](#build-and-run)
 - [Repository locations](#repository-locations)
+  - [Named repositories](#named-repositories)
 - [Understand archive paths and versions](#understand-archive-paths-and-versions)
 - [Files and directories with the same name](#files-and-directories-with-the-same-name)
 - [Common tasks](#common-tasks)
@@ -45,12 +46,12 @@ erwtensoep --archive-dir ARCHIVE SUBCOMMAND [OPTIONS] [ARGUMENTS...]
 
 | Global option | Meaning |
 | --- | --- |
-| `-a`, `--archive-dir LOCATION` | Repository URL or bare path. Supply it here or in configuration for archive operations. |
+| `-a`, `--archive-dir LOCATION` | Repository `@name`, URL or bare path. Supply it here or in configuration for archive operations. |
 | `--storage-backend NAME` | `auto` selects storage from the location. Also accepts `local`, `tar`, `s3`, and `memory`. See the selection rules below. |
 | `--read-only` | Treat any repository as read-only. Write commands fail before repository access; interactive removal and repairs are also denied. Tar repositories are always read-only. |
 | `--tar-prefix PREFIX` | Enclosing repository directory inside a tar. Default: detect from the first member; `.` disables prefix removal. |
-| `--endpoint-url URL`, `--endpoint_url URL` | S3 provider's service endpoint. Required for S3, including AWS. |
-| `--region REGION` | S3 signing region. Defaults to `AWS_REGION`, then `AWS_DEFAULT_REGION`, then `us-east-1`. |
+| `--endpoint-url URL`, `--endpoint_url URL` | Override the configured S3 server. Every S3 bucket needs a service endpoint, including AWS buckets. |
+| `--region REGION` | Override the configured signing region. Without a configured region, S3 uses `AWS_REGION`, then `AWS_DEFAULT_REGION`, then `us-east-1`. |
 | `-h`, `--help` | Help for the selected command. |
 
 Use `erwtensoep help COMMAND` or `erwtensoep COMMAND --help` for built-in help.
@@ -83,13 +84,58 @@ can stream gzip-compressed tars.
 `'/Volumes/S4/My Archive'` select the same directory. Bare paths are used
 literally. Prefix a relative name such as `file:notes` with `./` to distinguish
 it from a URL scheme. Repository URLs take no username, password, query, or fragment.
-Use `--tar-prefix` to select an enclosing tar directory and `--endpoint-url`
-and `--region` to configure S3.
+Use `--tar-prefix` to select an enclosing tar directory. For S3, [configure
+each bucket](#configure-s3-by-bucket) or supply `--endpoint-url` and `--region`.
 
 The default `auto` and the older `local` backend setting both honor the URL.
 An explicit `tar`, `s3`, or `memory` selector must agree with the URL.
 Merge source operands and restore output directories keep their ordinary
 filesystem path syntax.
+
+### Named repositories
+
+Give frequently used repositories names in the top-level `repositories`
+object of `~/.erwtensoep.json`. Write the name without `@` when defining
+it and with `@` when selecting it. Each `url` accepts a repository URL or
+bare path. Relative paths start in the directory where you run erwtensoep.
+
+```json
+{
+  "repositories": {
+    "deepspace": { "url": "/Volumes/S4/archive.DeepSpaceX" },
+    "snapshot": { "url": "tar:///Volumes/S4/tmp/archive.DeepSpaceX.tar" },
+    "offsite": { "url": "s3://my-backups/DeepSpaceX", "read-only": true }
+  },
+  "archive-dir": "@deepspace",
+  "cli": { "archive-dir": "@snapshot" }
+}
+```
+
+Here `erwtensoep ls` uses the local directory and `erwtensoep cli` opens
+the tar. An explicit `-a` overrides either default. With one operand,
+`compare` uses the selected default for its left side. With two operands,
+it looks up each side independently and reports the resolved locations.
+
+```sh
+erwtensoep -a @deepspace mc
+erwtensoep -a @snapshot restore --latest -o /tmp/restore '*'
+erwtensoep compare @snapshot
+erwtensoep compare @deepspace @offsite
+```
+
+For S3, configure the [bucket's connection settings](#configure-s3-by-bucket)
+using its actual bucket name, here `my-backups`. A name can add
+[read-only protection](#protect-a-repository-with-read-only-mode) with
+`"read-only": true`. This applies when you use that name. It does not
+change permissions on the underlying directory or bucket. An explicit
+`--read-only=false` can override this setting on writable backends.
+Tar repositories always remain read-only.
+
+Names are case-sensitive. Each must point directly to a URL or path.
+An unknown name, a missing `url` or a reference to another name fails
+before the repository opens. To use a literal repository path that starts
+with `@`, prefix it with `./`, as in `-a ./@work`. Merge sources, file names
+inside an archive and restore destinations always treat `@` literally.
 
 ## Understand archive paths and versions
 
@@ -318,21 +364,94 @@ slash is optional. `s3://my-backups` uses the bucket root, but separate prefixes
 make it easier to keep archives apart. Empty internal path components and `.`
 or `..` components are rejected rather than normalized to a different archive.
 
-Set the credentials in the environment of the erwtensoep process:
+#### Configure S3 by bucket
+
+In `~/.erwtensoep.json`, use the exact bucket name as the key under
+`s3-buckets`. All prefixes in that bucket share its settings. For example,
+both `s3://my-backups/work` and `s3://my-backups/photos` use the first entry.
+
+```json
+{
+  "s3-buckets": {
+    "my-backups": {
+      "server": "https://s3.us-east-1.amazonaws.com",
+      "region": "us-east-1",
+      "credentials": {
+        "access-key": "BACKUP_ACCESS_KEY_ID",
+        "secret-key": "$BACKUP_SECRET"
+      }
+    },
+    "second-bucket": {
+      "server": "https://s3.us-west-004.backblazeb2.com",
+      "region": "us-west-004",
+      "credentials": {
+        "access-key": "SECOND_ACCESS_KEY_ID",
+        "secret-key": "REPLACE_WITH_LITERAL_SECRET"
+      }
+    }
+  }
+}
+```
+
+Replace the example values with your provider's credentials. The first
+entry reads the secret from the exported `BACKUP_SECRET` variable. The
+second stores the secret directly in the JSON file. If storing a literal
+secret, restrict access with `chmod 600 ~/.erwtensoep.json`.
+
+You can now use each archive URL on its own, including when comparing two
+providers.
+
+```sh
+erwtensoep -a s3://my-backups/work ls
+erwtensoep compare s3://my-backups/work s3://second-bucket/work
+```
+
+Both credential fields accept a literal string or `$NAME`. Only a dollar sign in the
+first position triggers a lookup. Erwtensoep uses the entire remainder as
+the variable name and reads its value once. To use a secret that starts
+with a dollar sign, put that secret in the referenced environment variable.
+If you include `credentials`, supply both keys. An empty key or a missing or
+empty variable stops the command before it contacts that bucket. Only the
+selected buckets need their variables set.
+
+You can set just the fields that differ between buckets. For each connection,
+erwtensoep uses the first available setting in this order.
+
+1. Explicit `--endpoint-url` and `--region` flags. In `compare`, the corresponding
+   `--right-endpoint-url` and `--right-region` flags take priority for the right input.
+2. The bucket's `server` and `region` in `s3-buckets`.
+3. Shared `endpoint_url` and `region` settings in the JSON file.
+
+The server URL is required. If the region is still unspecified, the
+[region defaults](#set-the-service-endpoint-and-region) apply.
+A command section such as `compare` can override just one bucket setting.
+For example, changing its `region` preserves its server and credentials.
+An override of `credentials` replaces both keys together.
+
+Existing `s3-credentials` entries still work. To migrate, move the bucket's
+key pair into the `credentials` object shown above. If both formats supply
+credentials in the same section, `s3-buckets` takes precedence.
+
+#### Use default credentials
+
+For buckets without a configured credential pair, erwtensoep reads the
+standard AWS environment variables. This also works with a bucket that
+specifies only a server or region.
 
 ```sh
 export AWS_ACCESS_KEY_ID='YOUR_PROVIDER_ACCESS_KEY'
 export AWS_SECRET_ACCESS_KEY='YOUR_PROVIDER_SECRET_KEY'
 ```
 
-Use your provider's values, not the placeholders. Credentials must come from
-these variables: erwtensoep does not read AWS profiles, credential files, or
-instance-role metadata. `AWS_SESSION_TOKEN` is also supported for temporary
-credentials. No credential flags or JSON credential settings are provided, and
-credentials are not serialized into the archive. Unset an old session token
-when switching to a provider that uses ordinary access/secret keys.
+For temporary credentials, export `AWS_SESSION_TOKEN` alongside this pair.
+The session token applies only to the default environment credentials.
+Erwtensoep skips AWS profile and instance-role discovery and excludes
+credentials from repository metadata.
 
-Pass the service endpoint separately from the archive location:
+#### Set the service endpoint and region
+
+Supply the service endpoint in the bucket's `server` field or use command-line
+flags to select the server and region for one invocation.
 
 ```sh
 erwtensoep -a s3://my-backups/erwtensoep/work \
@@ -370,8 +489,9 @@ The region can instead come from `AWS_REGION` or `AWS_DEFAULT_REGION`, in that
 order. Explicit `--region` or configured `region` takes precedence. The final
 fallback is `us-east-1`; it is not automatic discovery of your provider's region.
 
-To avoid repeating connection options, merge settings like these into
-`~/.erwtensoep.json` (also see [the sample file](../erwtensoep-s3.json)):
+To set a default archive and share connection defaults across buckets, add
+the following settings to `~/.erwtensoep.json`. The [sample file](../erwtensoep-s3.json)
+shows how to use different providers for two buckets.
 
 ```json
 {
@@ -465,7 +585,8 @@ either index fails; `fsck -n` can still inspect its stored objects.
 ### Protect a repository with read-only mode
 
 Use `--read-only` with local or S3 repositories. The setting also works as
-`"read-only": true` in global or command-specific configuration.
+`"read-only": true` globally, in a command section or on a [named
+repository](#named-repositories).
 
 ```sh
 erwtensoep --read-only -a /path/to/archive cli
@@ -773,15 +894,18 @@ Edit or merge settings into your home configuration as appropriate:
 
 Explicit command-line flags override configuration. A command's section
 overrides top-level configuration; top-level values override built-in defaults.
-Values only apply where the command has a corresponding flag. Recognized
+Flag settings apply where the command has a corresponding flag. Recognized
 command sections are `merge`, `ls`, `cli`, `mc`, `rm`, `restore`, `verify`, `compare`, `fsck`,
 `stats`, `rebuild`, `hello`, and `recipe`.
 
-The usable settings are `archive-dir`, `storage-backend`, `read-only`, `tar-prefix`, `endpoint_url`, `region`,
-`min-size`, `max-size`,
+Use the top-level [`repositories` map](#named-repositories) to define names.
+The other settings are `archive-dir`, `storage-backend`, `read-only`, `tar-prefix`,
+`endpoint_url`, `region`, `s3-buckets`, legacy `s3-credentials`, `min-size`, `max-size`,
 `dry-run`, `sb-write-threshold`, `output-dir`, and `shallow`. JSON sizes are
-integer byte counts. Repository addresses use the same URL and bare-path rules
-as `-a`. JSON strings do not expand `~` or environment variables. Fsck's `yes`, `no`, and
+integer byte counts. Repository addresses use the same name, URL and bare-path rules
+as `-a`. Paths in JSON are literal. Only `access-key` and `secret-key` in the
+[S3 bucket settings](#configure-s3-by-bucket) support
+leading `$` environment references. Fsck's `yes`, `no`, and
 `verbose` flags are not configurable in this file. History has its own file.
 
 ## Subcommand reference
@@ -935,8 +1059,9 @@ It depends on loading the existing index; use `fsck` if that fails.
 
 ### `compare [LEFT] RIGHT`
 
-Compare the physical storage of two repositories. Either operand accepts a
-`file:///`, `tar:///`, or `s3://` URL, a bare directory, or a bare tar filename.
+Compare the physical storage of two repositories. Either operand accepts
+a [repository name](#named-repositories) such as `@deepspace`, a `file:///`,
+`tar:///` or `s3://` URL, a bare directory or a bare tar filename.
 The temporary `memory://` backend has no stored repository to compare.
 Supply both locations as arguments, or select `LEFT` with `-a` /
 `--archive-dir` or configuration and provide only `RIGHT`. Do not provide both
@@ -959,11 +1084,11 @@ erwtensoep compare /path/to/archive s3://bucket/backup \
 | `--right-tar-prefix PREFIX` | Override `--tar-prefix` for the right input only. |
 | `--storage-backend BACKEND` | Select the left backend: `auto`, `local`, `tar`, or `s3`. |
 | `--right-backend BACKEND` | Select the right backend; defaults to `auto` independently of the left. |
-| `--endpoint-url URL`, `--region REGION` | S3 endpoint and signing region, shared by both sides unless overridden below. |
+| `--endpoint-url URL`, `--region REGION` | Override the configured server and signing region for both S3 inputs. |
 | `--right-endpoint-url URL`, `--right-region REGION` | Override the S3 endpoint and signing region for the right input. |
 
-Both S3 inputs use the environment credentials described in the
-[S3 setup instructions](#use-s3-compatible-storage). Comparison requires only
+Each S3 input independently resolves its [server, signing region and
+credentials](#configure-s3-by-bucket). Comparison requires only
 list/read permissions. Unlike direct tar repository browsing, comparison also
 supports gzip containers and recognizes local regular files regardless of
 their filename suffix.
@@ -1322,8 +1447,9 @@ moves to its nearest surviving ancestor.
 | Symptom | What to check |
 | --- | --- |
 | `archive-dir is required` | Supply `-a` or configure `archive-dir` in `~/.erwtensoep.json`. |
-| S3 endpoint is required | Pass `--endpoint-url` / `--endpoint_url`, or configure `endpoint_url`; it is required even for AWS. |
-| S3 signing or access error | Check both credential environment variables, any stale session token, bucket permissions, and the endpoint/signing region. |
+| `unknown repository` | Check the spelling under `repositories` in `~/.erwtensoep.json`. Use `./@name` for a literal relative path. |
+| S3 endpoint is required | Set `server` for the bucket in `s3-buckets`, set a shared `endpoint_url`, or pass `--endpoint-url`. |
+| S3 signing or access error | Check the bucket's `server`, `region` and `credentials`, the default AWS variables and bucket permissions. |
 | S3 removal does not reduce provider usage | Check retained object versions and lifecycle/retention settings; erwtensoep removes current objects, not historical provider versions. |
 | Files appear under unexpected paths | Source roots are stripped during merge; multiple sources share one namespace. |
 | A tar source expands instead of being stored as a file | Explicit `.tar`, `.tar.gz`, and `.tgz` sources import their members and print a warning. Merge the containing directory to store the tar file itself. |

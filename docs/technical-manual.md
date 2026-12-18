@@ -35,8 +35,8 @@ erwtensoep/
 │   └── utils/           Stopwatch/output helper
 ├── docs/                User and technical manuals
 ├── bin/                 Local build output; ignored by Git
-├── erwtensoep.json      Example configuration
-├── erwtensoep-s3.json   Example S3 configuration, without credentials
+├── erwtensoep.json      Example configuration with named repositories
+├── erwtensoep-s3.json   Two S3 providers with per-bucket connection settings
 ├── go.mod, go.sum       Module definition and dependency checksums
 ├── Makefile             Build, test, and vet targets
 ├── README.md            Project entry point and feature overview
@@ -76,32 +76,48 @@ Package `main` registers commands through `init` functions. Cobra's root
 
 1. Load `~/.erwtensoep.json` and apply top-level settings, then the selected
    command section. Flags explicitly set by the user retain precedence.
-2. Resolve the configured location with `storage.ParseRepositoryLocation`.
+2. Expand an `@name` using the top-level `repositories` map, then pass the
+   resulting URL or bare path to `storage.ParseRepositoryLocation`.
    The schemes `file`, `tar`, `s3`, and `memory` select the corresponding
    backend. Bare paths default to directories. Existing regular files with a
    tar suffix keep their tar shorthand. Local and tar paths become absolute,
    and URL paths are percent-decoded once. The old `local` selector accepts
    all URL schemes like `auto`. The other selectors must agree with a URL.
-3. Check the explicit read-only flag and the resolved tar backend before
+3. Check the effective read-only setting and the resolved tar backend before
    opening storage. Reject write commands and force check-only mode for fsck.
    Only a local directory backend can prompt to create a missing directory.
    Read-only mode and fsck require an existing repository. `hello` and
    `recipe` skip repository initialization.
-4. Open the selected backend with `RepositoryLocation.Open`. S3 validates its
-   endpoint, region and environment credentials through the existing S3
-   constructor. Memory creates a fresh store for this invocation.
+4. Open the selected backend with `RepositoryLocation.Open`. S3 resolves the
+   bucket's server, signing region and credentials before constructing the
+   client. Memory creates a fresh store for this invocation.
 
-`compare` has its own initialization hook: apply configuration, select both
-locations with the shared resolver, and open read-only physical walkers. It never creates storage or
-loads a superblock. Both locations are validated before scanning starts.
+The CLI resolves names only in repository positions. `repositoryAliases.resolve`
+does a single case-sensitive lookup after the command selects its location.
+Unknown names, empty targets and nested aliases fail before opening storage.
+A named repository can add read-only protection to the applicable command
+defaults. An explicit `--read-only=false` overrides configured protection
+for writable backends. Filesystem and storage packages receive the resolved
+address and have no dependency on the user's configuration file.
+
+`compare` has its own initialization hook. It applies configuration, selects
+the left operand from arguments or `archive-dir`, and resolves both names
+before opening read-only physical walkers. It never creates storage or loads
+a superblock. Both locations are validated before scanning starts.
 
 Configuration uses pointer fields to distinguish an omitted value from zero or
 false. `setIfNotChanged` checks whether a flag exists and was explicitly set,
 then updates its value without marking it as a command-line override. This
 allows a command section to override the general configuration. Fsck's repair
 and verbosity flags are local command variables, not configuration fields.
-S3 settings are `endpoint_url` and `region`. Global flag normalization aliases
-`--endpoint_url` to `--endpoint-url`, preserving explicit-flag precedence.
+S3 settings include the shared `endpoint_url` and `region` defaults and a
+configuration-only `s3-buckets` map. Each section loads the legacy
+`s3-credentials` map first, then overlays the individual `server`, `region`
+and `credentials` fields from `s3-buckets` by exact bucket name. A command
+section inherits omitted fields and replaces a supplied credential pair
+as a unit. Global flag normalization aliases `--endpoint_url` to
+`--endpoint-url`. The explicit flag markers in `storage.S3Options` keep
+command-line overrides distinct from shared defaults, even for empty values.
 
 Archive methods receive [`fs.Options`](../internal/fs/options.go). Most commands
 load the index with `GetSuperblock`. Fsck and rebuild take independent paths to
@@ -326,8 +342,8 @@ superblock is still loaded into memory by ordinary repository commands.
 
 [`S3Backend`](../internal/storage/s3.go) implements both `Backend` and
 `ArchiveInspector`, plus the optional `BlobSize` method. It does not depend on
-AWS-specific account discovery. The constructor accepts the archive URI,
-provider endpoint, and signing region, then constructs an SDK client directly.
+AWS-specific account discovery. Repository and comparison opens pass the
+archive URI and `storage.S3Options` to the same client constructor.
 
 The URI parser separates the bucket from a URL-decoded prefix. A single
 trailing slash is accepted; ambiguous empty/dot components, URL credentials,
@@ -356,13 +372,18 @@ provider-specific endpoint and signing region are independent settings. This
 uses the SDK's supported endpoint customization API.
 [AWS SDK endpoint configuration](https://docs.aws.amazon.com/sdk-for-go/v2/developer-guide/configure-endpoints.html)
 
-Credentials are captured from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-and optional `AWS_SESSION_TOKEN` during construction and exposed through a
-cached credentials provider. The normal SDK profile/instance-metadata discovery
-chain is not loaded. Both access and secret keys are required. They remain
-private runtime client state; neither `Options` nor the superblock serializes
-them. Environment changes require a new process/client; expiring session
-credentials are not automatically refreshed. Signing-region precedence is
+Client construction looks up the parsed bucket name in `s3-buckets`.
+Explicit flags override the selected bucket's server and region independently.
+Omitted fields inherit the shared defaults. When present, `credentials` must
+supply both `access-key` and `secret-key`. A leading
+`$` causes a single environment lookup for the rest of the string. Missing
+or empty values fail before a request. A bucket without configured credentials uses
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and optional `AWS_SESSION_TOKEN`.
+The SDK receives a cached provider for each client. This lets `compare`
+select independent credentials without modifying the process environment.
+The options exclude credentials from JSON serialization, and the archive
+index contains no credential settings. Environment changes require a new
+client. Signing-region precedence is
 explicit/configured region, `AWS_REGION`, `AWS_DEFAULT_REGION`, then `us-east-1`.
 
 The endpoint is mandatory even for AWS, and accepts HTTP(S) origins without
@@ -731,9 +752,10 @@ abort checking; duplicate file paths and unsupported types prevent success.
 Shallow S3 comparison only lists objects and their sizes; full comparison also
 downloads each object. I/O failures abort comparison rather than appearing as
 missing files. The command accepts two positional locations, or the left
-location via `-a`/configuration and the right as an argument. Global backend/S3
-settings apply to the left; right-side flags override inherited endpoint and
-region settings. Issue callbacks stream discrepancies; optional progress
+location via `-a`/configuration and the right as an argument. Global backend
+selection applies to the left. Each side resolves S3 settings independently.
+Explicit global S3 flags override both sides, and right-side flags override
+only the right copy of `storage.S3Options`. Issue callbacks stream discrepancies. Optional progress
 callbacks report the side, visited path counts, and processed regular-file
 bytes. Both inputs must remain idle; comparison does not take a snapshot or
 acquire locks. Neither input is extracted or modified.
@@ -880,7 +902,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 
 | Test area | Important behaviors |
 | --- | --- |
-| `internal/storage/location_test.go`, `cmd/repository_url_test.go` | URL parsing, legacy path selection, configuration, read-only access, comparison operands, and local merge exclusions. |
+| `internal/storage/location_test.go`, `cmd/repository_url_test.go`, `cmd/repository_alias_test.go` | Named repositories, literal `@` paths, URL parsing, legacy path selection, configuration, read-only access, comparison operands and local merge exclusions. |
 | `internal/fs/backup_test.go`, `restore_test.go`, `rebuild_test.go` | Versions, sharing, restoration patterns, independent index reconstruction. |
 | `internal/fs/merge_tar_test.go`, `cmd/merge_tar_test.go` | Tar/gzip formats, metadata, hard links, exclusion order, size limits, dry runs, damaged/unsafe sources, fixed block boundaries, warnings, mixed sources, and local/S3 round trips. |
 | `internal/storage/tar_test.go`, `readonly_test.go`, `internal/fs/readonly_test.go`, `cmd/tar_backend_test.go` | Tar offset reads, bounds, hard links, malformed/replaced inputs, modern/legacy indexes, read-only API enforcement, early command rejection, configuration overrides, and S3 reads without write requests. |

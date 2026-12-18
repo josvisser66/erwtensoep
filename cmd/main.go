@@ -13,14 +13,33 @@ import (
 )
 
 var rootCmd = &cobra.Command{
-	Use:          "erwtensoep",
+	Use: "erwtensoep",
+	Long: "Create, browse, and restore deduplicated archives.\n\n" +
+		"Define named repositories under repositories in ~/.erwtensoep.json.\n" +
+		"Give each name a url and optional read-only setting, then use it as\n" +
+		"-a @name or compare @first @second. Use ./@name for a literal path.\n\n" +
+		"In ~/.erwtensoep.json, set server, region and credentials for each\n" +
+		"bucket under s3-buckets. Credentials contain access-key and secret-key.\n" +
+		"A leading $ in either key reads an environment variable. Without a\n" +
+		"configured pair, S3 uses AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.",
 	SilenceUsage: true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		if err := applyConfig(cmd); err != nil {
+		aliases, err := applyConfig(cmd)
+		if err != nil {
 			return err
 		}
 		if !requireArchive(cmd) {
 			return nil
+		}
+		repo, err := aliases.resolve(options.ArchiveDir)
+		if err != nil {
+			return err
+		}
+		options.ArchiveDir = repo.URL
+		// A name can add protection to the command defaults. Only an
+		// explicit --read-only=false can lift it on a writable backend.
+		if repo.ReadOnly && !cmd.Flags().Changed("read-only") {
+			options.ReadOnly = true
 		}
 		return configureRepository(cmd)
 	},
@@ -53,7 +72,7 @@ func configureRepository(cmd *cobra.Command) error {
 	}
 
 	var lastUpdate time.Time
-	b, err := loc.Open(options.EndpointURL, options.Region, storage.TarOptions{
+	b, err := loc.Open(options.S3, storage.TarOptions{
 		Prefix: options.TarPrefix,
 		Progress: func(paths, bytes int64) {
 			if time.Since(lastUpdate) >= 2*time.Second {

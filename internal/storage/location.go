@@ -104,15 +104,15 @@ func ParseRepositoryLocation(raw, backend string) (RepositoryLocation, error) {
 }
 
 // Open creates the selected backend. A memory repository lasts for this open
-// instance. Endpoint and region apply to S3, prefix and progress to tar.
-func (loc RepositoryLocation) Open(endpoint, region string, tarOptions TarOptions) (Backend, error) {
+// instance. S3 selects settings by bucket, and tar uses prefix and progress.
+func (loc RepositoryLocation) Open(s3Options S3Options, tarOptions TarOptions) (Backend, error) {
 	switch loc.Backend {
 	case "local":
 		return NewLocalBackend(loc.Path), nil
 	case "tar":
 		return NewTarBackend(loc.Path, tarOptions)
 	case "s3":
-		return NewS3Backend(loc.Path, endpoint, region)
+		return newS3Backend(loc.Path, s3Options)
 	case "memory":
 		return NewMemoryBackend(), nil
 	default:

@@ -19,6 +19,7 @@ Pass the location with `-a` / `--archive-dir`, or set `archive-dir` in
 
 | Repository | Location example |
 | --- | --- |
+| Named repository | `@deepspace` (defined in `~/.erwtensoep.json`) |
 | Local directory | `./backups/work` or `file:///Volumes/S4/archive.DeepSpaceX` |
 | Read-only tar | `tar:///Volumes/S4/tmp/archive.DeepSpaceX.tar` or an existing `backup.tar` |
 | S3 | `s3://my-bucket/backups/work` |
@@ -29,27 +30,72 @@ suffix keeps its tar shorthand. Use percent escapes in URLs for special
 characters, such as `%23` for a literal `#`. Bare paths use the filename as typed.
 [Repository URL details](docs/user-manual.md#repository-locations)
 
-## S3-compatible storage
+### Named repositories
 
-An `s3://bucket/prefix` archive selects S3 storage automatically. Set
-`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment, then provide
-the provider's service endpoint and signing region:
+Define names once under `repositories` in `~/.erwtensoep.json`. Set
+`archive-dir` to a name if you want a default.
 
-```sh
-erwtensoep -a s3://your-bucket/erwtensoep/work \
-  --endpoint-url https://s3.us-east-1.amazonaws.com --region us-east-1 \
-  merge /path/to/source
+```json
+{
+  "archive-dir": "@deepspace",
+  "repositories": {
+    "deepspace": { "url": "/Volumes/S4/archive.DeepSpaceX" },
+    "snapshot": { "url": "tar:///Volumes/S4/tmp/archive.DeepSpaceX.tar" },
+    "offsite": { "url": "s3://my-backups/DeepSpaceX", "read-only": true }
+  }
+}
 ```
 
-The endpoint is required, including for AWS. `--endpoint_url` is an alias;
-the JSON configuration key is `endpoint_url`. AWS, IDrive e2, Backblaze B2,
-Wasabi, and other compatible services use the same backend with their own
-endpoint and credentials. Buckets must already exist. Archive commands work
-with the S3 location, including `cli`, `mc`, `stats`, `fsck`, and `compare`.
+```sh
+erwtensoep ls
+erwtensoep -a @deepspace mc
+erwtensoep compare @deepspace @snapshot
+erwtensoep -a @offsite verify
+```
+
+The same names work with `-a` and on either side of `compare`. An S3 name
+uses the settings for its bucket. For a literal directory starting with
+`@`, use `./@name`. See [named repositories](docs/user-manual.md#named-repositories).
+
+## S3-compatible storage
+
+An `s3://bucket/prefix` archive selects S3 storage automatically. Set the
+server, signing region and credentials once per bucket in `~/.erwtensoep.json`.
+
+```json
+{
+  "s3-buckets": {
+    "your-bucket": {
+      "server": "https://s3.us-east-1.amazonaws.com",
+      "region": "us-east-1",
+      "credentials": {
+        "access-key": "YOUR_ACCESS_KEY",
+        "secret-key": "$BACKUP_SECRET"
+      }
+    }
+  }
+}
+```
+
+Use the exact bucket name as the key. All prefixes in that bucket share the
+settings. Both credential fields accept literal values or a leading `$` followed
+by an environment variable name. Here, export `BACKUP_SECRET` before running
+erwtensoep. Omit `credentials` to use `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and the optional `AWS_SESSION_TOKEN`.
+
+```sh
+erwtensoep -a s3://your-bucket/erwtensoep/work merge /path/to/source
+```
+
+The server URL is required, including for AWS. Bucket settings override
+the shared `endpoint_url` and `region` defaults. Explicit `--endpoint-url`
+and `--region` flags take priority. The older `s3-credentials` map still works.
+Buckets must already exist. All archive commands use these settings, including
+`cli`, `mc`, `stats` and `fsck`. The `compare` command looks up each bucket
+independently, so the two archives can use different providers.
 
 See [S3 setup and provider examples](docs/user-manual.md#use-s3-compatible-storage)
-and the [sample S3 configuration](erwtensoep-s3.json). Credentials are not stored
-in the configuration or archive.
+and the [sample S3 configuration](erwtensoep-s3.json).
 
 ## Read-only repositories and tar storage
 
@@ -119,8 +165,8 @@ local and S3 archive destinations support tar imports. See the
 
 ## Checking and repairing an archive
 
-To compare two repositories, supply directories, tar files, or S3 locations
-in either position:
+To compare two repositories, supply names, directories, tar files or S3
+locations in either position.
 
 ```sh
 erwtensoep compare file:///path/to/archive tar:///path/to/archive.tar

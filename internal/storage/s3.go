@@ -60,25 +60,98 @@ func ParseS3Archive(location string) (bucket, prefix string, err error) {
 	return u.Host, prefix, nil
 }
 
-// NewS3Backend uses only explicit environment credentials, never AWS profiles
-// or instance metadata. Endpoint and signing region are independent so the
-// same implementation works with AWS and other S3-compatible providers.
+// S3Options is copied for each side of compare. Explicit flags override the
+// matching bucket's settings, which in turn override the configured defaults.
+type S3Options struct {
+	EndpointURL, Region              string
+	OverrideEndpoint, OverrideRegion bool
+	Buckets                          map[string]S3Bucket `json:"-"`
+}
+
+// S3Bucket applies to every prefix in one bucket. Each omitted field inherits
+// its default independently, except that credentials are always a complete pair.
+type S3Bucket struct {
+	Server      *string        `json:"server"`
+	Region      *string        `json:"region"`
+	Credentials *S3Credentials `json:"credentials"`
+}
+
+// S3Credentials references are resolved only when opening the selected bucket.
+type S3Credentials struct {
+	AccessKey string `json:"access-key"`
+	SecretKey string `json:"secret-key"`
+}
+
+func credentialValue(field, value string) (string, error) {
+	if value == "" {
+		return "", fmt.Errorf("%s is required", field)
+	}
+	name, reference := strings.CutPrefix(value, "$")
+	if !reference {
+		return value, nil
+	}
+	if name == "" {
+		return "", fmt.Errorf("%s needs an environment variable name after $", field)
+	}
+	resolved := os.Getenv(name)
+	if resolved == "" {
+		return "", fmt.Errorf("%s references unset or empty environment variable %q", field, name)
+	}
+	return resolved, nil
+}
+
+func credentialsForBucket(bucket string, entry *S3Credentials) (aws.Credentials, error) {
+	if entry == nil {
+		accessKey, secretKey := os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY")
+		if accessKey == "" || secretKey == "" {
+			return aws.Credentials{}, fmt.Errorf("configure credentials for bucket %q under s3-buckets or set both AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY", bucket)
+		}
+		return aws.Credentials{AccessKeyID: accessKey, SecretAccessKey: secretKey,
+			SessionToken: os.Getenv("AWS_SESSION_TOKEN"), Source: "Environment"}, nil
+	}
+
+	// A bucket's credentials are a pair. Never mix in an unrelated AWS key
+	// or session token from the process environment.
+	accessKey, err := credentialValue("access-key", entry.AccessKey)
+	if err != nil {
+		return aws.Credentials{}, fmt.Errorf("S3 credentials for bucket %q: %w", bucket, err)
+	}
+	secretKey, err := credentialValue("secret-key", entry.SecretKey)
+	if err != nil {
+		return aws.Credentials{}, fmt.Errorf("S3 credentials for bucket %q: %w", bucket, err)
+	}
+	return aws.Credentials{AccessKeyID: accessKey, SecretAccessKey: secretKey, Source: "s3-credentials"}, nil
+}
+
+// NewS3Backend opens a repository using the standard AWS environment variables.
 func NewS3Backend(location, endpoint, region string) (*S3Backend, error) {
+	return newS3Backend(location, S3Options{EndpointURL: endpoint, Region: region})
+}
+
+func newS3Backend(location string, options S3Options) (*S3Backend, error) {
 	bucket, prefix, err := ParseS3Archive(location)
 	if err != nil {
 		return nil, err
 	}
+	settings := options.Buckets[bucket]
+	endpoint, region := options.EndpointURL, options.Region
+	if settings.Server != nil && !options.OverrideEndpoint {
+		endpoint = *settings.Server
+	}
+	if settings.Region != nil && !options.OverrideRegion {
+		region = *settings.Region
+	}
 	if endpoint == "" {
-		return nil, fmt.Errorf("endpoint_url (--endpoint-url) is required for an S3 archive")
+		return nil, fmt.Errorf("S3 endpoint required for bucket %q (set server under s3-buckets, endpoint_url or --endpoint-url)", bucket)
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil ||
 		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return nil, fmt.Errorf("endpoint_url must be an http(s) service URL without credentials, bucket, path, query, or fragment")
+		return nil, fmt.Errorf("S3 server (endpoint_url) for bucket %q must be an http(s) service URL without credentials, bucket, path, query, or fragment", bucket)
 	}
-	accessKey, secretKey := os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY")
-	if accessKey == "" || secretKey == "" {
-		return nil, fmt.Errorf("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must both be set for S3 storage")
+	creds, err := credentialsForBucket(bucket, settings.Credentials)
+	if err != nil {
+		return nil, err
 	}
 	if region == "" {
 		region = os.Getenv("AWS_REGION")
@@ -89,8 +162,6 @@ func NewS3Backend(location, endpoint, region string) (*S3Backend, error) {
 	if region == "" {
 		region = "us-east-1"
 	}
-	creds := aws.Credentials{AccessKeyID: accessKey, SecretAccessKey: secretKey,
-		SessionToken: os.Getenv("AWS_SESSION_TOKEN"), Source: "Environment"}
 	client := s3.New(s3.Options{
 		Region: region, BaseEndpoint: aws.String(strings.TrimSuffix(endpoint, "/")), UsePathStyle: true,
 		Credentials: aws.NewCredentialsCache(aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {

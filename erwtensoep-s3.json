@@ -1,6 +1,22 @@
 {
   "archive-dir": "s3://your-bucket/erwtensoep/work",
   "storage-backend": "auto",
-  "endpoint_url": "https://s3.us-east-1.amazonaws.com",
-  "region": "us-east-1"
+  "s3-buckets": {
+    "your-bucket": {
+      "server": "https://s3.us-east-1.amazonaws.com",
+      "region": "us-east-1",
+      "credentials": {
+        "access-key": "$BACKUP_ACCESS_KEY",
+        "secret-key": "$BACKUP_SECRET_KEY"
+      }
+    },
+    "your-second-bucket": {
+      "server": "https://s3.us-west-004.backblazeb2.com",
+      "region": "us-west-004",
+      "credentials": {
+        "access-key": "$SECOND_ACCESS_KEY",
+        "secret-key": "$SECOND_SECRET_KEY"
+      }
+    }
+  }
 }

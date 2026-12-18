@@ -23,10 +23,11 @@ type Request struct {
 
 type Server struct {
 	*httptest.Server
-	mu       sync.Mutex
-	objects  map[string][]byte
-	requests []Request
-	faults   map[string]fault
+	bucket, accessKey string
+	mu                sync.Mutex
+	objects           map[string][]byte
+	requests          []Request
+	faults            map[string]fault
 }
 
 type fault struct {
@@ -36,7 +37,12 @@ type fault struct {
 
 func New(t *testing.T) *Server {
 	t.Helper()
-	s := &Server{objects: make(map[string][]byte), faults: make(map[string]fault)}
+	return NewForBucket(t, "bucket", AccessKey)
+}
+
+func NewForBucket(t *testing.T, bucket, accessKey string) *Server {
+	t.Helper()
+	s := &Server{bucket: bucket, accessKey: accessKey, objects: make(map[string][]byte), faults: make(map[string]fault)}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serveHTTP))
 	t.Cleanup(s.Close)
 	return s
@@ -75,15 +81,16 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, Request{r.Method, r.URL.Path, r.URL.RawQuery,
 		r.Header.Get("Authorization"), r.Header.Get("X-Amz-Security-Token"), r.Header.Get("Content-Encoding")})
-	if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential="+AccessKey+"/") {
+	if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential="+s.accessKey+"/") {
 		s3Error(w, "AccessDenied", http.StatusForbidden)
 		return
 	}
-	if r.URL.Path != "/bucket" && r.URL.Path != "/bucket/" && !strings.HasPrefix(r.URL.Path, "/bucket/") {
+	root := "/" + s.bucket
+	if r.URL.Path != root && !strings.HasPrefix(r.URL.Path, root+"/") {
 		s3Error(w, "NoSuchBucket", http.StatusNotFound)
 		return
 	}
-	key := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/bucket"), "/")
+	key := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, root), "/")
 	if f, ok := s.faults[r.Method+" "+key]; ok {
 		s3Error(w, f.code, f.status)
 		return

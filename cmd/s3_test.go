@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,14 +33,14 @@ func TestS3FlagsConfigAndBackendSelection(t *testing.T) {
 	}
 	uri, endpoint, region := "s3://bucket/archive", "https://example.com", "region-1"
 	applyConfigSection(cmd, &config{ArchiveDir: &uri, EndpointURL: &endpoint, Region: &region})
-	if options.ArchiveDir != uri || options.EndpointURL != endpoint || options.Region != region {
+	if options.ArchiveDir != uri || options.S3.EndpointURL != endpoint || options.S3.Region != region {
 		t.Fatal("S3 configuration was not applied")
 	}
 	if err := cmd.PersistentFlags().Set("endpoint_url", "https://override.example.com"); err != nil {
 		t.Fatal(err)
 	}
 	applyConfigSection(cmd, &config{EndpointURL: &endpoint})
-	if options.EndpointURL != "https://override.example.com" {
+	if options.S3.EndpointURL != "https://override.example.com" {
 		t.Fatal("configuration replaced an explicit endpoint alias flag")
 	}
 	for _, name := range []string{"auto", "s3", "local"} {
@@ -65,6 +66,119 @@ func TestS3FlagsConfigAndBackendSelection(t *testing.T) {
 	}
 }
 
+func TestS3BucketsFromConfig(t *testing.T) {
+	bin, configDir := repositoryTestBinary(t), t.TempDir()
+	first := s3test.NewForBucket(t, "first", "first-id")
+	second := s3test.NewForBucket(t, "second", "second-id")
+	config := fmt.Sprintf(`{
+		"archive-dir": "@primary",
+		"repositories": {
+			"primary": {"url": "s3://first/a"},
+			"offsite": {"url": "s3://second/b", "read-only": true}
+		},
+		"endpoint_url": "invalid-global-endpoint",
+		"region": "global-region",
+		"s3-buckets": {
+			"first": {
+				"server": %q, "region": "first-region",
+				"credentials": {"access-key": "first-id", "secret-key": "first-secret"}
+			},
+			"second": {
+				"server": %q, "region": "second-region",
+				"credentials": {"access-key": "unused-id", "secret-key": "$UNAVAILABLE"}
+			}
+		},
+		"compare": {
+			"s3-buckets": {
+				"second": {"credentials": {"access-key": "second-id", "secret-key": "$SECOND_SECRET"}}
+			}
+		}
+	}`, first.URL, second.URL)
+	if err := os.WriteFile(filepath.Join(configDir, ".erwtensoep.json"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(wantError bool, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(bin, args...)
+		cmd.Env = append(os.Environ(), "HOME="+configDir, "AWS_ACCESS_KEY_ID=", "AWS_SECRET_ACCESS_KEY=",
+			"AWS_SESSION_TOKEN=unrelated", "SECOND_SECRET=second-secret", "UNAVAILABLE=")
+		out, err := cmd.CombinedOutput()
+		if (err != nil) != wantError || bytes.Contains(out, []byte("first-secret")) || bytes.Contains(out, []byte("second-secret")) {
+			t.Fatalf("unexpected result or exposed credentials for %v: %v", args, err)
+		}
+		return string(out)
+	}
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "test.txt"), []byte("content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(false, "merge", src)
+	if out := run(false, "ls"); !strings.Contains(out, "test.txt") {
+		t.Fatal("configured S3 archive did not round trip")
+	}
+	if out := run(true, "-a", "@offsite", "merge", src); !strings.Contains(out, "read-only") || len(second.Requests()) != 0 {
+		t.Fatal("read-only alias should reject merge before resolving credentials")
+	}
+	if out := run(true, "-a", "@offsite", "ls"); !strings.Contains(out, "UNAVAILABLE") || len(second.Requests()) != 0 {
+		t.Fatal("missing secret should fail before contacting the second bucket")
+	}
+	for key, data := range first.Snapshot() {
+		second.Put(strings.Replace(key, "a/", "b/", 1), data)
+	}
+	if out := run(false, "compare", "s3://second/b"); !strings.Contains(out, "Archives match") {
+		t.Fatal("comparison did not use both configured buckets")
+	}
+	run(false, "compare", "@offsite", "@primary")
+	checkRequests := func(server *s3test.Server, region string) {
+		t.Helper()
+		if len(server.Requests()) == 0 {
+			t.Fatal("missing S3 requests")
+		}
+		for _, req := range server.Requests() {
+			if req.Token != "" {
+				t.Fatal("configured bucket inherited the environment session token")
+			}
+			if !strings.Contains(req.Authorization, "/"+region+"/s3/") {
+				t.Fatalf("expected a request signed for %s", region)
+			}
+		}
+	}
+	checkRequests(first, "first-region")
+	checkRequests(second, "second-region")
+
+	// An explicit flag (including the underscore alias) wins over a bucket
+	// setting, and the right-side overrides apply only to the right client.
+	altFirst := s3test.NewForBucket(t, "first", "first-id")
+	altSecond := s3test.NewForBucket(t, "second", "second-id")
+	altFirst.Put("a/key", []byte("test"))
+	altSecond.Put("b/key", []byte("test"))
+	run(false, "compare", "s3://second/b", "--endpoint_url", altFirst.URL, "--region", "left-override",
+		"--right-endpoint-url", altSecond.URL, "--right-region", "right-override")
+	checkRequests(altFirst, "left-override")
+	checkRequests(altSecond, "right-override")
+	if out := run(true, "--endpoint-url=", "ls"); !strings.Contains(out, "endpoint_url") {
+		t.Fatal("explicit empty endpoint should fail validation")
+	}
+
+	// Existing credentials-only files still work, including when migrating
+	// one bucket at a time and overriding a single field for one command.
+	legacy := fmt.Sprintf(`{
+		"endpoint_url": %q, "region": "first-region",
+		"s3-credentials": {
+			"first": {"access-key": "first-id", "secret-key": "first-secret"},
+			"second": {"access-key": "second-id", "secret-key": "$SECOND_SECRET"}
+		},
+		"s3-buckets": {"second": {"server": %q}},
+		"compare": {"s3-buckets": {"second": {"region": "second-region"}}}
+	}`, first.URL, second.URL)
+	if err := os.WriteFile(filepath.Join(configDir, ".erwtensoep.json"), []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(false, "compare", "s3://first/a", "s3://second/b")
+	checkRequests(first, "first-region")
+	checkRequests(second, "second-region")
+}
+
 func TestIntegrationS3Archive(t *testing.T) {
 	server := s3test.New(t)
 	bin := filepath.Join(t.TempDir(), "erwtensoep")
@@ -74,7 +188,7 @@ func TestIntegrationS3Archive(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	// Never use real credentials, even when present in the test environment.
-	env := append(os.Environ(), "AWS_ACCESS_KEY_ID="+s3test.AccessKey, "AWS_SECRET_ACCESS_KEY="+s3test.SecretKey,
+	env := append(os.Environ(), "HOME="+t.TempDir(), "AWS_ACCESS_KEY_ID="+s3test.AccessKey, "AWS_SECRET_ACCESS_KEY="+s3test.SecretKey,
 		"AWS_SESSION_TOKEN=", "AWS_REGION=test-region-1", "AWS_DEFAULT_REGION=")
 	uri := "s3://bucket/archives/work"
 	missingEndpoint := exec.Command(bin, "-a", uri, "--endpoint-url=", "--storage-backend=auto", "stats")

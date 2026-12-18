@@ -331,7 +331,7 @@ func TestCompareS3PhysicalObjectsAndFailures(t *testing.T) {
 	}
 	server.Put("first-other/extra", []byte("outside requested prefix"))
 	tarfile := writeTestTar(t, ".tar.gz", entries)
-	endpoint := storage.ArchiveWalkOptions{EndpointURL: server.URL, Region: "test-region-1"}
+	endpoint := storage.ArchiveWalkOptions{S3: storage.S3Options{EndpointURL: server.URL, Region: "test-region-1"}}
 	sources := []string{root, tarfile, "s3://bucket/first", "s3://bucket/second"}
 	before := server.Snapshot()
 	for _, left := range sources {
