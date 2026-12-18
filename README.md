@@ -28,7 +28,7 @@ The endpoint is required, including for AWS. `--endpoint_url` is an alias;
 the JSON configuration key is `endpoint_url`. AWS, IDrive e2, Backblaze B2,
 Wasabi, and other compatible services use the same backend with their own
 endpoint and credentials. Buckets must already exist. Archive commands work
-with the S3 location, including `cli`, `stats`, `fsck`, and `compare`.
+with the S3 location, including `cli`, `mc`, `stats`, `fsck`, and `compare`.
 
 See [S3 setup and provider examples](docs/user-manual.md#use-s3-compatible-storage)
 and the [sample S3 configuration](erwtensoep-s3.json). Credentials are not stored
@@ -62,7 +62,7 @@ compression. Use `--storage-backend tar` for filenames without a tar suffix and
 `--tar-prefix` to override enclosing-directory detection.
 
 On any read-only repository, `merge`, `rm`, `rebuild`, and `fsck -y` fail before
-opening the repository or prompting. Interactive `rm` is also denied. `fsck`
+opening the repository or prompting. The shell blocks `rm`, and the file manager blocks Move and Delete. `fsck`
 automatically checks without offering repairs; restore still writes its output
 to the requested destination. The storage API independently rejects writes,
 deletions, and repair operations. `--read-only=false` can override configuration
@@ -207,6 +207,20 @@ Symlinks contribute to version counts but not file-data sizes. Metadata,
 superblock backups, unreferenced objects, and filesystem allocation overhead
 are excluded from the storage breakdown, so it is not a total disk-usage report.
 Unreferenced blobs and blocks present in the index are counted separately.
+
+## Two-panel archive file manager
+
+```sh
+erwtensoep -a /path/to/archive mc
+```
+
+Press **Tab** to switch panels, **Enter** to open an entry, and **Backspace** to
+go up. **F2** shows information, **F3** views the newest version of a text
+file, **F6** moves or renames, **F8** deletes, and **F10** quits. Move and
+Delete ask for confirmation and affect every saved version of the selected
+path or directory tree. Both panels browse the same archive. Tar repositories
+and `--read-only` support browsing, information, and text viewing.
+[File manager controls and examples](docs/user-manual.md#mc)
 
 ## Browsing an archive
 

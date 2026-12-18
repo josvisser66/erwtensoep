@@ -130,3 +130,33 @@ func TestOpenRegularFileEmptyMissingAndCorrupt(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenRegularFileAtSkipsEarlierBlocks(t *testing.T) {
+	backend := &trackedBackend{Backend: storage.NewMemoryBackend()}
+	sb := newSuperblock(&Options{Storage: backend})
+	file := &RegularFile{BlobID: "file"}
+	sb.Blobs["file"] = &Blob{Blocks: []string{"earlier", "last"}}
+	sb.Blocks["earlier"] = &Block{Size: 10}
+	sb.Blocks["last"] = &Block{Size: 4}
+	if err := sb.dataWrite(sb.blocksDir, "last", []byte("last")); err != nil {
+		t.Fatal(err)
+	}
+	for offset, want := range map[int64]string{10: "last", 11: "ast", 14: ""} {
+		r, err := sb.OpenRegularFileAt(file, offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(r)
+		if err := errors.Join(err, r.Close()); err != nil || string(got) != want {
+			t.Fatalf("offset %d: %q, %v", offset, got, err)
+		}
+	}
+	for _, offset := range []int64{-1, 15} {
+		if _, err := sb.OpenRegularFileAt(file, offset); err == nil {
+			t.Fatalf("accepted offset %d", offset)
+		}
+	}
+	if backend.opens != 2 || backend.closes != 2 {
+		t.Fatalf("range reads opened/closed %d/%d blocks", backend.opens, backend.closes)
+	}
+}

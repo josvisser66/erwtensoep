@@ -1,0 +1,320 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/dustin/go-humanize"
+	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+	"josvisser.nl/erwtensoep/internal/fs"
+)
+
+func init() { rootCmd.AddCommand(mcCmd) }
+
+var mcCmd = &cobra.Command{
+	Use:   "mc",
+	Short: "Browse and manage an archive in a two-panel terminal file manager",
+	Long:  "Browse two directories of the same archive. Press Tab to switch panels, F2 for information, F3 to view text, F6 to move or rename, F8 to delete, and F10 to quit. Move and Delete affect every saved version and require confirmation. Tar and --read-only repositories support browsing only.",
+	Args: func(cmd *cobra.Command, args []string) error {
+		if err := cobra.NoArgs(cmd, args); err != nil {
+			return err
+		}
+		if !isTerminalFile(cmd.InOrStdin()) || !isTerminalFile(cmd.OutOrStdout()) {
+			return errors.New("mc requires an interactive terminal")
+		}
+		return nil
+	},
+	RunE: func(cmd *cobra.Command, args []string) error {
+		opts := options
+		opts.QuietIndex = true
+		sb, err := fs.GetSuperblock(&opts)
+		if err != nil {
+			return err
+		}
+		m := newMC(sb, &opts)
+		defer m.closeViewer()
+		err = m.app.Run()
+		return errors.Join(err, m.fatal)
+	},
+}
+
+func isTerminalFile(v any) bool {
+	file, ok := v.(*os.File)
+	return ok && term.IsTerminal(int(file.Fd()))
+}
+
+// Render archive names on a single line, preserving unusual names visibly.
+func mcName(name string) string {
+	if strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		return strconv.Quote(name)
+	}
+	return name
+}
+
+type mcListing struct {
+	tview.TableContentReadOnly
+	dir *archiveNode
+}
+
+func (l mcListing) GetColumnCount() int { return 2 }
+func (l mcListing) GetRowCount() int {
+	if l.dir.path == "/" {
+		return len(l.dir.children)
+	}
+	return len(l.dir.children) + 1
+}
+
+func (l mcListing) node(row int) *archiveNode {
+	if l.dir.path != "/" {
+		row--
+	}
+	if row < 0 || row >= len(l.dir.children) {
+		return nil
+	}
+	return l.dir.children[row]
+}
+
+func (l mcListing) GetCell(row, col int) *tview.TableCell {
+	if row < 0 || row >= l.GetRowCount() || col < 0 || col > 1 {
+		return nil
+	}
+	name, size, color := "..", "", tcell.ColorAqua
+	if n := l.node(row); n != nil {
+		name = tview.Escape(mcName(path.Base(n.path)))
+		switch n.entry.(type) {
+		case nil:
+			name += "/"
+		case *fs.Symlink:
+			name += "@"
+			color = tcell.ColorLightGreen
+		default:
+			color = tcell.ColorWhite
+			size = humanize.IBytes(uint64(nodeSize(n)))
+		}
+	}
+	if col == 1 {
+		return tview.NewTableCell(size).SetAlign(tview.AlignRight)
+	}
+	return tview.NewTableCell(name).SetExpansion(1).SetTextColor(color)
+}
+
+type mcPane struct {
+	table   *tview.Table
+	listing mcListing
+}
+
+func (p *mcPane) open(dir *archiveNode, row int) {
+	p.listing.dir = dir
+	p.table.SetContent(&p.listing).SetOffset(0, 0).Select(max(0, min(row, p.listing.GetRowCount()-1)), 0)
+	p.table.SetTitle(" " + tview.Escape(mcName(dir.path)) + " ")
+}
+
+type mcBrowser struct {
+	app     *tview.Application
+	sb      *fs.Superblock
+	options *fs.Options
+	nodes   map[string]*archiveNode
+	browser *tview.Flex
+	status  *tview.TextView
+	panes   [2]mcPane
+	active  int
+	viewer  io.Closer
+	fatal   error
+}
+
+func newMC(sb *fs.Superblock, opts *fs.Options) *mcBrowser {
+	m := &mcBrowser{app: tview.NewApplication(), sb: sb, options: opts, nodes: archiveTree(sb), status: tview.NewTextView()}
+	row := tview.NewFlex()
+	for i := range m.panes {
+		p := &m.panes[i]
+		p.table = tview.NewTable().SetSelectable(true, false)
+		p.table.SetBorder(true)
+		p.table.SetInputCapture(m.browserKey)
+		p.open(m.nodes["/"], 0)
+		row.AddItem(p.table, 0, 1, i == 0)
+	}
+	keys := " F1 Help  F2 Info  F3 View  F6 Move  F8 Delete  F10 Quit"
+	if sb.ReadOnly() {
+		keys = " READ ONLY   F1 Help  F2 Info  F3 View  F10 Quit"
+	}
+	footer := tview.NewTextView().SetText(keys)
+	footer.SetBackgroundColor(tcell.ColorDarkBlue)
+	m.browser = tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(row, 0, 1, true).AddItem(m.status, 1, 0, false).AddItem(footer, 1, 0, false)
+	m.status.SetText(" Tab switches panels   Enter opens   Backspace goes up")
+	m.showBrowser()
+	return m
+}
+
+func (m *mcBrowser) showBrowser() {
+	m.app.SetRoot(m.browser, true)
+	for i := range m.panes {
+		p := &m.panes[i]
+		if i == m.active {
+			p.table.SetBorderColor(tcell.ColorAqua)
+			p.table.SetSelectedStyle(tcell.StyleDefault.Background(tcell.ColorTeal).Foreground(tcell.ColorWhite))
+			m.app.SetFocus(p.table)
+		} else {
+			p.table.SetBorderColor(tcell.ColorGray)
+			p.table.SetSelectedStyle(tcell.StyleDefault.Background(tcell.ColorDarkSlateGray).Foreground(tcell.ColorWhite))
+		}
+	}
+}
+
+func (m *mcBrowser) browserKey(ev *tcell.EventKey) *tcell.EventKey {
+	p := &m.panes[m.active]
+	row, _ := p.table.GetSelection()
+	n := p.listing.node(row)
+	key := ev.Key()
+	if key == tcell.KeyRune {
+		switch ev.Rune() {
+		case '?':
+			key = tcell.KeyF1
+		case 'i':
+			key = tcell.KeyF2
+		case 'v':
+			key = tcell.KeyF3
+		case 'm':
+			key = tcell.KeyF6
+		case 'd':
+			key = tcell.KeyF8
+		case 'q':
+			key = tcell.KeyF10
+		}
+	}
+	switch key {
+	case tcell.KeyTab, tcell.KeyBacktab:
+		m.active = 1 - m.active
+		m.showBrowser()
+	case tcell.KeyF10:
+		m.app.Stop()
+	case tcell.KeyF1:
+		m.showText("Help", mcHelp)
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		m.parent()
+	case tcell.KeyEnter:
+		if n == nil {
+			m.parent()
+		} else {
+			m.open(n, true)
+		}
+	case tcell.KeyF2:
+		if n != nil {
+			m.info(n)
+		}
+	case tcell.KeyF3:
+		if n != nil {
+			m.open(n, false)
+		}
+	case tcell.KeyF6, tcell.KeyF8, tcell.KeyDelete:
+		if m.sb.ReadOnly() {
+			m.status.SetText(" Read-only repository. Move and Delete require write access.")
+		} else if n != nil {
+			m.edit(n, key == tcell.KeyF6)
+		}
+	default:
+		return ev
+	}
+	return nil
+}
+
+func (m *mcBrowser) parent() {
+	p := &m.panes[m.active]
+	dir := p.listing.dir
+	if dir.path == "/" {
+		return
+	}
+	parent := m.nodes[directoryKey(path.Dir(dir.path))]
+	p.open(parent, 0)
+	for row := 0; row < p.listing.GetRowCount(); row++ {
+		if p.listing.node(row) == dir {
+			p.table.Select(row, 0)
+			break
+		}
+	}
+}
+
+func (m *mcBrowser) open(n *archiveNode, enter bool) {
+	if _, link := n.entry.(*fs.Symlink); link {
+		s := archiveShell{nodes: m.nodes, cwd: "/"}
+		target, err := s.resolve(n.path, true)
+		if err != nil {
+			m.status.SetText(" " + mcName(err.Error()))
+			return
+		}
+		n = target
+	}
+	if n.isDir() {
+		if enter {
+			m.panes[m.active].open(n, 0)
+		} else {
+			m.status.SetText(" Select a text file to view.")
+		}
+		return
+	}
+	m.viewFile(n.entry.(*fs.RegularFile))
+}
+
+func (m *mcBrowser) showText(title, body string) *tview.TextView {
+	view := tview.NewTextView().SetText(body).SetWrap(true)
+	view.SetBorder(true).SetTitle(" " + tview.Escape(mcName(title)) + " ")
+	view.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		if ev.Key() == tcell.KeyEscape || ev.Key() == tcell.KeyF10 || (ev.Key() == tcell.KeyRune && ev.Rune() == 'q') {
+			m.closeViewer()
+			m.showBrowser()
+			return nil
+		}
+		return ev
+	})
+	frame := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(view, 0, 1, true).
+		AddItem(tview.NewTextView().SetText(" ↑↓ / PgUp / PgDn scroll   Esc closes"), 1, 0, false)
+	m.app.SetRoot(frame, true).SetFocus(view)
+	view.ScrollToBeginning()
+	return view
+}
+
+func (m *mcBrowser) info(n *archiveNode) {
+	var info strings.Builder
+	fmt.Fprintf(&info, "Path      %s\n", mcName(n.path))
+	if n.isDir() {
+		fmt.Fprintf(&info, "Type      Directory\nChildren  %s\n", humanize.Comma(int64(len(n.children))))
+	} else {
+		switch e := n.entry.(type) {
+		case *fs.RegularFile:
+			fmt.Fprintf(&info, "Type      Regular file\nBlob ID   %s\n", mcName(e.BlobID))
+		case *fs.Symlink:
+			fmt.Fprintf(&info, "Type      Symbolic link\nTarget    %s\n", mcName(e.Target))
+		}
+		st := n.stats()
+		fmt.Fprintf(&info, "Size      %s bytes\nMode      %s\nOwner     %s\nGroup     %s\nModified  %s\n",
+			humanize.Comma(nodeSize(n)), st.Mode, mcName(st.Owner), mcName(st.Group), st.MTime.Format("2006-01-02 15:04:05 MST"))
+	}
+	_, counts := m.selection(n)
+	fmt.Fprintf(&info, "Saved     %s", counts)
+	m.showText("Get Information", info.String())
+}
+
+const mcHelp = `Tab           Switch panels
+↑ ↓           Select an entry
+PgUp / PgDn   Page through a listing or text
+Home / End    Jump to the first or last row
+Enter         Enter a directory or show the newest file
+Backspace     Go to the parent directory
+
+F2 / i        Get information about the selected entry
+F3 / v        View UTF-8 text. In large files, n/p changes section.
+F6 / m        Move or rename all versions
+F8 / d        Delete all versions
+F10 / q       Quit
+Esc           Close a dialog or cancel an operation
+
+Directory operations include descendants. Move and Delete act on a selected symbolic link itself. Opening a link follows its target inside the archive.`

@@ -12,6 +12,8 @@ type Options struct {
 	DryRun                   bool
 	ReadOnly                 bool
 	TarPrefix                string
+	// QuietIndex suppresses index progress messages while a TUI owns the terminal.
+	QuietIndex bool
 	// Storage is optional; when nil, ArchiveDir selects local, tar or S3 storage.
 	Storage storage.Backend
 }

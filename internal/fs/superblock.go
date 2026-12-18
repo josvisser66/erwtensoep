@@ -52,8 +52,9 @@ func (sb *Superblock) Write() error {
 	if err := sb.requireWritable(); err != nil {
 		return err
 	}
-	sw := utils.NewStopwatch("Writing the super block")
-	defer sw.Stop()
+	if !sb.options.QuietIndex {
+		defer utils.NewStopwatch("Writing the super block").Stop()
+	}
 
 	if sb.options.DryRun {
 		return nil
@@ -156,8 +157,9 @@ func GetSuperblock(options *Options) (sb *Superblock, err error) {
 		return nil, errors.New("Please specify the location of the archive directory")
 	}
 
-	sw := utils.NewStopwatch("Reading the superblock")
-	defer sw.Stop()
+	if !options.QuietIndex {
+		defer utils.NewStopwatch("Reading the superblock").Stop()
+	}
 
 	if err = ensureStorage(options); err != nil {
 		return nil, err
@@ -169,7 +171,9 @@ func GetSuperblock(options *Options) (sb *Superblock, err error) {
 			if storage.IsReadOnly(options.Storage) {
 				return nil, fmt.Errorf("read-only repository has no superblock; use fsck -n to inspect stored objects: %w", err)
 			}
-			fmt.Println("Creating new super block in", options.ArchiveDir)
+			if !options.QuietIndex {
+				fmt.Println("Creating new super block in", options.ArchiveDir)
+			}
 			sb = newSuperblock(options)
 		} else {
 			return nil, err

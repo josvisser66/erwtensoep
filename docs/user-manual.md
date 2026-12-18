@@ -443,6 +443,7 @@ storage. The interactive command dispatcher checks each command's write-access
 requirement before argument expansion or running its handler. `rm` is the current
 write command; it fails before selecting versions or confirming removal.
 `help rm` and `rm --help` remain available, as do navigation and read commands.
+In `mc`, the footer shows **READ ONLY** and the browser blocks Move and Delete.
 `fsck` automatically runs as check-only and never asks to apply repairs; it
 exits nonzero if discrepancies remain. Reads, statistics, verification and
 restore are available. Restore writes to its chosen output directory, and
@@ -738,7 +739,7 @@ Edit or merge settings into your home configuration as appropriate:
 Explicit command-line flags override configuration. A command's section
 overrides top-level configuration; top-level values override built-in defaults.
 Values only apply where the command has a corresponding flag. Recognized
-command sections are `merge`, `ls`, `cli`, `rm`, `restore`, `verify`, `compare`, `fsck`,
+command sections are `merge`, `ls`, `cli`, `mc`, `rm`, `restore`, `verify`, `compare`, `fsck`,
 `stats`, `rebuild`, `hello`, and `recipe`.
 
 The usable settings are `archive-dir`, `storage-backend`, `read-only`, `tar-prefix`, `endpoint_url`, `region`,
@@ -797,6 +798,48 @@ command-specific flags are accepted. Directory browsing shows the latest version
 to the current archive directory. Reopen the CLI to see changes made by another
 process. Its own `rm` refreshes the view immediately. See the
 [interactive reference](#interactive-command-reference).
+
+### `mc`
+
+Open two panels on the same repository in an interactive terminal. Each panel
+starts at the archive root and keeps its own directory and selection.
+
+```sh
+erwtensoep -a /path/to/archive mc
+erwtensoep -a /Volumes/S4/tmp/archive.DeepSpaceX.tar mc
+```
+
+| Key | Action |
+| --- | --- |
+| Tab | Switch panels |
+| Up / Down, PgUp / PgDn, Home / End | Select an entry |
+| Enter | Open a directory or view the newest version of a file |
+| Backspace | Return to the parent directory |
+| F1 or `?` | Show help |
+| F2 or `i` | Show metadata and the number of saved versions |
+| F3 or `v` | Show UTF-8 text. Scroll with the arrows or page keys. For large files, use `n` and `p` to change sections. |
+| F6 or `m` | Move or rename |
+| F8 or `d` | Delete |
+| Esc | Close the viewer or cancel a dialog |
+| F10 or `q` | Quit from the two-panel view |
+
+To move an entry, navigate to the destination directory in one panel. Switch
+back to the source panel, select the entry, and press F6. The destination is
+prefilled with the other panel's directory and the original name. Edit the
+absolute archive path to rename the entry. The parent directory must exist
+and the new name must be unused.
+
+Move and Delete show the number of affected paths and saved versions. The
+confirmation defaults to Cancel. Use Tab to select the action and Enter to
+confirm. A directory (marked `/`) includes all descendants. A symlink
+(marked `@`) can be opened inside the archive. Moving or deleting a selected
+link acts on the link itself and preserves its target text when moved. Other
+links pointing to an old name may stop resolving after a move.
+
+Tar repositories and repositories opened with `--read-only` support Info
+and View. As with other writers, keep the repository exclusive to this session
+while making changes. The `mc` configuration section accepts the usual archive
+and storage settings.
 
 ### `restore -o DIRECTORY PATTERN...`
 
