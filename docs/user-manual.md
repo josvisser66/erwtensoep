@@ -395,8 +395,9 @@ both `s3://my-backups/work` and `s3://my-backups/photos` use the first entry.
 
 Replace the example values with your provider's credentials. The first
 entry reads the secret from the exported `BACKUP_SECRET` variable. The
-second stores the secret directly in the JSON file. If storing a literal
-secret, restrict access with `chmod 600 ~/.erwtensoep.json`.
+second stores the secret directly in the JSON file. Restrict access with
+`chmod 600 ~/.erwtensoep.json`. Run [`erwtensoep config encrypt`](#config-encrypt)
+to password-protect the literal keys in both entries.
 
 You can now use each archive URL on its own, including when comparing two
 providers.
@@ -428,9 +429,12 @@ A command section such as `compare` can override just one bucket setting.
 For example, changing its `region` preserves its server and credentials.
 An override of `credentials` replaces both keys together.
 
-Existing `s3-credentials` entries still work. To migrate, move the bucket's
-key pair into the `credentials` object shown above. If both formats supply
-credentials in the same section, `s3-buckets` takes precedence.
+Existing `s3-credentials` entries still work. If both formats supply
+credentials in the same section, `s3-buckets` takes precedence. To migrate,
+enter the bucket's key pair in the `credentials` object shown above and
+remove the old entry. Encrypted values are tied to their original location.
+Supply the original keys or environment references in the new location
+and run [`config encrypt`](#config-encrypt) again for any literal keys.
 
 #### Use default credentials
 
@@ -952,6 +956,44 @@ prefixes, invalid size ranges and incomplete S3 key pairs. Each explicit
 Ordinary archive commands still look up credentials only for the selected
 buckets. A selected S3 repository needs a server. The check does not test
 default AWS credentials, permissions, connectivity or repository contents.
+For encrypted keys, inspection checks the format without asking for a
+password. Erwtensoep authenticates each protected value when it uses it.
+
+### `config encrypt`
+
+Run this command in a terminal after adding literal S3 keys to
+`~/.erwtensoep.json`.
+
+```sh
+erwtensoep config encrypt
+```
+
+Enter a strong, unique password twice. Input stays hidden. Save the password
+in a password manager. If you lose it, you will need to replace the encrypted
+values with credentials from another source.
+
+The command encrypts every literal `access-key` and `secret-key` under
+`s3-buckets` and the older `s3-credentials` map, including command overrides.
+It preserves `$NAME` references without reading their values. Other settings,
+including bucket names, servers and paths, stay readable. The command
+replaces the file atomically with owner-only permissions (`0600`). It makes
+no plaintext backup. Earlier copies and backups may still contain your keys.
+
+Keep each `ENC[v1:…]` value in its original bucket, section and field.
+After adding or replacing a literal key, rerun `config encrypt`. If encrypted
+keys remain, enter the existing password once to protect the new keys.
+If there are no new literal keys, the command exits without prompting or
+rewriting the file.
+
+Archive commands ask for the password only when they first need an encrypted
+key to sign an S3 request. One unlock covers the whole invocation, including
+both sides of `compare`. Local archives, unused buckets, settings overridden
+by a command, and redacted `config` reports never trigger a password prompt.
+
+When a password is required, standard input must be a terminal. Piping a
+password or redirecting input fails. For unattended backups, use `$NAME`
+references for **both** keys or use the [default AWS environment
+credentials](#use-default-credentials).
 
 ### `merge SOURCE...`
 
@@ -1186,13 +1228,15 @@ blocks, blobs, and entries. No positional arguments are accepted.
 
 | Option | Meaning |
 | --- | --- |
-| `-n`, `--no` | Check only; never apply repairs or ask for confirmation. |
-| `-y`, `--yes` | Print the report and apply repairs without prompting. |
+| `-n`, `--no` | Check only, without asking for or applying repairs. |
+| `-y`, `--yes` | Print the report and apply repairs without asking for confirmation. |
 | `-v`, `--verbose` | Show scan progress on stderr. |
 
 `-n` and `-y` are mutually exclusive. Without either, discrepancies are listed
 with proposed actions, followed by a confirmation prompt. Declining or EOF
 makes no changes. An already consistent archive needs no confirmation.
+These flags control repair confirmation only. An encrypted S3 key still
+requires the [configuration password](#config-encrypt).
 
 Verbose progress includes completed/total objects and percentage done for each
 phase, such as `Checking blocks: 500/1000 objects (50.0%)`. The directory

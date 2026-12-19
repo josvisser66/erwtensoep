@@ -27,8 +27,8 @@ func init() {
 			return runFSCK(&options, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), yes, no, verbose)
 		},
 	}
-	command.Flags().BoolVarP(&yes, "yes", "y", false, "Apply the listed repairs without prompting")
-	command.Flags().BoolVarP(&no, "no", "n", false, "Check only; never modify the archive or prompt")
+	command.Flags().BoolVarP(&yes, "yes", "y", false, "Apply the listed repairs without asking for confirmation")
+	command.Flags().BoolVarP(&no, "no", "n", false, "Check only, without prompting for or applying repairs")
 	command.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show progress while checking the archive")
 	command.MarkFlagsMutuallyExclusive("yes", "no")
 	rootCmd.AddCommand(command)

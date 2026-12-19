@@ -76,10 +76,14 @@ type S3Bucket struct {
 	Credentials *S3Credentials `json:"credentials"`
 }
 
-// S3Credentials references are resolved when opening the selected bucket.
+// S3Credentials holds a literal or environment-backed key pair, or a loader
+// for a protected pair that is only needed when signing a request.
 type S3Credentials struct {
 	AccessKey string `json:"access-key"`
 	SecretKey string `json:"secret-key"`
+	// Load defers protected credentials until the first signed request. The
+	// AWS credentials cache shares the result across requests to this client.
+	Load func() (S3Credentials, error) `json:"-"`
 }
 
 // Validate checks the same references as client creation, without exposing
@@ -189,15 +193,26 @@ func newS3Backend(location string, options S3Options) (*S3Backend, error) {
 	if err := ValidateS3Endpoint(endpoint); err != nil {
 		return nil, fmt.Errorf("S3 server (endpoint_url) for bucket %q: %w", bucket, err)
 	}
-	creds, err := credentialsForBucket(bucket, options.Buckets[bucket].Credentials)
-	if err != nil {
-		return nil, err
+	entry := options.Buckets[bucket].Credentials
+	var provider aws.CredentialsProviderFunc
+	if entry != nil && entry.Load != nil {
+		provider = func(context.Context) (aws.Credentials, error) {
+			keys, err := entry.Load()
+			if err != nil {
+				return aws.Credentials{}, err
+			}
+			return credentialsForBucket(bucket, &keys)
+		}
+	} else {
+		creds, err := credentialsForBucket(bucket, entry)
+		if err != nil {
+			return nil, err
+		}
+		provider = func(context.Context) (aws.Credentials, error) { return creds, nil }
 	}
 	client := s3.New(s3.Options{
 		Region: region, BaseEndpoint: aws.String(strings.TrimSuffix(endpoint, "/")), UsePathStyle: true,
-		Credentials: aws.NewCredentialsCache(aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
-			return creds, nil
-		})),
+		Credentials: aws.NewCredentialsCache(provider),
 		// Avoid optional aws-chunked/checksum extensions unsupported by some
 		// S3 implementations. Archive gzip and content checks remain unchanged.
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,

@@ -21,7 +21,8 @@ var rootCmd = &cobra.Command{
 		"In ~/.erwtensoep.json, set server, region and credentials for each\n" +
 		"bucket under s3-buckets. Credentials contain access-key and secret-key.\n" +
 		"A leading $ in either key reads an environment variable. Without a\n" +
-		"configured pair, S3 uses AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.",
+		"configured pair, S3 uses AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.\n" +
+		"Use 'erwtensoep config encrypt' to password-protect literal keys.",
 	SilenceUsage: true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		aliases, err := applyConfig(cmd)

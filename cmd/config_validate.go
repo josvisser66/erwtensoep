@@ -17,6 +17,14 @@ import (
 // Normal commands retain the permissive loader. Inspection also catches
 // typos, duplicate keys and nulls that encoding/json would silently ignore.
 func decodeConfig(data []byte) (*config, error) {
+	return decodeConfigFields(data, nil)
+}
+
+// The optional visitor receives the original byte range for string values
+// so encryption can preserve every unrelated byte, including large integers.
+type configStringVisitor func(path []string, value string, start, end int64) error
+
+func decodeConfigFields(data []byte, visit configStringVisitor) (*config, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var cfg config
@@ -40,18 +48,23 @@ func decodeConfig(data []byte) (*config, error) {
 	// The typed decode above guarantees that every collection is an object.
 	keys := json.NewDecoder(bytes.NewReader(data))
 	keys.UseNumber()
-	if err := checkConfigKeys(keys); err != nil {
+	if err := checkConfigKeys(keys, nil, visit); err != nil {
 		return nil, err
 	}
 	return &cfg, nil
 }
 
-func checkConfigKeys(dec *json.Decoder) error {
+func checkConfigKeys(dec *json.Decoder, path []string, visit configStringVisitor) error {
+	start := dec.InputOffset()
 	token, err := dec.Token()
 	if err != nil || token == nil {
 		return fmt.Errorf("unexpected null or invalid value at byte %d", dec.InputOffset())
 	}
 	if token != json.Delim('{') {
+		if value, ok := token.(string); ok && visit != nil {
+			// start points immediately after the key, before the colon.
+			return visit(path, value, start, dec.InputOffset())
+		}
 		return nil
 	}
 	seen := make(map[string]bool)
@@ -65,7 +78,7 @@ func checkConfigKeys(dec *json.Decoder) error {
 			return fmt.Errorf("duplicate field %q at byte %d", name, dec.InputOffset())
 		}
 		seen[name] = true
-		if err := checkConfigKeys(dec); err != nil {
+		if err := checkConfigKeys(dec, append(path, name), visit); err != nil {
 			return err
 		}
 	}
@@ -152,9 +165,22 @@ func validateBucket(name string, bucket storage.S3Bucket) error {
 		}
 	}
 	if c := bucket.Credentials; c != nil {
-		if err := c.Validate(); err != nil {
+		if err := validateCredentials(*c); err != nil {
 			return fmt.Errorf("bucket %q: %w", name, err)
 		}
 	}
 	return nil
+}
+
+// Check both fields before asking for a password. A missing environment
+// variable or malformed second field makes unlocking the first unnecessary.
+func validateCredentials(c storage.S3Credentials) error {
+	for _, value := range []string{c.AccessKey, c.SecretKey} {
+		if isEncrypted(value) {
+			if _, err := parseEncrypted(value); err != nil {
+				return err
+			}
+		}
+	}
+	return c.Validate()
 }

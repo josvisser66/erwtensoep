@@ -29,6 +29,14 @@ and overrides. The check covers all sections and explicit environment
 references, without connecting to S3 or opening any repository.
 See [configuration inspection](docs/user-manual.md#config-command).
 
+To password-protect literal S3 access keys and secret keys in that file, run
+`erwtensoep config encrypt` in a terminal and enter the new password twice.
+The command leaves `$NAME` references and other settings readable. Erwtensoep
+prompts once when it first needs an encrypted key. If standard input is
+not a terminal, that operation fails. Local archives, other buckets that use
+only environment credentials, and configuration reports need no password.
+See [encrypting credentials](docs/user-manual.md#config-encrypt).
+
 ## Repository locations
 
 Pass the location with `-a` / `--archive-dir`, or set `archive-dir` in

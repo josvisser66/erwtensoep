@@ -23,8 +23,9 @@ func init() {
 		Long: "Validate the complete configuration without opening a repository or contacting S3.\n" +
 			"Print JSON with shared defaults and command-specific differences, or name a\n" +
 			"command to see its merged settings. Global flags override configured values.\n" +
-			"Both S3 keys are redacted. Explicit $NAME references must be set and nonempty.",
-		Example: "  erwtensoep config\n  erwtensoep config --check\n  erwtensoep -a @work config merge",
+			"Both S3 keys are redacted. Explicit $NAME references must be set and nonempty.\n" +
+			"Inspection checks encrypted fields without prompting for a password.",
+		Example: "  erwtensoep config\n  erwtensoep config --check\n  erwtensoep -a @work config merge\n  erwtensoep config encrypt",
 		Args:    cobra.MaximumNArgs(1),
 		// Skip normal startup, including the permissive configuration loader.
 		PersistentPreRun: func(*cobra.Command, []string) {},
@@ -57,6 +58,7 @@ func init() {
 		},
 	}
 	command.Flags().BoolVar(&check, "check", false, "Validate only, without displaying settings")
+	command.AddCommand(newConfigEncryptCommand())
 	rootCmd.AddCommand(command)
 }
 

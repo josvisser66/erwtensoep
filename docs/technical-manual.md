@@ -47,6 +47,7 @@ erwtensoep/
 | --- | --- |
 | [`cmd/main.go`](../cmd/main.go), [`config.go`](../cmd/config.go), [`flags.go`](../cmd/flags.go) | Root Cobra command, home configuration, shared options, backend selection, exit status. |
 | [`cmd/config_command.go`](../cmd/config_command.go), [`config_validate.go`](../cmd/config_validate.go) | Effective configuration, strict validation and credential redaction. |
+| [`cmd/config_encrypt.go`](../cmd/config_encrypt.go), [`config_crypto.go`](../cmd/config_crypto.go) | In-place configuration encryption, terminal password entry and deferred credential decryption. |
 | `cmd/merge.go`, `list.go`, `remove.go`, `restore.go`, `verify.go`, `rebuild.go`, `stats.go`, `fsck.go` | Top-level command arguments, output, and confirmation behavior. |
 | [`cmd/cli.go`](../cmd/cli.go), [`cli_fs.go`](../cmd/cli_fs.go) | Shell loop, tokenizer/globbing, virtual directory tree, archive path resolution. |
 | `cmd/cli_commands.go`, `cli_versions.go`, `cli_display.go`, `cli_rm.go`, `version_selection.go`, `remove_versions.go` | Navigation/listing/usage, saved-version tables, streaming display/pager, and shared single/multiple version-selection prompts. |
@@ -90,8 +91,9 @@ Package `main` registers commands through `init` functions. Cobra's root
    Read-only mode and fsck require an existing repository. `hello` and
    `recipe` skip repository initialization.
 4. Open the selected backend with `RepositoryLocation.Open`. S3 resolves the
-   bucket's server, signing region and credentials before constructing the
-   client. Memory creates a fresh store for this invocation.
+   bucket's server, signing region and credential source before constructing
+   the client. Encrypted keys are unlocked on the first signed request.
+   Memory creates a fresh store for this invocation.
 
 The CLI resolves names only in repository positions. `repositoryAliases.resolve`
 does a single case-sensitive lookup after the command selects its location.
@@ -128,6 +130,23 @@ selection. Inspection validates every section and explicit credential
 reference before writing output. It builds a separate report with redacted
 credential fields and never serializes the original credential structures.
 It can stat a bare path to recognize a tar, but never opens a backend.
+
+`config encrypt` uses the strict JSON decoder and token offsets to replace
+only literal S3 credential strings in shared and command-specific settings.
+It skips environment references. When adding a key to an encrypted file,
+it authenticates the existing fields before encrypting the new values.
+With no new literals it skips password entry and disk writes. It writes
+the protected output to a mode-`0600` temporary file beside the resolved
+target, syncs it, checks for concurrent edits and renames it over the target.
+
+Each `ENC[v1:…]` string contains unpadded standard Base64 encoding of the
+16-byte file salt, a fresh 12-byte nonce and AES-256-GCM ciphertext with
+a 16-byte tag. The 32-byte key is derived using Argon2id with three passes,
+64 MiB and four lanes, the second profile in
+[RFC 9106 §4](https://www.rfc-editor.org/rfc/rfc9106.html#section-4).
+The authenticated data binds the value to the application, version, command
+section, configuration layout, exact bucket name and field. Inspection checks
+the envelope format without decrypting it. Other settings remain editable.
 
 Archive methods receive [`fs.Options`](../internal/fs/options.go). Most commands
 load the index with `GetSuperblock`. Fsck and rebuild take independent paths to
@@ -391,6 +410,11 @@ or empty values fail before a request. A bucket without configured credentials u
 `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and optional `AWS_SESSION_TOKEN`.
 The SDK receives a cached provider for each client. This lets `compare`
 select independent credentials without modifying the process environment.
+For encrypted pairs, `applyConfig` installs an `S3Credentials.Load` callback
+before merging the settings. Only the provider selected for a signed request
+calls it. A shared `sync.Once` derives the cipher once per invocation, even
+for concurrent clients. Password entry uses `term.ReadPassword` on standard
+input and fails before reading if the input is not a terminal.
 The options exclude credentials from JSON serialization, and the archive
 index contains no credential settings. Environment changes require a new
 client. Signing-region precedence is
@@ -913,6 +937,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | Test area | Important behaviors |
 | --- | --- |
 | `cmd/config_command_test.go` | Strict validation, effective defaults and overrides, alias resolution, credential redaction on both output streams and offline inspection. |
+| `cmd/config_encrypt_test.go` | Credential encryption and tamper detection, safe file replacement, noninteractive failures and one unlock across two S3 buckets. |
 | `internal/storage/location_test.go`, `cmd/repository_url_test.go`, `cmd/repository_alias_test.go` | Named repositories, literal `@` paths, URL parsing, legacy path selection, configuration, read-only access, comparison operands and local merge exclusions. |
 | `internal/fs/backup_test.go`, `restore_test.go`, `rebuild_test.go` | Versions, sharing, restoration patterns, independent index reconstruction. |
 | `internal/fs/merge_tar_test.go`, `cmd/merge_tar_test.go` | Tar/gzip formats, metadata, hard links, exclusion order, size limits, dry runs, damaged/unsafe sources, fixed block boundaries, warnings, mixed sources, and local/S3 round trips. |

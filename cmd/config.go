@@ -77,12 +77,19 @@ type config struct {
 	S3Credentials map[string]storage.S3Credentials `json:"s3-credentials"` // Legacy credentials-only format.
 }
 
-func readConfigFile() ([]byte, error) {
+func configPath() (string, error) {
 	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".erwtensoep.json"), nil
+}
+
+func readConfigFile() ([]byte, error) {
+	path, err := configPath()
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(home, ".erwtensoep.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -116,8 +123,15 @@ func applyConfig(cmd *cobra.Command) (repositoryAliases, error) {
 		return nil, err
 	}
 
+	// Both comparison inputs share one unlock, even with separate buckets.
+	key := &configKey{prompt: configPasswordPrompt(cmd)}
+	section := cfg.sections()[cmd.Name()]
+	cfg.deferEncryptedCredentials("", key)
+	if section != nil {
+		section.deferEncryptedCredentials(cmd.Name(), key)
+	}
 	applyConfigSection(cmd, cfg)
-	applyConfigSection(cmd, cfg.sections()[cmd.Name()])
+	applyConfigSection(cmd, section)
 	return cfg.Repositories, nil
 }
 
