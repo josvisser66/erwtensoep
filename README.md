@@ -163,6 +163,7 @@ Use `-a` for the **destination** and pass the **source** as the argument.
 Keep both repositories idle while the command runs.
 
 ```sh
+erwtensoep -a /backup/main merge_repo --dry-run /backup/old
 erwtensoep -a /backup/main merge_repo /backup/old
 erwtensoep -a @main merge_repo @offsite
 erwtensoep -a /backup/independent merge_repo --copy_blocks /backup/main
@@ -170,6 +171,10 @@ erwtensoep -a /backup/independent merge_repo --copy_blocks /backup/main
 
 `merge_repo` imports missing file and symlink versions from a directory, S3
 repository or uncompressed tar of a repository. It reuses existing blocks.
+Use `--dry-run` to preview new entries, blobs and blocks without making
+changes. It shows both the compressed block size and the estimated bytes
+that would pass through this machine.
+
 Missing blocks use hard links when possible on the same filesystem and
 server-side copies when possible on the same S3 service. Use `--copy_blocks`
 for independent local copies of new blocks. Existing links stay in place.

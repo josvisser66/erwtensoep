@@ -55,12 +55,29 @@ func TestMergeRepoCommand(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, "missing-input")); !os.IsNotExist(err) {
 		t.Fatal("created the missing source")
 	}
+	run(false, "Dry run: would add 2 entries, 1 blob, 1 block.", "merge_repo", "--dry-run", "@input")
+	run(false, "0 bytes.\nExpected methods: 1 hard link", "merge_repo", "--dry-run", "@input")
+	blocks, err := filepath.Glob(filepath.Join(src, "blocks", "*", "*", "*", "*"))
+	if err != nil || len(blocks) != 1 {
+		t.Fatalf("source block: %v, %v", blocks, err)
+	}
+	info, err := os.Stat(blocks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTransfer := fmt.Sprintf("Estimated block transfer through this client: %d bytes", info.Size())
+	run(false, wantTransfer, "-a", "new/destination", "merge_repo", "--dry-run", "--copy_blocks", "@input")
+	if _, err := os.Stat(filepath.Join(home, "new")); !os.IsNotExist(err) {
+		t.Fatalf("dry run created a destination directory: %v", err)
+	}
 	if files, err := os.ReadDir(dst); err != nil || len(files) != 0 {
-		t.Fatalf("failed commands wrote destination files: %v %v", files, err)
+		t.Fatalf("dry run or failed command wrote destination files: %v %v", files, err)
 	}
 
 	run(false, "Hard-linked: 1", "merge_repo", "@input")
 	merged := index(dst)
+	run(false, "would add 0 entries, 0 blobs, 0 blocks.", "merge_repo", "--dry-run", "@input")
+	run(false, "Estimated block transfer through this client: 0 bytes", "merge_repo", "--dry-run", "@input")
 	run(false, "Added 0 versions", "-a", dst, "merge_repo", src)
 	if !bytes.Equal(merged, index(dst)) || !bytes.Equal(before, index(src)) {
 		t.Fatal("repeated merge rewrote an index")
@@ -100,7 +117,17 @@ func TestMergeRepoCommand(t *testing.T) {
 	tar := packRepositoryTestFixture(t, src, "archive/", true)
 	run(true, "read-only", "-a", tar, "merge_repo", src)
 	fromTar := t.TempDir()
+	run(false, wantTransfer, "-a", fromTar, "--tar-prefix", "archive", "merge_repo", "--dry-run", tar)
 	run(false, "copied: 1", "-a", fromTar, "--tar-prefix", "archive", "merge_repo", tar)
+
+	config = strings.Replace(config, `"copy_blocks":true`, `"copy_blocks":true,"dry-run":true`, 1)
+	if err := os.WriteFile(filepath.Join(home, ".erwtensoep.json"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(false, `"dry-run": true`, "config", "merge_repo")
+	configured := t.TempDir()
+	run(false, wantTransfer, "-a", configured, "merge_repo", "@input")
+	run(false, "Added 2 versions", "-a", configured, "merge_repo", "--dry-run=false", "@input")
 	for _, target := range []string{dst, independent, fromTar, src} {
 		run(false, "Archive is consistent", "-a", target, "fsck", "-n")
 		run(false, "file.txt", "-a", target, "ls")

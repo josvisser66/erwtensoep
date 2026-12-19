@@ -1031,6 +1031,7 @@ The destination is the repository selected by `-a` or the configured
 [named repositories](#named-repositories).
 
 ```sh
+erwtensoep -a /backup/main merge_repo --dry-run /backup/older
 erwtensoep -a /backup/main merge_repo /backup/older
 erwtensoep -a @main merge_repo @offsite
 erwtensoep -a s3://my-backups/work merge_repo /backup/main
@@ -1042,6 +1043,22 @@ The source opens read-only and must have a readable index. An uncompressed
 tar of a repository works as a source, including with `--tar-prefix`. For a
 tar containing ordinary files, use [`merge`](#merge-source) instead. The
 destination must be writable. Keep both repositories idle during the merge.
+
+Use `--dry-run` to preview the merge without creating directories, linking
+or copying blocks, or writing either repository. A missing local destination
+is treated as empty. The preview counts each saved file or symlink version
+as one entry. Shared blobs and missing blocks each count once.
+
+The preview shows the uncompressed size and the stored, compressed size of
+the missing blocks. The estimated client transfer counts the compressed
+bytes that erwtensoep expects to copy directly. It excludes metadata,
+protocol overhead, hard links and S3 server-side copies. If a filesystem
+or S3 service refuses a link or server-side copy, the real merge may need
+to transfer more data. Combine `--dry-run` with `--copy_blocks` to see the
+cost of independent local copies.
+
+To preview by default, set `"merge_repo": {"dry-run": true}` in
+`~/.erwtensoep.json`. Use `--dry-run=false` for a real merge.
 
 The command keeps destination versions and adds missing versions at their
 original paths, including symlinks and their targets. It follows the source
@@ -1062,7 +1079,7 @@ The flag affects new blocks only. S3 server-side copies remain enabled.
 When a link or server-side copy is unavailable, erwtensoep copies the
 compressed block directly.
 
-The summary counts new versions, blobs and transferred blocks. The byte
+The completed merge summary counts new versions, blobs and transferred blocks. The byte
 count is the uncompressed size of those blocks, including links and
 server-side copies. Actual disk use and network traffic can be much lower.
 The merge trusts indexed block identities. Use `fsck -n` to check the full

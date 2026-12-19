@@ -18,6 +18,9 @@ type MergeRepoReport struct {
 	Entries, Blobs, Blocks       int
 	Linked, ServerCopied, Copied int
 	Bytes                        uint64
+	// Dry runs also measure compressed block sizes. TransferBytes excludes
+	// predicted hard links and server-side copies, which bypass the client.
+	StoredBytes, TransferBytes uint64
 }
 
 // readMergeIndex uses the same checked metadata decoder as fsck, without
@@ -214,7 +217,7 @@ func (m *repoMerge) needsObject(section, id string, value any) (bool, error) {
 
 func (m *repoMerge) stageDescriptor(section, id string, value any) error {
 	add, err := m.needsObject(section, id, value)
-	if err != nil || !add {
+	if err != nil || !add || m.dst.options.DryRun {
 		return err
 	}
 	if err := m.dst.jsonWrite(section, id, value); err != nil {
@@ -261,13 +264,6 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 	if err := m.plan(); err != nil || len(m.entries) == 0 {
 		return report, err
 	}
-	if destination.DryRun {
-		report.Entries, report.Blobs, report.Blocks = len(m.entries), len(m.blobs), len(m.blocks)
-		for _, block := range m.blocks {
-			report.Bytes += uint64(block.Size)
-		}
-		return report, nil
-	}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, m.rollback())
@@ -281,11 +277,24 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 		}
 		if add {
 			key := blobKey(m.dst.blocksDir, id)
-			method, err := copier.Copy(key)
-			if err != nil {
-				return report, fmt.Errorf("transfer block %s: %w", id, err)
+			var method storage.BlockTransfer
+			if destination.DryRun {
+				var stored int64
+				method, stored, err = copier.Estimate(key)
+				if err != nil {
+					return report, fmt.Errorf("estimate block %s: %w", id, err)
+				}
+				report.StoredBytes += uint64(stored)
+				if method == storage.BlockCopied {
+					report.TransferBytes += uint64(stored)
+				}
+			} else {
+				method, err = copier.Copy(key)
+				if err != nil {
+					return report, fmt.Errorf("transfer block %s: %w", id, err)
+				}
+				m.staged = append(m.staged, key)
 			}
-			m.staged = append(m.staged, key)
 			switch method {
 			case storage.BlockLinked:
 				report.Linked++
@@ -319,6 +328,9 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 		}
 		m.dst.Entries[name][id] = entry
 		report.Entries++
+	}
+	if destination.DryRun {
+		return report, nil
 	}
 	if err := m.dst.writeWithBackup(original); err != nil {
 		// A remote write can succeed despite a lost acknowledgement. Only

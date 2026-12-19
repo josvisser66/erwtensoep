@@ -234,6 +234,10 @@ func ensureArchiveDir(cmd *cobra.Command, dir string) error {
 	if options.ReadOnly || cmd.Name() == "fsck" {
 		return fmt.Errorf("archive directory %q does not exist", dir)
 	}
+	if cmd.Name() == "merge_repo" && options.DryRun {
+		// Preview a new destination without prompting or creating it.
+		return nil
+	}
 
 	fmt.Fprintf(os.Stderr, "Archive directory %q does not exist. Create it? [y/N]: ", dir)
 	reader := bufio.NewReader(os.Stdin)

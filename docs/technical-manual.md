@@ -584,6 +584,15 @@ Unindexed destination objects at required keys are validated before reuse.
 The merge relies on the archive's normal CRC64 identity assumptions and
 does not provide a full integrity check.
 
+`merge_repo --dry-run` uses the same plan and checks for reusable objects
+before counting missing blocks. It skips destination directory creation,
+object writes and index publication. `BlockCopier.Estimate` reads stored
+sizes from file metadata, tar headers or S3 HEAD responses. It compares
+the source file's device with the nearest existing destination directory's
+device and checks whether S3 endpoints match. The report separates logical
+bytes, compressed bytes and estimated direct-copy bytes. No probe writes
+are issued, so a real merge may fall back to copying more bytes.
+
 `storage.BlockCopier` tries `os.Link` for local files unless `--copy_blocks`
 is set. Only block files can share an inode. The local backend replaces
 files atomically and deletes by unlinking. Memory stores can share immutable
@@ -980,7 +989,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | `internal/storage/location_test.go`, `cmd/repository_url_test.go`, `cmd/repository_alias_test.go` | Named repositories, literal `@` paths, URL parsing, legacy path selection, configuration, read-only access, comparison operands and local merge exclusions. |
 | `internal/fs/backup_test.go`, `restore_test.go`, `rebuild_test.go` | Versions, sharing, restoration patterns, independent index reconstruction. |
 | `internal/fs/merge_tar_test.go`, `cmd/merge_tar_test.go` | Tar/gzip formats, metadata, hard links, exclusion order, size limits, dry runs, damaged/unsafe sources, fixed block boundaries, warnings, mixed sources, and local/S3 round trips. |
-| `internal/fs/merge_repo_test.go`, `cmd/merge_repo_test.go` | Version union, block reuse, conflicts, rollback, inode identity, source protection, tar import, S3 copy requests and cross-backend fallback. |
+| `internal/fs/merge_repo_test.go`, `cmd/merge_repo_test.go` | Version union, dry-run counts and transfer estimates, block reuse, conflicts, rollback, inode identity, source protection, tar import, S3 copy requests and cross-backend fallback. |
 | `internal/storage/tar_test.go`, `readonly_test.go`, `internal/fs/readonly_test.go`, `cmd/tar_backend_test.go` | Tar offset reads, bounds, hard links, malformed/replaced inputs, modern/legacy indexes, read-only API enforcement, early command rejection, configuration overrides, and S3 reads without write requests. |
 | `internal/fs/read_test.go` | Streaming across blocks, early close, missing/corrupt content. |
 | `internal/fs/remove*_test.go`, `cmd/remove_versions_test.go`, `cmd/remove_collision_test.go` | Partial/all-version removal, file/directory collisions, shared data retention, exact paths, persistence, cancellation, dry run, failed index writes and prompt I/O. |

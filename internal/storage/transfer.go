@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
@@ -39,6 +40,72 @@ func NewBlockCopier(dst, src Backend, copyBlocks bool) *BlockCopier {
 	return &BlockCopier{dst: dst, src: src, noLinks: copyBlocks}
 }
 
+func (b *LocalBackend) sourceBlock(key string) (string, os.FileInfo, error) {
+	source, err := b.keyPath(key)
+	if err != nil {
+		return "", nil, err
+	}
+	info, err := os.Lstat(source)
+	if err != nil {
+		return "", nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil, pathInvalid("copy", key)
+	}
+	return source, info, nil
+}
+
+// Predict the link without creating a probe file. A new fan-out directory
+// will live on the filesystem of its closest existing ancestor.
+func (b *LocalBackend) sameDevice(key string, source os.FileInfo) (bool, error) {
+	target, err := b.keyPath(key)
+	if err != nil {
+		return false, err
+	}
+	for dir := filepath.Dir(target); ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if errors.Is(err, os.ErrNotExist) && dir != filepath.Dir(dir) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		from, fromOK := source.Sys().(*syscall.Stat_t)
+		to, toOK := info.Sys().(*syscall.Stat_t)
+		return fromOK && toOK && from.Dev == to.Dev, nil
+	}
+}
+
+// Estimate returns the likely transfer method and compressed object length.
+// Only a real merge can tell whether link or server-side copy permissions
+// will require a fallback to an ordinary copy.
+func (c *BlockCopier) Estimate(key string) (BlockTransfer, int64, error) {
+	method := BlockCopied
+	switch from := c.src.(type) {
+	case *LocalBackend:
+		_, info, err := from.sourceBlock(key)
+		if err != nil {
+			return 0, 0, err
+		}
+		if to, ok := c.dst.(*LocalBackend); ok && !c.noLinks {
+			same, err := to.sameDevice(key, info)
+			if err != nil {
+				return 0, 0, err
+			}
+			if same {
+				method = BlockLinked
+			}
+		}
+		return method, info.Size(), nil
+	case *S3Backend:
+		if to, ok := c.dst.(*S3Backend); ok && from.endpoint == to.endpoint {
+			method = BlockServerCopied
+		}
+	}
+	size, err := BlobSize(c.src, key)
+	return method, size, err
+}
+
 // Copy installs a missing block under the same logical key. The caller owns
 // the destination exclusively and has already checked for reuse.
 func (c *BlockCopier) Copy(key string) (BlockTransfer, error) {
@@ -48,16 +115,9 @@ func (c *BlockCopier) Copy(key string) (BlockTransfer, error) {
 	}
 	switch from := src.(type) {
 	case *LocalBackend:
-		source, err := from.keyPath(key)
+		source, _, err := from.sourceBlock(key)
 		if err != nil {
 			return 0, err
-		}
-		info, err := os.Lstat(source)
-		if err != nil {
-			return 0, err
-		}
-		if !info.Mode().IsRegular() {
-			return 0, pathInvalid("copy", key)
 		}
 		if to, ok := dst.(*LocalBackend); ok && !c.noLinks {
 			target, err := to.keyPath(key)

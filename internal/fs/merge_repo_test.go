@@ -60,7 +60,8 @@ func TestMergeRepoVersionsAndSharedBlocks(t *testing.T) {
 	}
 	preview := dst
 	preview.DryRun = true
-	if r, err := MergeRepositories(preview, *opts, false, nil); err != nil || r.Entries != 4 || r.Blocks != 2 {
+	if r, err := MergeRepositories(preview, *opts, true, nil); err != nil || r.Entries != 4 || r.Blobs != 2 ||
+		r.Blocks != 2 || r.Bytes != uint64(len("samedifferent")) || r.StoredBytes == 0 || r.TransferBytes != r.StoredBytes {
 		t.Fatalf("dry run: %+v %v", r, err)
 	}
 	checkMergedRepo(t, dst)
@@ -102,6 +103,11 @@ func TestMergeRepoConflictAndRollback(t *testing.T) {
 	}
 	if _, err := MergeRepositories(dst, src, false, nil); err == nil || !strings.Contains(err.Error(), "conflicting entry") {
 		t.Fatalf("accepted collision: %v", err)
+	}
+	preview := dst
+	preview.DryRun = true
+	if _, err := MergeRepositories(preview, src, false, nil); err == nil || !strings.Contains(err.Error(), "conflicting entry") {
+		t.Fatalf("accepted collision in dry run: %v", err)
 	}
 	ro := dst
 	ro.ReadOnly = true
@@ -157,6 +163,12 @@ func TestMergeRepoReusesUnindexedBlock(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	preview := dst
+	preview.DryRun = true
+	if r, err := MergeRepositories(preview, source, true, nil); err != nil || r.Entries != 1 || r.Blobs != 1 ||
+		r.Blocks != 0 || r.Bytes != 0 || r.TransferBytes != 0 || r.StoredBytes != 0 {
+		t.Fatalf("dry run did not reuse unindexed block: %+v %v", r, err)
+	}
 	result, err := MergeRepositories(dst, source, false, nil)
 	if err != nil || result.Blocks != 0 || result.Entries != 1 {
 		t.Fatalf("orphan reuse: %+v %v", result, err)
@@ -185,9 +197,31 @@ func TestMergeRepoS3Transfers(t *testing.T) {
 				target = s3test.New(t)
 			}
 			dest := Options{ArchiveDir: t.TempDir(), Storage: remote(target, mode)}
+			var stored uint64
 			for key := range original {
+				if strings.Contains(key, "/blocks/") {
+					stored += uint64(len(original[key]))
+				}
 				if mode == "denied" && strings.Contains(key, "/blocks/") {
 					server.Fail("COPY", strings.Replace(key, "source +#", mode, 1), "AccessDenied", 403)
+				}
+			}
+			startSource, startTarget := len(server.Requests()), len(target.Requests())
+			preview := dest
+			preview.DryRun = true
+			estimate, err := MergeRepositories(preview, src, true, nil)
+			wantTransfer := uint64(0)
+			if mode == "different-endpoint" {
+				wantTransfer = stored
+			}
+			if err != nil || estimate.StoredBytes != stored || estimate.TransferBytes != wantTransfer ||
+				estimate.Bytes != uint64(len("some contents")) || estimate.Blocks != 1 ||
+				(estimate.ServerCopied == 1) != (mode != "different-endpoint") {
+				t.Fatalf("S3 dry run: %+v %v", estimate, err)
+			}
+			for _, r := range append(server.Requests()[startSource:], target.Requests()[startTarget:]...) {
+				if r.Method != "HEAD" && (r.Method != "GET" || !strings.HasSuffix(r.Path, "/superblock.json.gz")) {
+					t.Fatalf("dry run wrote or fetched object data: %s %s", r.Method, r.Path)
 				}
 			}
 			start := len(server.Requests())
