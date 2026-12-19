@@ -1,0 +1,152 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"josvisser.nl/erwtensoep/internal/testutil/s3test"
+)
+
+func TestMergeRepoCommand(t *testing.T) {
+	bin, home, src, dst := repositoryTestBinary(t), t.TempDir(), repositoryTestFixture(t), t.TempDir()
+	config := fmt.Sprintf(`{
+		"repositories": {
+			"input":{"url":%q,"read-only":true},
+			"output":{"url":%q}
+		},
+		"merge_repo":{"archive-dir":"@output"}
+	}`, "file://"+src, dst)
+	if err := os.WriteFile(filepath.Join(home, ".erwtensoep.json"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(fail bool, want string, args ...string) {
+		t.Helper()
+		cmd := exec.Command(bin, args...)
+		cmd.Dir, cmd.Env = home, []string{"HOME=" + home}
+		if len(args) > 2 && args[2] == "rm" {
+			cmd.Stdin = strings.NewReader("yes\n")
+		}
+		out, err := cmd.CombinedOutput()
+		if (err != nil) != fail || !strings.Contains(string(out), want) {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
+	}
+	index := func(dir string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, "superblock.json.gz"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	before := index(src)
+	run(false, "@output", "config", "merge_repo")
+	run(true, "arg", "merge_repo")
+	run(true, "arg", "merge_repo", src, dst)
+	run(true, "read-only", "-a", "@input", "merge_repo", "@output")
+	run(true, "read-only", "--read-only", "merge_repo", "@input")
+	run(true, "unknown repository", "merge_repo", "@missing")
+	run(true, "no superblock", "merge_repo", "missing-input")
+	if _, err := os.Stat(filepath.Join(home, "missing-input")); !os.IsNotExist(err) {
+		t.Fatal("created the missing source")
+	}
+	if files, err := os.ReadDir(dst); err != nil || len(files) != 0 {
+		t.Fatalf("failed commands wrote destination files: %v %v", files, err)
+	}
+
+	run(false, "Hard-linked: 1", "merge_repo", "@input")
+	merged := index(dst)
+	run(false, "Added 0 versions", "-a", dst, "merge_repo", src)
+	if !bytes.Equal(merged, index(dst)) || !bytes.Equal(before, index(src)) {
+		t.Fatal("repeated merge rewrote an index")
+	}
+	if _, err := os.Stat(filepath.Join(dst, "superblock.json.gz.bak")); !os.IsNotExist(err) {
+		t.Fatal("no-op merge created a backup")
+	}
+
+	independent := t.TempDir()
+	run(false, "Hard-linked: 0", "-a", independent, "merge_repo", "--copy_blocks", src)
+	config = strings.Replace(config, `"archive-dir":"@output"`, `"archive-dir":"@output","copy_blocks":true`, 1)
+	if err := os.WriteFile(filepath.Join(home, ".erwtensoep.json"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(false, `"copy_blocks": true`, "config", "merge_repo")
+	run(false, "Hard-linked: 0", "-a", t.TempDir(), "merge_repo", "@input")
+	run(false, "Hard-linked: 1", "-a", t.TempDir(), "merge_repo", "--copy_blocks=false", "@input")
+	for _, section := range []string{"blocks", "blobs", "entries"} {
+		files, err := filepath.Glob(filepath.Join(src, section, "*", "*", "*", "*"))
+		if err != nil || len(files) == 0 {
+			t.Fatal("missing objects", section, err)
+		}
+		for _, file := range files {
+			original, err := os.Stat(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range []string{dst, independent} {
+				got, err := os.Stat(target + strings.TrimPrefix(file, src))
+				if err != nil || os.SameFile(original, got) != (section == "blocks" && target == dst) {
+					t.Fatalf("unexpected inode for %q in %q: %v", file, target, err)
+				}
+			}
+		}
+	}
+
+	tar := packRepositoryTestFixture(t, src, "archive/", true)
+	run(true, "read-only", "-a", tar, "merge_repo", src)
+	fromTar := t.TempDir()
+	run(false, "copied: 1", "-a", fromTar, "--tar-prefix", "archive", "merge_repo", tar)
+	for _, target := range []string{dst, independent, fromTar, src} {
+		run(false, "Archive is consistent", "-a", target, "fsck", "-n")
+		run(false, "file.txt", "-a", target, "ls")
+	}
+	// Unlinking source objects must leave hard-linked destination data usable.
+	run(false, "", "-a", src, "rm", "file.txt")
+	output := t.TempDir()
+	run(false, "", "-a", dst, "restore", "-o", output, "file.txt", "link")
+	if data, err := os.ReadFile(filepath.Join(output, "file.txt")); err != nil || string(data) != "hello from repository" {
+		t.Fatalf("restored file: %q %v", data, err)
+	}
+	if target, err := os.Readlink(filepath.Join(output, "link")); err != nil || target != "file.txt" {
+		t.Fatalf("restored link: %q %v", target, err)
+	}
+}
+
+func TestMergeRepoS3Command(t *testing.T) {
+	bin, home, local := repositoryTestBinary(t), t.TempDir(), repositoryTestFixture(t)
+	left := s3test.NewForBucket(t, "first", "left-key")
+	right := s3test.NewForBucket(t, "second", "right-key")
+	cfg := fmt.Sprintf(`{
+		"repositories":{"first":{"url":"s3://first/work"},"second":{"url":"s3://second/other"}},
+		"s3-buckets":{
+			"first":{"server":%q,"credentials":{"access-key":"left-key","secret-key":"test-secret"}},
+			"second":{"server":%q,"credentials":{"access-key":"right-key","secret-key":"test-secret"}}
+		}
+	}`, left.URL, right.URL)
+	if err := os.WriteFile(filepath.Join(home, ".erwtensoep.json"), []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(destination, source string) {
+		t.Helper()
+		cmd := exec.Command(bin, "-a", destination, "merge_repo", source)
+		cmd.Env = []string{"HOME=" + home}
+		out, err := cmd.CombinedOutput()
+		if err != nil || !bytes.Contains(out, []byte("Added 2 versions")) {
+			t.Fatalf("merge %s into %s: %v\n%s", source, destination, err, out)
+		}
+	}
+	run("@first", local)
+	run("@second", "@first")
+	restored := t.TempDir()
+	run(restored, "@second")
+	cmd := exec.Command(bin, "-a", restored, "fsck", "-n")
+	cmd.Env = []string{"HOME=" + home}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fsck after S3 round trip: %v\n%s", err, out)
+	}
+}

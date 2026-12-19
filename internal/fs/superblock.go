@@ -49,6 +49,12 @@ type Superblock struct {
 }
 
 func (sb *Superblock) Write() error {
+	return sb.writeWithBackup(nil)
+}
+
+// A caller that already holds the compressed index can avoid fetching it
+// again from storage solely to create the backup.
+func (sb *Superblock) writeWithBackup(previous []byte) error {
 	if err := sb.requireWritable(); err != nil {
 		return err
 	}
@@ -59,7 +65,11 @@ func (sb *Superblock) Write() error {
 	if sb.options.DryRun {
 		return nil
 	}
-	if sb.readFromDisk {
+	if previous != nil {
+		if err := sb.storage.PutBlob(sb.sbFile+".bak", previous); err != nil {
+			return fmt.Errorf("backing up superblock: %w", err)
+		}
+	} else if sb.readFromDisk {
 		// Keep a backup of the previous superblock for manual recovery.
 		if fin, err := sb.storage.GetBlob(sb.sbFile); err == nil {
 			defer fin.Close()

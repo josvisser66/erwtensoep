@@ -1,0 +1,145 @@
+package storage
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+)
+
+// BlockTransfer describes how a missing, immutable block reached its destination.
+type BlockTransfer int
+
+const (
+	BlockCopied BlockTransfer = iota
+	BlockLinked
+	BlockServerCopied
+)
+
+// BlockCopier transfers immutable compressed blocks between a fixed pair of
+// repositories. Sequential copies reuse a single buffer on the fallback path.
+type BlockCopier struct {
+	dst, src                Backend
+	noLinks, skipServerCopy bool
+	buf                     bytes.Buffer
+}
+
+func NewBlockCopier(dst, src Backend, copyBlocks bool) *BlockCopier {
+	// Only the source may be unwrapped, so read-only destinations stay protected.
+	if view, ok := src.(*readOnlyBackend); ok {
+		src = view.Backend
+	}
+	return &BlockCopier{dst: dst, src: src, noLinks: copyBlocks}
+}
+
+// Copy installs a missing block under the same logical key. The caller owns
+// the destination exclusively and has already checked for reuse.
+func (c *BlockCopier) Copy(key string) (BlockTransfer, error) {
+	dst, src := c.dst, c.src
+	if IsReadOnly(dst) {
+		return 0, ErrReadOnly
+	}
+	switch from := src.(type) {
+	case *LocalBackend:
+		source, err := from.keyPath(key)
+		if err != nil {
+			return 0, err
+		}
+		info, err := os.Lstat(source)
+		if err != nil {
+			return 0, err
+		}
+		if !info.Mode().IsRegular() {
+			return 0, pathInvalid("copy", key)
+		}
+		if to, ok := dst.(*LocalBackend); ok && !c.noLinks {
+			target, err := to.keyPath(key)
+			if err != nil {
+				return 0, err
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+				return 0, err
+			}
+			// Link itself tests filesystem boundaries, including nested mounts.
+			// A filesystem or its permissions may forbid links but allow a copy.
+			if err := os.Link(source, target); err == nil {
+				return BlockLinked, nil
+			} else if errors.Is(err, os.ErrExist) {
+				return 0, err
+			}
+		}
+	case *S3Backend:
+		if to, ok := dst.(*S3Backend); ok && from.endpoint == to.endpoint && !c.skipServerCopy {
+			// CopyObject uses the destination's identity. If the provider lacks
+			// copy support or that identity cannot read the source, use each
+			// client's own credentials for the ordinary GET and PUT below.
+			if err := to.copyFrom(from, key); err == nil {
+				return BlockServerCopied, nil
+			}
+			// Avoid a failing extra request per block on this route.
+			c.skipServerCopy = true
+		}
+	case *MemoryBackend:
+		if to, ok := dst.(*MemoryBackend); ok && !c.noLinks {
+			// PutBlob replaces entries, so their immutable data can be shared.
+			from.mu.RLock()
+			entry := from.files[key]
+			from.mu.RUnlock()
+			if entry == nil {
+				return 0, pathNotExist("get", key)
+			}
+			to.mu.Lock()
+			to.files[key] = entry
+			to.mu.Unlock()
+			return BlockCopied, nil
+		}
+	}
+
+	r, err := src.GetBlob(key)
+	if err != nil {
+		return 0, err
+	}
+	// Repository blocks contain at most 1 MiB before gzip compression.
+	// Leave ample room for gzip overhead while bounding malformed inputs.
+	const maxStored = 2 << 20
+	c.buf.Reset()
+	n, err := c.buf.ReadFrom(io.LimitReader(r, maxStored+1))
+	if err := errors.Join(err, r.Close()); err != nil {
+		return 0, err
+	}
+	if n == 0 || n > maxStored {
+		return 0, fmt.Errorf("invalid stored block length for %s", key)
+	}
+	return BlockCopied, dst.PutBlob(key, c.buf.Bytes())
+}
+
+func (dst *S3Backend) copyFrom(src *S3Backend, key string) error {
+	source, err := src.objectKey(key)
+	if err != nil {
+		return err
+	}
+	target, err := dst.objectKey(key)
+	if err != nil {
+		return err
+	}
+	// Encode '+' and spaces distinctly while retaining the key's slash separators.
+	header := src.bucket + "/" + strings.ReplaceAll(url.PathEscape(source), "%2F", "/")
+	header = strings.ReplaceAll(header, "+", "%2B")
+	result, err := dst.client.CopyObject(context.Background(), &s3.CopyObjectInput{
+		Bucket: &dst.bucket, Key: &target, CopySource: &header,
+	})
+	if err != nil {
+		return err
+	}
+	if result.CopyObjectResult == nil || result.CopyObjectResult.ETag == nil {
+		return fmt.Errorf("S3 did not confirm copying %s", key)
+	}
+	return nil
+}

@@ -56,6 +56,7 @@ erwtensoep/
 | `internal/fs/block.go`, `blob.go`, `regularfile.go`, `symlink.go`, `filestats.go` | Object types, IDs, source metadata, file ingestion. |
 | `internal/fs/merge.go`, `read.go`, `restore.go`, `remove.go`, `stats.go` | Archive operations. |
 | `internal/fs/merge_tar.go` | Tar/gzip source validation, exclusion discovery, metadata conversion, hard-link resolution, and streamed member import. |
+| `cmd/merge_repo.go`, `internal/fs/merge_repo.go`, `internal/storage/transfer.go` | Repository version union, block reuse, hard links, server-side copies and fallback transfers. |
 | [`internal/fs/fsck.go`](../internal/fs/fsck.go), [`fsck_objects.go`](../internal/fs/fsck_objects.go) | Inspection, validation, repair planning, and repair execution. |
 | `internal/fs/verify.go`, `rebuild.go` | Earlier presence/gzip verifier and separate index reconstruction. |
 | `cmd/compare.go`, `internal/fs/compare.go`, `internal/storage/walk.go` | Read-only physical comparison of local, tar/gzip, and S3 repositories, independent of the superblock. |
@@ -107,6 +108,11 @@ address and have no dependency on the user's configuration file.
 the left operand from arguments or `archive-dir`, and resolves both names
 before opening read-only physical walkers. It never creates storage or loads
 a superblock. Both locations are validated before scanning starts.
+
+`merge_repo` resolves both repository names using one configuration load.
+The normal destination checks reject read-only access before opening the
+source. The source backend is selected independently from its URL or path.
+Both repositories share the per-bucket S3 settings and configuration unlock.
 
 Configuration uses pointer fields to distinguish an omitted value from zero or
 false. `applyConfigSection` sets the value of each applicable flag unless it
@@ -392,8 +398,8 @@ Index key:     backups/work/superblock.json.gz
 
 Object bytes and JSON/gzip schemas are unchanged. Copying all archive files
 with their relative paths preserved therefore preserves the format between
-local storage and an S3 prefix; there is no built-in migration command. Make
-such copies while the archive is idle.
+local storage and an S3 prefix. To transfer indexed versions between
+backends, use [`merge_repo`](#repository-merges). Keep both repositories idle.
 
 The SDK uses an explicit `BaseEndpoint` and `UsePathStyle: true`, keeping the
 bucket in the request path rather than adding it to a custom hostname. A
@@ -433,6 +439,7 @@ validation remains in the filesystem layer.
 | --- | --- |
 | `GetBlob` | `GetObject`; return the streaming response body for the caller to close. |
 | `PutBlob` | `PutObject` with a seekable byte reader and known content length. No multipart upload or separate temporary object. |
+| `BlockCopier.Copy` | Try [`CopyObject`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CopyObject.html) for a missing block on the same endpoint. Fall back to `GetObject` and `PutObject` with separate clients. |
 | `DeleteBlob` | `DeleteObject` for the current object; absence is idempotent. |
 | `BlobSize` | `HeadObject` and validate the returned content length. |
 | `ListBlobs` | `ListObjectsV2` with prefix and continuation tokens, then map valid fan-out paths to canonical keys and sort. |
@@ -559,6 +566,38 @@ file, and tar-read loops. Each `Merge` unregisters its signal channel and stops
 its signal-waiting goroutine on return. This is cooperative stopping, not a rollback of the merge.
 Objects written before an interruption or index-write failure can be absent
 from the saved index, which fsck can detect.
+
+### Repository merges
+
+`MergeRepositories` uses the checked index decoder shared with fsck.
+It validates the metadata, version IDs, ordered block lists, sizes and
+references without scanning block payloads. It opens the source read-only,
+including support for the legacy plain index. Only a writable destination
+can start with a missing index.
+
+The merge plans a union of saved versions before writing. Versions with
+the same ID must agree on path, type, hashed metadata and blob ID or link
+target. It retains the destination timestamp when just the fractional
+seconds differ. New versions lead to a set of missing blobs and, in turn,
+a set of distinct missing blocks. Indexed objects are reused directly.
+Unindexed destination objects at required keys are validated before reuse.
+The merge relies on the archive's normal CRC64 identity assumptions and
+does not provide a full integrity check.
+
+`storage.BlockCopier` tries `os.Link` for local files unless `--copy_blocks`
+is set. Only block files can share an inode. The local backend replaces
+files atomically and deletes by unlinking. Memory stores can share immutable
+entries. For S3 the destination client signs a copy request using the
+URL-encoded physical source key. If this fails, the remaining transfers
+use the regular read/write path. That path reuses a bounded buffer to
+copy one compressed block at a time, including from tar sources.
+
+The destination writes missing blocks, blob descriptors and entry descriptors
+in dependency order. It backs up the original compressed index and publishes
+the merged index once. An unchanged merge skips all writes. On a handled
+failure, cleanup targets only objects added by this run. If publishing
+fails, cleanup requires confirmation that the previous index is still active.
+After an interruption or an ambiguous remote write, inspect with `fsck -n`.
 
 ## Reading, browsing, and restoring
 
@@ -941,6 +980,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | `internal/storage/location_test.go`, `cmd/repository_url_test.go`, `cmd/repository_alias_test.go` | Named repositories, literal `@` paths, URL parsing, legacy path selection, configuration, read-only access, comparison operands and local merge exclusions. |
 | `internal/fs/backup_test.go`, `restore_test.go`, `rebuild_test.go` | Versions, sharing, restoration patterns, independent index reconstruction. |
 | `internal/fs/merge_tar_test.go`, `cmd/merge_tar_test.go` | Tar/gzip formats, metadata, hard links, exclusion order, size limits, dry runs, damaged/unsafe sources, fixed block boundaries, warnings, mixed sources, and local/S3 round trips. |
+| `internal/fs/merge_repo_test.go`, `cmd/merge_repo_test.go` | Version union, block reuse, conflicts, rollback, inode identity, source protection, tar import, S3 copy requests and cross-backend fallback. |
 | `internal/storage/tar_test.go`, `readonly_test.go`, `internal/fs/readonly_test.go`, `cmd/tar_backend_test.go` | Tar offset reads, bounds, hard links, malformed/replaced inputs, modern/legacy indexes, read-only API enforcement, early command rejection, configuration overrides, and S3 reads without write requests. |
 | `internal/fs/read_test.go` | Streaming across blocks, early close, missing/corrupt content. |
 | `internal/fs/remove*_test.go`, `cmd/remove_versions_test.go`, `cmd/remove_collision_test.go` | Partial/all-version removal, file/directory collisions, shared data retention, exact paths, persistence, cancellation, dry run, failed index writes and prompt I/O. |

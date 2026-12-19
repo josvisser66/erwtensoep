@@ -74,6 +74,8 @@ func configDefaults(command string) map[string]any {
 	case "merge":
 		v["min-size"], v["max-size"] = options.MinSize, options.MaxSize
 		v["dry-run"], v["sb-write-threshold"] = options.DryRun, options.SuperblockWriteThreshold
+	case "merge_repo":
+		v["copy_blocks"] = false
 	case "restore":
 		v["output-dir"] = outputDir
 	case "verify", "compare":

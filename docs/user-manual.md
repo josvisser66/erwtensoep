@@ -61,7 +61,8 @@ human-readable sizes.
 ## Repository locations
 
 The same repository address works in `-a`, in the `archive-dir` configuration
-key, and on either side of `compare` for persistent repositories.
+key, as the source of [`merge_repo`](#merge_repo-source), and on either side
+of `compare` for persistent repositories.
 
 | Backend | URL example | Meaning |
 | --- | --- | --- |
@@ -519,8 +520,13 @@ does not create buckets, list all buckets, or manage provider policies. A
 missing bucket, invalid credentials, and access-denied responses are errors;
 they are not treated as corrupt data to delete.
 
-S3 archive commands use the same data format. `compare` accepts S3 on either
-side alongside local directories and tar files. Keys under the chosen
+S3 archive commands use the same data format. `compare` and `merge_repo`
+accept S3 on either side. Each bucket uses its own configured credentials.
+For copies on one service, `merge_repo` first tries
+[CopyObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CopyObject.html)
+with the destination credentials. If the service cannot perform the copy,
+erwtensoep reads the source and writes the destination separately.
+Keys under the chosen
 prefix retain the local archive's layout; for example, the index is
 `erwtensoep/work/superblock.json.gz`. S3 has no real directories, so removing
 objects leaves no empty directories to prune. `fsck` can remove invalid keys
@@ -597,7 +603,8 @@ erwtensoep --read-only -a /path/to/archive cli
 erwtensoep --read-only -a /path/to/archive fsck
 ```
 
-`merge` (including `--dry-run`), top-level `rm`, `rebuild`, and `fsck -y` fail
+`merge` (including `--dry-run`), `merge_repo` with a read-only destination,
+top-level `rm`, `rebuild`, and `fsck -y` fail
 before opening or indexing the repository, accessing S3, or prompting to create
 storage. The interactive command dispatcher checks each command's write-access
 requirement before argument expansion or running its handler. `rm` is the current
@@ -899,13 +906,13 @@ the repository is an example. After editing your home configuration, run
 Explicit command-line flags override configuration. A command's section
 overrides top-level configuration; top-level values override built-in defaults.
 Flag settings apply where the command has a corresponding flag. Recognized
-command sections are `merge`, `ls`, `cli`, `mc`, `rm`, `restore`, `verify`, `compare`, `fsck`,
+command sections are `merge`, `merge_repo`, `ls`, `cli`, `mc`, `rm`, `restore`, `verify`, `compare`, `fsck`,
 `stats`, `rebuild`, `hello`, and `recipe`.
 
 Use the top-level [`repositories` map](#named-repositories) to define names.
 The other settings are `archive-dir`, `storage-backend`, `read-only`, `tar-prefix`,
 `endpoint_url`, `region`, `s3-buckets`, legacy `s3-credentials`, `min-size`, `max-size`,
-`dry-run`, `sb-write-threshold`, `output-dir`, and `shallow`. JSON sizes are
+`dry-run`, `copy_blocks`, `sb-write-threshold`, `output-dir`, and `shallow`. JSON sizes are
 integer byte counts. Repository addresses use the same name, URL and bare-path rules
 as `-a`. Paths in JSON are literal. Only `access-key` and `secret-key` in the
 [S3 bucket settings](#configure-s3-by-bucket) support
@@ -987,7 +994,7 @@ rewriting the file.
 
 Archive commands ask for the password only when they first need an encrypted
 key to sign an S3 request. One unlock covers the whole invocation, including
-both sides of `compare`. Local archives, unused buckets, settings overridden
+both sides of `compare` or `merge_repo`. Local archives, unused buckets, settings overridden
 by a command, and redacted `config` reports never trigger a password prompt.
 
 When a password is required, standard input must be a terminal. Piping a
@@ -1015,6 +1022,51 @@ A final index write occurs when the command reports changes, including completed
 work before a later source error. The threshold is
 not a compressed disk-space limit. See [merge tasks](#create-an-archive-and-add-files)
 and [exclusion rules](#preview-or-limit-a-merge).
+
+### `merge_repo SOURCE`
+
+Add all missing saved versions from one erwtensoep repository to another.
+The destination is the repository selected by `-a` or the configured
+`archive-dir`. The single argument is always the source. Both accept
+[named repositories](#named-repositories).
+
+```sh
+erwtensoep -a /backup/main merge_repo /backup/older
+erwtensoep -a @main merge_repo @offsite
+erwtensoep -a s3://my-backups/work merge_repo /backup/main
+erwtensoep -a /backup/main merge_repo /snapshots/repository.tar
+erwtensoep -a /backup/independent merge_repo --copy_blocks /backup/main
+```
+
+The source opens read-only and must have a readable index. An uncompressed
+tar of a repository works as a source, including with `--tar-prefix`. For a
+tar containing ordinary files, use [`merge`](#merge-source) instead. The
+destination must be writable. Keep both repositories idle during the merge.
+
+The command keeps destination versions and adds missing versions at their
+original paths, including symlinks and their targets. It follows the source
+index and skips unreferenced objects, index backups and unrelated files.
+Repeating a completed merge leaves the destination index unchanged.
+If a version ID represents conflicting metadata or different file contents,
+the command stops before writing. This can happen when a same-size file
+changes within a single timestamp second. Rename one of the paths in its
+repository before retrying if you need to retain both versions.
+
+Each distinct missing block is transferred at most once, even when multiple
+files or versions use it. On the same filesystem, erwtensoep tries to make
+a hard link. Removing a version through erwtensoep leaves the other
+repository's link intact. Editing or corrupting the shared block in place
+affects both repositories. Use `--copy_blocks` for independent local copies,
+or set `"merge_repo": {"copy_blocks": true}` in `~/.erwtensoep.json`.
+The flag affects new blocks only. S3 server-side copies remain enabled.
+When a link or server-side copy is unavailable, erwtensoep copies the
+compressed block directly.
+
+The summary counts new versions, blobs and transferred blocks. The byte
+count is the uncompressed size of those blocks, including links and
+server-side copies. Actual disk use and network traffic can be much lower.
+The merge trusts indexed block identities. Use `fsck -n` to check the full
+data before merging a suspect repository or after an interruption.
 
 ### `ls [PATTERN...]`
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,7 +19,7 @@ const AccessKey = "erwtensoep-test-key"
 const SecretKey = "erwtensoep-test-secret"
 
 type Request struct {
-	Method, Path, Query, Authorization, Token, Encoding string
+	Method, Path, Query, Authorization, Token, Encoding, CopySource string
 }
 
 type Server struct {
@@ -80,7 +81,8 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, Request{r.Method, r.URL.Path, r.URL.RawQuery,
-		r.Header.Get("Authorization"), r.Header.Get("X-Amz-Security-Token"), r.Header.Get("Content-Encoding")})
+		r.Header.Get("Authorization"), r.Header.Get("X-Amz-Security-Token"), r.Header.Get("Content-Encoding"),
+		r.Header.Get("X-Amz-Copy-Source")})
 	if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential="+s.accessKey+"/") {
 		s3Error(w, "AccessDenied", http.StatusForbidden)
 		return
@@ -135,6 +137,22 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodPut:
+		if header := r.Header.Get("X-Amz-Copy-Source"); header != "" {
+			if f, ok := s.faults["COPY "+key]; ok {
+				s3Error(w, f.code, f.status)
+				return
+			}
+			source, err := url.PathUnescape(header)
+			data, ok := s.objects[strings.TrimPrefix(source, s.bucket+"/")]
+			if err != nil || !strings.HasPrefix(source, s.bucket+"/") || !ok {
+				s3Error(w, "NoSuchKey", http.StatusNotFound)
+				return
+			}
+			s.objects[key] = append([]byte(nil), data...)
+			w.Header().Set("Content-Type", "application/xml")
+			fmt.Fprint(w, "<CopyObjectResult><ETag>test-etag</ETag></CopyObjectResult>")
+			return
+		}
 		data, err := io.ReadAll(r.Body)
 		if err != nil || r.Header.Get("Content-Encoding") == "aws-chunked" || r.ContentLength != int64(len(data)) {
 			s3Error(w, "InvalidRequest", http.StatusBadRequest)

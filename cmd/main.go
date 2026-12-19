@@ -17,7 +17,8 @@ var rootCmd = &cobra.Command{
 	Long: "Create, browse, and restore deduplicated archives.\n\n" +
 		"Define named repositories under repositories in ~/.erwtensoep.json.\n" +
 		"Give each name a url and optional read-only setting, then use it as\n" +
-		"-a @name or compare @first @second. Use ./@name for a literal path.\n\n" +
+		"-a @name, merge_repo @source or compare @first @second.\n" +
+		"Use ./@name for a literal path.\n\n" +
 		"In ~/.erwtensoep.json, set server, region and credentials for each\n" +
 		"bucket under s3-buckets. Credentials contain access-key and secret-key.\n" +
 		"A leading $ in either key reads an environment variable. Without a\n" +
@@ -32,24 +33,30 @@ var rootCmd = &cobra.Command{
 		if !requireArchive(cmd) {
 			return nil
 		}
-		repo, err := aliases.resolve(options.ArchiveDir)
-		if err != nil {
-			return err
-		}
-		options.ArchiveDir = repo.URL
-		// A name can add protection to the command defaults. Only an
-		// explicit --read-only=false can lift it on a writable backend.
-		if repo.ReadOnly && !cmd.Flags().Changed("read-only") {
-			options.ReadOnly = true
-		}
-		return configureRepository(cmd)
+		return configureSelectedRepository(cmd, aliases)
 	},
+}
+
+func configureSelectedRepository(cmd *cobra.Command, aliases repositoryAliases) error {
+	repo, err := aliases.resolve(options.ArchiveDir)
+	if err != nil {
+		return err
+	}
+	options.ArchiveDir = repo.URL
+	// A name can add protection to the command defaults. Only an
+	// explicit --read-only=false can lift it on a writable backend.
+	if repo.ReadOnly && !cmd.Flags().Changed("read-only") {
+		options.ReadOnly = true
+	}
+	return configureRepository(cmd)
 }
 
 func init() {
 	rootCmd.SetGlobalNormalizationFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
 		if name == "endpoint_url" {
 			name = "endpoint-url"
+		} else if name == "copy-blocks" {
+			name = "copy_blocks"
 		}
 		return pflag.NormalizedName(name)
 	})
@@ -72,17 +79,7 @@ func configureRepository(cmd *cobra.Command) error {
 		}
 	}
 
-	var lastUpdate time.Time
-	b, err := loc.Open(options.S3, storage.TarOptions{
-		Prefix: options.TarPrefix,
-		Progress: func(paths, bytes int64) {
-			if time.Since(lastUpdate) >= 2*time.Second {
-				size := strings.TrimSpace(strings.TrimSuffix(humanize.IBytes(uint64(bytes)), "B"))
-				fmt.Fprintf(cmd.ErrOrStderr(), "Indexing tar: %s paths, %s file bytes\n", humanize.Comma(paths), size)
-				lastUpdate = time.Now()
-			}
-		},
-	})
+	b, err := loc.Open(options.S3, tarOptions(cmd))
 	if err != nil {
 		return err
 	}
@@ -93,6 +90,20 @@ func configureRepository(cmd *cobra.Command) error {
 	return nil
 }
 
+func tarOptions(cmd *cobra.Command) storage.TarOptions {
+	var lastUpdate time.Time
+	return storage.TarOptions{
+		Prefix: options.TarPrefix,
+		Progress: func(paths, bytes int64) {
+			if time.Since(lastUpdate) >= 2*time.Second {
+				size := strings.TrimSpace(strings.TrimSuffix(humanize.IBytes(uint64(bytes)), "B"))
+				fmt.Fprintf(cmd.ErrOrStderr(), "Indexing tar: %s paths, %s file bytes\n", humanize.Comma(paths), size)
+				lastUpdate = time.Now()
+			}
+		},
+	}
+}
+
 // Reject commands that write before opening/indexing the repository or asking
 // to create it. Checks on a read-only repository never offer to apply repairs.
 func checkRepositoryAccess(cmd *cobra.Command, loc storage.RepositoryLocation) error {
@@ -100,7 +111,7 @@ func checkRepositoryAccess(cmd *cobra.Command, loc storage.RepositoryLocation) e
 		return nil
 	}
 	switch cmd.Name() {
-	case "merge", "rm", "rebuild":
+	case "merge", "merge_repo", "rm", "rebuild":
 		return fmt.Errorf("%s requires write access: %w", cmd.Name(), storage.ErrReadOnly)
 	case "fsck":
 		yes, _ := cmd.Flags().GetBool("yes")

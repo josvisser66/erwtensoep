@@ -24,9 +24,10 @@ import (
 // S3Backend stores the same relative object layout as LocalBackend under a
 // bucket prefix. S3 keys have no real directories to create or prune.
 type S3Backend struct {
-	client *s3.Client
-	bucket string
-	prefix string // Empty at bucket root, otherwise ends in exactly one slash.
+	client   *s3.Client
+	endpoint string // Server-side copies require the same S3 service.
+	bucket   string
+	prefix   string // Empty at bucket root, otherwise ends in exactly one slash.
 }
 
 // ParseS3Archive rejects ambiguous locations instead of silently cleaning them
@@ -210,8 +211,9 @@ func newS3Backend(location string, options S3Options) (*S3Backend, error) {
 		}
 		provider = func(context.Context) (aws.Credentials, error) { return creds, nil }
 	}
+	endpoint = strings.TrimSuffix(endpoint, "/")
 	client := s3.New(s3.Options{
-		Region: region, BaseEndpoint: aws.String(strings.TrimSuffix(endpoint, "/")), UsePathStyle: true,
+		Region: region, BaseEndpoint: aws.String(endpoint), UsePathStyle: true,
 		Credentials: aws.NewCredentialsCache(provider),
 		// Avoid optional aws-chunked/checksum extensions unsupported by some
 		// S3 implementations. Archive gzip and content checks remain unchanged.
@@ -225,7 +227,7 @@ func newS3Backend(location string, options S3Options) (*S3Backend, error) {
 	if prefix != "" {
 		prefix += "/"
 	}
-	return &S3Backend{client: client, bucket: bucket, prefix: prefix}, nil
+	return &S3Backend{client: client, endpoint: endpoint, bucket: bucket, prefix: prefix}, nil
 }
 
 func (b *S3Backend) objectKey(key string) (string, error) {

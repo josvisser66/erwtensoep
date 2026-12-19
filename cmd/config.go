@@ -53,12 +53,14 @@ type config struct {
 	MinSize        *int64  `json:"min-size"`
 	MaxSize        *int64  `json:"max-size"`
 	DryRun         *bool   `json:"dry-run"`
+	CopyBlocks     *bool   `json:"copy_blocks"`
 	ReadOnly       *bool   `json:"read-only"`
 	TarPrefix      *string `json:"tar-prefix"`
 	SBThreshold    *int64  `json:"sb-write-threshold"`
 	OutputDir      *string `json:"output-dir"`
 	Shallow        *bool   `json:"shallow"`
 	Merge          *config `json:"merge"`
+	MergeRepo      *config `json:"merge_repo"`
 	Ls             *config `json:"ls"`
 	Cli            *config `json:"cli"`
 	MC             *config `json:"mc"`
@@ -123,7 +125,7 @@ func applyConfig(cmd *cobra.Command) (repositoryAliases, error) {
 		return nil, err
 	}
 
-	// Both comparison inputs share one unlock, even with separate buckets.
+	// Both repositories share one unlock, even with separate buckets.
 	key := &configKey{prompt: configPasswordPrompt(cmd)}
 	section := cfg.sections()[cmd.Name()]
 	cfg.deferEncryptedCredentials("", key)
@@ -138,7 +140,7 @@ func applyConfig(cmd *cobra.Command) (repositoryAliases, error) {
 // Keep command selection and the settings inspected by config in sync.
 func (cfg *config) sections() map[string]*config {
 	return map[string]*config{
-		"merge": cfg.Merge, "ls": cfg.Ls, "cli": cfg.Cli, "mc": cfg.MC,
+		"merge": cfg.Merge, "merge_repo": cfg.MergeRepo, "ls": cfg.Ls, "cli": cfg.Cli, "mc": cfg.MC,
 		"rm": cfg.Rm, "restore": cfg.Restore, "verify": cfg.Verify,
 		"compare": cfg.Compare, "fsck": cfg.Fsck, "stats": cfg.Stats,
 		"rebuild": cfg.Rebuild, "hello": cfg.Hello, "recipe": cfg.Recipe,
@@ -195,6 +197,7 @@ func (cfg *config) values() map[string]any {
 	addValue(v, "min-size", cfg.MinSize)
 	addValue(v, "max-size", cfg.MaxSize)
 	addValue(v, "dry-run", cfg.DryRun)
+	addValue(v, "copy_blocks", cfg.CopyBlocks)
 	addValue(v, "read-only", cfg.ReadOnly)
 	addValue(v, "tar-prefix", cfg.TarPrefix)
 	addValue(v, "sb-write-threshold", cfg.SBThreshold)

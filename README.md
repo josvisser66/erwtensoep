@@ -78,7 +78,7 @@ erwtensoep compare @deepspace @snapshot
 erwtensoep -a @offsite verify
 ```
 
-The same names work with `-a` and on either side of `compare`. An S3 name
+The same names work with `-a`, `merge_repo` and either side of `compare`. An S3 name
 uses the settings for its bucket. For a literal directory starting with
 `@`, use `./@name`. See [named repositories](docs/user-manual.md#named-repositories).
 
@@ -149,13 +149,31 @@ container must be uncompressed; its stored objects retain their normal gzip
 compression. A `tar:///` URL or `--storage-backend tar` selects tar storage for
 any filename. Use `--tar-prefix` to specify the enclosing directory.
 
-On any read-only repository, `merge`, `rm`, `rebuild`, and `fsck -y` fail before
+On any read-only destination, `merge`, `merge_repo`, `rm`, `rebuild`, and `fsck -y` fail before
 opening the repository or prompting. The shell blocks `rm`, and the file manager blocks Move and Delete. `fsck`
 automatically checks without offering repairs; restore still writes its output
 to the requested destination. The storage API independently rejects writes,
 deletions, and repair operations. `--read-only=false` can override configuration
 for local/S3 storage, but cannot make a tar repository writable. See the
 [tar repository instructions](docs/user-manual.md#use-a-tar-file-as-a-read-only-repository).
+
+## Merging repositories
+
+Use `-a` for the **destination** and pass the **source** as the argument.
+Keep both repositories idle while the command runs.
+
+```sh
+erwtensoep -a /backup/main merge_repo /backup/old
+erwtensoep -a @main merge_repo @offsite
+erwtensoep -a /backup/independent merge_repo --copy_blocks /backup/main
+```
+
+`merge_repo` imports missing file and symlink versions from a directory, S3
+repository or uncompressed tar of a repository. It reuses existing blocks.
+Missing blocks use hard links when possible on the same filesystem and
+server-side copies when possible on the same S3 service. Use `--copy_blocks`
+for independent local copies of new blocks. Existing links stay in place.
+See the [repository merge reference](docs/user-manual.md#merge_repo-source).
 
 ## Merging tar archives
 
