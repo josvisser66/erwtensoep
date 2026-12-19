@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,9 +66,26 @@ func TestMergeRepoVersionsAndSharedBlocks(t *testing.T) {
 		t.Fatalf("dry run: %+v %v", r, err)
 	}
 	checkMergedRepo(t, dst)
-	report, err := MergeRepositories(dst, *opts, false, nil)
+	var events []string
+	seen := make(map[string]bool)
+	report, err := MergeRepositories(dst, *opts, false, func(p MergeRepoProgress) {
+		if p.Entry == nil {
+			events = append(events, "<block>")
+			return
+		}
+		name := p.Entry.GetPath()
+		if seen[p.VersionID] || src.Entries[name][p.VersionID] == nil {
+			t.Fatalf("unexpected version progress: %q %s", name, p.VersionID)
+		}
+		seen[p.VersionID] = true
+		events = append(events, name)
+	})
 	if err != nil || report.Entries != 4 || report.Blobs != 2 || report.Blocks != 2 || report.Bytes != uint64(len("samedifferent")) {
 		t.Fatalf("merge: %+v %v", report, err)
+	}
+	want := []string{"literal*.txt", "<block>", "literal*.txt", "literal-other.txt", "partial.txt", "<block>"}
+	if !slices.Equal(events, want) {
+		t.Fatalf("progress order: got %v, want %v", events, want)
 	}
 	backup, err := readRawObject(dst.Storage, "superblock.json.gz.bak")
 	if err != nil || !bytes.Equal(before, backup) {

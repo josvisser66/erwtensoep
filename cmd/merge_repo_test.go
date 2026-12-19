@@ -24,17 +24,20 @@ func TestMergeRepoCommand(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".erwtensoep.json"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
-	run := func(fail bool, want string, args ...string) {
+	run := func(fail bool, want string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command(bin, args...)
 		cmd.Dir, cmd.Env = home, []string{"HOME=" + home}
 		if len(args) > 2 && args[2] == "rm" {
 			cmd.Stdin = strings.NewReader("yes\n")
 		}
-		out, err := cmd.CombinedOutput()
-		if (err != nil) != fail || !strings.Contains(string(out), want) {
-			t.Fatalf("%v: %v\n%s", args, err, out)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		if (err != nil) != fail || !strings.Contains(stdout.String()+stderr.String(), want) {
+			t.Fatalf("%v: %v\n%s\n%s", args, err, stdout.String(), stderr.String())
 		}
+		return stderr.String()
 	}
 	index := func(dir string) []byte {
 		t.Helper()
@@ -117,8 +120,20 @@ func TestMergeRepoCommand(t *testing.T) {
 	tar := packRepositoryTestFixture(t, src, "archive/", true)
 	run(true, "read-only", "-a", tar, "merge_repo", src)
 	fromTar := t.TempDir()
-	run(false, wantTransfer, "-a", fromTar, "--tar-prefix", "archive", "merge_repo", "--dry-run", tar)
-	run(false, "copied: 1", "-a", fromTar, "--tar-prefix", "archive", "merge_repo", tar)
+	preview := run(false, wantTransfer, "-a", fromTar, "--tar-prefix", "archive", "merge_repo", "--dry-run", tar)
+	mergedFiles := run(false, "copied: 1", "-a", fromTar, "--tar-prefix", "archive", "merge_repo", tar)
+	for action, progress := range map[string]string{"Dry run: would merge": preview, "Merging": mergedFiles} {
+		if strings.Count(progress, action+` "file.txt" [21 bytes, version `) != 1 ||
+			strings.Count(progress, action+` "link" -> "file.txt" [version `) != 1 {
+			t.Fatalf("missing or repeated tar repository progress: %s", progress)
+		}
+	}
+	if strings.Index(mergedFiles, "Transferred 1 block") < strings.Index(mergedFiles, `Merging "file.txt"`) {
+		t.Fatalf("missing file name before transfer: %s", mergedFiles)
+	}
+	if again := run(false, "Added 0 versions", "-a", fromTar, "--tar-prefix", "archive", "merge_repo", tar); strings.Contains(again, `Merging "`) {
+		t.Fatalf("reported unchanged entries: %s", again)
+	}
 
 	config = strings.Replace(config, `"copy_blocks":true`, `"copy_blocks":true,"dry-run":true`, 1)
 	if err := os.WriteFile(filepath.Join(home, ".erwtensoep.json"), []byte(config), 0600); err != nil {

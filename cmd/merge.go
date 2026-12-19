@@ -13,12 +13,20 @@ func init() {
 	addMaxSizeFlag(mergeCmd)
 	addDryRunFlag(mergeCmd)
 	addSuperblockWriteThresholdFlag(mergeCmd)
+	mergeCmd.Flags().BoolVar(&options.SinglePass, "single_pass", false, "Read each tar source once, temporarily storing blocks even for excluded files")
 }
 
 var mergeCmd = &cobra.Command{
 	Use:   "merge SOURCE...",
 	Short: "Merge directories or the contents of tar archives",
-	Long:  "Merge one or more source directories, .tar, .tar.gz, or .tgz files.\nExplicit tar sources are expanded into archive entries, with a WARNING;\nthe tar file itself is not stored. Tar files within directories remain files.",
+	Long: "Merge one or more source directories, .tar, .tar.gz, or .tgz files.\n" +
+		"Explicit tar sources are expanded into archive entries with a warning.\n" +
+		"Tar files found within directories are stored as ordinary files.\n" +
+		"Tar validation and reading progress appear on stderr. New entries are\n" +
+		"listed during import. By default, each tar is validated before import.\n" +
+		"With --single_pass, blocks are staged as the tar is read. Excluded data\n" +
+		"may reach the destination, including S3, before cleanup. The index is\n" +
+		"updated only after the stream validates. Directory sources are unchanged.",
 	RunE: func(cmd *cobra.Command, args []string) (resultErr error) {
 		if len(args) == 0 {
 			return errors.New("no sources specified")

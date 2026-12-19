@@ -11,6 +11,7 @@ type Options struct {
 	MaxSize                  int64
 	SuperblockWriteThreshold int64
 	DryRun                   bool
+	SinglePass               bool // Stage blocks while reading explicit tar merge sources.
 	ReadOnly                 bool
 	TarPrefix                string
 	// QuietIndex suppresses index progress messages while a TUI owns the terminal.

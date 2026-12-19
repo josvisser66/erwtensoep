@@ -95,7 +95,10 @@ func tarOptions(cmd *cobra.Command) storage.TarOptions {
 	return storage.TarOptions{
 		Prefix: options.TarPrefix,
 		Progress: func(paths, bytes int64) {
-			if time.Since(lastUpdate) >= 2*time.Second {
+			if paths == 0 {
+				fmt.Fprintln(cmd.ErrOrStderr(), "Indexing tar...")
+				lastUpdate = time.Now()
+			} else if time.Since(lastUpdate) >= 2*time.Second {
 				size := strings.TrimSpace(strings.TrimSuffix(humanize.IBytes(uint64(bytes)), "B"))
 				fmt.Fprintf(cmd.ErrOrStderr(), "Indexing tar: %s paths, %s file bytes\n", humanize.Comma(paths), size)
 				lastUpdate = time.Now()

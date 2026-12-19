@@ -2,16 +2,20 @@ package fs
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
-	"josvisser.nl/erwtensoep/internal/tarutil"
 	"os"
 	"path"
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/dustin/go-humanize"
+	"josvisser.nl/erwtensoep/internal/tarutil"
 )
 
 func isTarSource(name string) bool {
@@ -67,41 +71,56 @@ func tarIgnored(name string, patterns map[string][]string) bool {
 
 type mergeSourceReader struct {
 	io.Reader
-	sb *Superblock
+	sb            *Superblock
+	phase, member string
+	scanned       uint64
+	last          time.Time
 }
 
-func (r mergeSourceReader) Read(p []byte) (int, error) {
+// Report progress within large members as well as between files.
+func (r *mergeSourceReader) progress() {
+	if r.member != "" && time.Since(r.last) >= 2*time.Second {
+		fmt.Fprintf(os.Stderr, "%s tar: %q (%s scanned)\n", r.phase, r.member,
+			strings.ReplaceAll(humanize.Bytes(r.scanned), "kB", "KB"))
+		r.last = time.Now()
+	}
+}
+
+func (r *mergeSourceReader) Read(p []byte) (int, error) {
 	if r.sb.sigReceived.Load() {
 		return 0, errors.New("merge interrupted")
 	}
-	return r.Reader.Read(p)
+	n, err := r.Reader.Read(p)
+	r.scanned += uint64(n)
+	r.progress()
+	return n, err
 }
 
 // Read through all members and the gzip trailer, including ignored data. Tar
 // EOF alone can precede the gzip checksum; Close does not validate that checksum.
-func (sb *Superblock) readTar(source *os.File, visit func(*tar.Header, *tar.Reader) error) error {
-	if _, err := source.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	var input io.Reader = source
-	if !strings.HasSuffix(strings.ToLower(source.Name()), ".tar") {
-		gz, err := gzip.NewReader(source)
+func (sb *Superblock) readTar(input io.Reader, compressed bool, phase string, visit func(*tar.Header, *tar.Reader) error) error {
+	if compressed {
+		gz, err := gzip.NewReader(input)
 		if err != nil {
 			return err
 		}
 		defer gz.Close()
 		input = gz
 	}
-	input = mergeSourceReader{Reader: input, sb: sb}
-	reader := tar.NewReader(input)
+	scan := &mergeSourceReader{Reader: input, sb: sb, phase: phase}
+	reader := tar.NewReader(scan)
 	for {
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
-			_, err = io.Copy(io.Discard, input)
+			_, err = io.Copy(io.Discard, scan)
 			return err
 		}
 		if err != nil {
 			return err
+		}
+		if header.Typeflag != tar.TypeDir && header.Typeflag != tar.TypeXGlobalHeader {
+			scan.member = header.Name
+			scan.progress()
 		}
 		if err := visit(header, reader); err != nil {
 			return err
@@ -109,12 +128,10 @@ func (sb *Superblock) readTar(source *os.File, visit func(*tar.Header, *tar.Read
 		if _, err := io.Copy(io.Discard, reader); err != nil {
 			return fmt.Errorf("%s: %w", header.Name, err)
 		}
+		scan.member = ""
 	}
 }
 
-// Preflight discovers exclusion files independent of member order, validates
-// paths/links and the complete input stream, and retains only metadata. Import
-// then streams each needed payload directly into the normal block/blob store.
 func (sb *Superblock) mergeTar(filename string) (changes, failures int, resultErr error) {
 	source, err := os.Open(filename)
 	if err != nil {
@@ -127,87 +144,20 @@ func (sb *Superblock) mergeTar(filename string) (changes, failures int, resultEr
 			resultErr = fmt.Errorf("tar source %s: %w", filename, resultErr)
 		}
 	}()
-	var members []*tarMember
-	seen := make(map[string]*tarMember)
-	pending := make(map[string][]*tarMember)
-	patterns := make(map[string][]string)
-	err = sb.readTar(source, func(h *tar.Header, data *tar.Reader) error {
-		member := &tarMember{header: h}
-		members = append(members, member)
-		if h.Typeflag == tar.TypeXGlobalHeader {
-			return nil
-		}
-		name, err := tarPath(h.Name, h.Typeflag == tar.TypeDir)
-		if err != nil {
-			return err
-		}
-		member.name = name
-		if h.Typeflag == tar.TypeSymlink && (h.Linkname == "" || strings.ContainsRune(h.Linkname, 0)) {
-			return fmt.Errorf("%s: invalid symlink target", name)
-		}
-		if h.Typeflag == tar.TypeLink {
-			target, err := tarPath(h.Linkname, false)
-			if err != nil {
-				return fmt.Errorf("%s: hard link: %w", name, err)
-			}
-			if previous := seen[target]; previous != nil {
-				member.target = previous
-			} else {
-				pending[target] = append(pending[target], member)
-			}
-		}
-		seen[name] = member
-		for _, link := range pending[name] {
-			link.target = member
-		}
-		delete(pending, name)
-		if tarRegular(h) && path.Base(name) == ".erwtensoep" {
-			contents, err := io.ReadAll(data)
-			if err != nil {
-				return err
-			}
-			patterns[path.Dir(name)] = strings.Split(string(contents), "\n")
-		}
-		return nil
-	})
+	compressed := !strings.HasSuffix(strings.ToLower(filename), ".tar")
+	if sb.options.SinglePass {
+		n, err := sb.mergeTarSinglePass(source, compressed)
+		return n, 0, err
+	}
+	members, err := sb.scanTar(source, compressed, nil)
 	if err != nil {
 		return 0, 0, err
 	}
-	for _, member := range members {
-		h := member.header
-		member.include = member.name != "" && !tarIgnored(member.name, patterns)
-		if tarRegular(h) {
-			member.file = &RegularFile{Path: member.name, FileStats: tarStats(h)}
-			member.needed = member.include && h.Size >= sb.options.MinSize && h.Size <= sb.options.MaxSize
-		}
-	}
-	for _, member := range members {
-		if member.header.Typeflag != tar.TypeLink || !member.include {
-			continue
-		}
-		target := member
-		visited := make(map[*tarMember]bool)
-		for target != nil && target.header.Typeflag == tar.TypeLink {
-			if visited[target] {
-				return 0, 0, fmt.Errorf("%s: cyclic tar hard link", member.name)
-			}
-			visited[target] = true
-			target = target.target
-		}
-		if target == nil || !tarRegular(target.header) {
-			return 0, 0, fmt.Errorf("%s: hard-link target %q is not a regular file in this tar", member.name, member.header.Linkname)
-		}
-		member.target = target
-		member.file = &RegularFile{Path: member.name, FileStats: tarStats(member.header)}
-		member.file.Mode &^= os.ModeType
-		member.file.Size, member.file.size = target.file.Size, target.file.size
-		_, alreadySaved := sb.Entries[member.name][member.file.hash()].(*RegularFile)
-		if !alreadySaved && member.file.size >= sb.options.MinSize && member.file.size <= sb.options.MaxSize {
-			target.needed = true
-		}
+	if _, err := source.Seek(0, io.SeekStart); err != nil {
+		return 0, 0, err
 	}
 	index := 0
-	err = sb.readTar(source, func(h *tar.Header, data *tar.Reader) error {
+	err = sb.readTar(source, compressed, "Reading", func(h *tar.Header, data *tar.Reader) error {
 		if index >= len(members) || !reflect.DeepEqual(h, members[index].header) {
 			return errors.New("tar source changed between validation and import")
 		}
@@ -254,6 +204,7 @@ func (sb *Superblock) mergeTar(filename string) (changes, failures int, resultEr
 			if blob == nil {
 				return nil, fmt.Errorf("missing data for hard-link target %q", member.header.Linkname)
 			}
+			fmt.Printf("%q -> %q (tar hard link)\n", member.name, member.target.name)
 			return blob, nil
 		})
 		changes += n
@@ -265,4 +216,104 @@ func (sb *Superblock) mergeTar(filename string) (changes, failures int, resultEr
 		}
 	}
 	return changes, 0, nil
+}
+
+// Both modes validate the whole stream, collect rules regardless of member
+// order and resolve hard links identically. Single-pass imports also consume
+// candidate files here, before we know which paths will be retained.
+func (sb *Superblock) scanTar(input io.Reader, compressed bool, stage func(*RegularFile, io.Reader) error) ([]*tarMember, error) {
+	var members []*tarMember
+	seen := make(map[string]*tarMember)
+	pending := make(map[string][]*tarMember)
+	patterns := make(map[string][]string)
+	phase := "Validating"
+	if stage != nil {
+		phase = "Streaming"
+	}
+	err := sb.readTar(input, compressed, phase, func(h *tar.Header, data *tar.Reader) error {
+		member := &tarMember{header: h}
+		members = append(members, member)
+		if h.Typeflag == tar.TypeXGlobalHeader {
+			return nil
+		}
+		name, err := tarPath(h.Name, h.Typeflag == tar.TypeDir)
+		if err != nil {
+			return err
+		}
+		member.name = name
+		if h.Typeflag == tar.TypeSymlink && (h.Linkname == "" || strings.ContainsRune(h.Linkname, 0)) {
+			return fmt.Errorf("%s: invalid symlink target", name)
+		}
+		if h.Typeflag == tar.TypeLink {
+			target, err := tarPath(h.Linkname, false)
+			if err != nil {
+				return fmt.Errorf("%s: hard link: %w", name, err)
+			}
+			if previous := seen[target]; previous != nil {
+				member.target = previous
+			} else {
+				pending[target] = append(pending[target], member)
+			}
+		}
+		seen[name] = member
+		for _, link := range pending[name] {
+			link.target = member
+		}
+		delete(pending, name)
+		if !tarRegular(h) {
+			return nil
+		}
+		member.file = &RegularFile{Path: name, FileStats: tarStats(h)}
+		var payload io.Reader = data
+		if path.Base(name) == ".erwtensoep" {
+			contents, err := io.ReadAll(data)
+			if err != nil {
+				return err
+			}
+			patterns[path.Dir(name)] = strings.Split(string(contents), "\n")
+			payload = bytes.NewReader(contents)
+		}
+		if stage != nil && h.Size >= sb.options.MinSize && h.Size <= sb.options.MaxSize {
+			if err := stage(member.file, payload); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, member := range members {
+		h := member.header
+		member.include = member.name != "" && !tarIgnored(member.name, patterns)
+		if tarRegular(h) {
+			member.needed = member.include && h.Size >= sb.options.MinSize && h.Size <= sb.options.MaxSize
+		}
+	}
+	for _, member := range members {
+		if member.header.Typeflag != tar.TypeLink || !member.include {
+			continue
+		}
+		target := member
+		visited := make(map[*tarMember]bool)
+		for target != nil && target.header.Typeflag == tar.TypeLink {
+			if visited[target] {
+				return nil, fmt.Errorf("%s: cyclic tar hard link", member.name)
+			}
+			visited[target] = true
+			target = target.target
+		}
+		if target == nil || !tarRegular(target.header) {
+			return nil, fmt.Errorf("%s: hard-link target %q is not a regular file in this tar", member.name, member.header.Linkname)
+		}
+		member.target = target
+		member.file = &RegularFile{Path: member.name, FileStats: tarStats(member.header)}
+		member.file.Mode &^= os.ModeType
+		member.file.Size, member.file.size = target.file.Size, target.file.size
+		_, alreadySaved := sb.Entries[member.name][member.file.hash()].(*RegularFile)
+		if !alreadySaved && member.file.size >= sb.options.MinSize && member.file.size <= sb.options.MaxSize {
+			target.needed = true
+		}
+	}
+	return members, nil
 }

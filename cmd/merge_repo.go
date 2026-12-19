@@ -20,6 +20,7 @@ func init() {
 		Long: "Import all missing file and symlink versions from SOURCE into the destination\n" +
 			"selected by -a or archive-dir. Use a directory, repository URL or @name.\n" +
 			"SOURCE is opened read-only and may be an uncompressed tar repository.\n" +
+			"Show each new file or symlink version on stderr as it is processed.\n" +
 			"Reuse existing blocks, hard-link missing local blocks when possible, and\n" +
 			"prefer server-side copies on the same S3 endpoint. Keep both repositories\n" +
 			"idle during the merge. Use --copy_blocks for independent local copies.\n" +
@@ -49,16 +50,29 @@ func init() {
 				return fmt.Errorf("source: %w", err)
 			}
 			src := fs.Options{ArchiveDir: source.Path, StorageBackend: source.Backend, Storage: backend, ReadOnly: true}
+			out := cmd.ErrOrStderr()
+			fmt.Fprintln(out, "Reading repository indexes and checking saved versions...")
+			action := "Merging"
 			var last time.Time
 			if options.DryRun {
+				action = "Dry run: would merge"
 				last = time.Now()
 			}
-			report, err := fs.MergeRepositories(options, src, copyBlocks, func(r fs.MergeRepoReport) {
+			report, err := fs.MergeRepositories(options, src, copyBlocks, func(r fs.MergeRepoProgress) {
+				if entry := r.Entry; entry != nil {
+					if link, ok := entry.(*fs.Symlink); ok {
+						fmt.Fprintf(out, "%s %q -> %q [version %s]\n", action, link.Path, link.Target, r.VersionID)
+					} else {
+						fmt.Fprintf(out, "%s %q [%s, version %s]\n", action, entry.GetPath(),
+							mergeBytes(uint64(size(entry.GetFileStats().Size))), r.VersionID)
+					}
+					return
+				}
 				if time.Since(last) >= 2*time.Second {
 					if options.DryRun {
-						fmt.Fprintf(cmd.ErrOrStderr(), "Dry run: checked %s so far\n", mergeCount(r.Blocks, "block"))
+						fmt.Fprintf(out, "Dry run: checked %s so far\n", mergeCount(r.Blocks, "block"))
 					} else {
-						fmt.Fprintf(cmd.ErrOrStderr(), "Transferred %s (%s)\n", mergeCount(r.Blocks, "block"), blockBytes(r.Bytes))
+						fmt.Fprintf(out, "Transferred %s (%s)\n", mergeCount(r.Blocks, "block"), blockBytes(r.Bytes))
 					}
 					last = time.Now()
 				}

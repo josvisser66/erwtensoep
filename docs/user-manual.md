@@ -635,6 +635,7 @@ No additional flag is required. Tar sources and directories can be mixed:
 erwtensoep -a "$HOME/archives/work" merge backup.tar photos.tar.gz documents.tgz
 erwtensoep -a "$HOME/archives/work" merge backup.tar "$HOME/current-files"
 erwtensoep -a "$HOME/archives/work" merge --dry-run backup.tar.gz
+erwtensoep -a "$HOME/archives/work" merge --single_pass backup.tar.gz
 ```
 
 For each explicit tar source, including in dry runs, stderr contains:
@@ -668,12 +669,39 @@ contains several `.erwtensoep` members, the last one's rules apply to the whole
 tar source. Symlink and hard-link `.erwtensoep` members are not read as rules.
 An included hard link may still import data from a target excluded by name.
 
-Tar input is read twice: first to validate it and collect exclusion rules, then
-to import contents. This also checks gzip checksums and truncated input before
+By default, erwtensoep reads each tar twice. The first pass validates it and
+collects exclusion rules. The second imports its contents. This checks for
+gzip checksum errors and truncated input before
 the first archive write for that source. Keep source files unchanged during
 the operation. An import can still be partial if a storage failure, interruption,
 or source change occurs during the second pass. Completed imports from earlier
 sources are saved if a later source fails; the command returns an error.
+
+During each pass, `Validating tar` or `Reading tar` on stderr shows the
+current member and the amount of uncompressed tar data scanned so far.
+The counter starts over for the second pass. These updates appear about
+every two seconds and can include files that will be skipped. During import,
+stdout lists new files and links, including the target of each new hard link.
+
+Use `merge --single_pass` to read each tar once and decompress each gzip
+stream once. The flag applies to explicit tar sources in that command.
+Directory sources and `merge_repo` are unchanged. You can combine it with
+`--dry-run` to preview the import without writing objects or the index.
+
+In this mode, `Streaming tar` reports scan progress. A `Staging` line means
+erwtensoep is processing a candidate file. When it reaches the end, it
+checks the gzip trailer, applies the final exclusion rules, resolves hard
+links and reports which entries it is adding. The index never includes a
+partly processed single-pass tar. Earlier successful sources are still saved
+if a later source fails.
+
+**Excluded file data may reach the destination.** Erwtensoep writes new
+blocks as it reads, even when a later rule excludes the file. It removes
+unneeded new blocks once all paths are known and attempts cleanup on error.
+For S3 this can mean extra uploads and deletes. A versioned bucket may retain
+deleted data. Use the default mode when excluded data must stay private.
+If cleanup fails or the process is killed, run `fsck -n` to check for
+unreferenced objects.
 
 Only tar files explicitly passed as sources are expanded. A tar found while
 walking a directory, or a tar member within another tar, is stored as an ordinary
@@ -916,8 +944,8 @@ The other settings are `archive-dir`, `storage-backend`, `read-only`, `tar-prefi
 integer byte counts. Repository addresses use the same name, URL and bare-path rules
 as `-a`. Paths in JSON are literal. Only `access-key` and `secret-key` in the
 [S3 bucket settings](#configure-s3-by-bucket) support
-leading `$` environment references. Fsck's `yes`, `no`, and
-`verbose` flags are not configurable in this file. History has its own file.
+leading `$` environment references. The `merge --single_pass` flag and fsck's
+`yes`, `no`, and `verbose` flags are command-line only. History has its own file.
 
 ## Subcommand reference
 
@@ -1016,7 +1044,8 @@ are not accepted as sources. See [tar imports](#import-files-from-tar-archives).
 | `--min-size BYTES` | `0` | Smallest regular file to include. |
 | `--max-size BYTES` | `9223372036854775807` | Largest regular file to include. |
 | `--dry-run` | `false` | Process without writing archive objects or the index. |
-| `--sb-write-threshold BYTES` | `1000000000` | Flush the index after this many uncompressed object bytes have been written. |
+| `--single_pass` | `false` | Read each tar once. Excluded blocks may be stored temporarily. |
+| `--sb-write-threshold BYTES` | `1000000000` | Flush the index after this many uncompressed object bytes. Checkpoints are deferred during a single-pass tar import. |
 
 A final index write occurs when the command reports changes, including completed
 work before a later source error. The threshold is
@@ -1044,8 +1073,17 @@ tar of a repository works as a source, including with `--tar-prefix`. For a
 tar containing ordinary files, use [`merge`](#merge-source) instead. The
 destination must be writable. Keep both repositories idle during the merge.
 
+For a tar repository, erwtensoep first indexes the tar members. It then
+checks both repositories and lists each missing version on stderr as it
+starts processing it. Each line shows the archived path, version ID and
+file size or symlink target. A path appears once per new version, newest
+first, even when all its data is already in the destination. Versions already
+present are skipped. Block transfer updates also go to stderr, and the final
+totals go to stdout.
+
 Use `--dry-run` to preview the merge without creating directories, linking
-or copying blocks, or writing either repository. A missing local destination
+or copying blocks, or writing either repository. Each planned version is
+marked `Dry run: would merge`. A missing local destination
 is treated as empty. The preview counts each saved file or symlink version
 as one entry. Shared blobs and missing blocks each count once.
 

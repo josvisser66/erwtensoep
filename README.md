@@ -170,7 +170,10 @@ erwtensoep -a /backup/independent merge_repo --copy_blocks /backup/main
 ```
 
 `merge_repo` imports missing file and symlink versions from a directory, S3
-repository or uncompressed tar of a repository. It reuses existing blocks.
+repository or uncompressed tar of a repository. It lists each new version on
+stderr as processing begins, even when it can reuse all the file's blocks.
+The final totals go to stdout.
+
 Use `--dry-run` to preview new entries, blobs and blocks without making
 changes. It shows both the compressed block size and the estimated bytes
 that would pass through this machine.
@@ -187,6 +190,7 @@ their contents. You can mix tar sources and directories in the same command:
 
 ```sh
 erwtensoep -a /path/to/archive merge backup.tar another.tar.gz third.tgz /path/to/source
+erwtensoep -a /path/to/archive merge --single_pass backup.tar.gz
 ```
 
 For every explicitly named tar source, erwtensoep prints a warning on stderr:
@@ -195,6 +199,10 @@ For every explicitly named tar source, erwtensoep prints a warning on stderr:
 WARNING: merging files from tar archive "backup.tar"; the tar file itself will not be archived.
 ```
 
+During validation and reading, stderr shows the current tar member and the
+bytes scanned so far in that pass. The import lists new entries on stdout,
+including hard links that reuse another member's data.
+
 Members retain their paths inside the tar; the tar filename is not prepended.
 Nothing is extracted onto the host filesystem. File contents use the normal
 block sharing, compression, and saved-version rules. Modes, modification times,
@@ -202,9 +210,16 @@ and owner/group metadata come from tar headers. Symlinks retain their targets;
 hard links become regular-file entries sharing their target's data.
 
 Size limits, `--dry-run`, and regular `.erwtensoep` exclusion files inside the tar
-are honored. The complete input is checked first, then read again for import,
-so exclusions work regardless of member order and damaged tar/gzip input is
-reported before importing that source. Unsafe member paths are rejected.
+are honored. By default the complete input is checked first, then read again
+for import. Use `merge --single_pass` to read each tar and decompress gzip
+only once. This stages blocks as files arrive and adds entries to the index
+after validation. Exclusions still apply regardless of member order.
+
+**With `--single_pass`, excluded data can reach the destination, including
+S3.** Erwtensoep removes unused new blocks at the end. Use the default mode
+when excluded data must stay off the destination.
+
+Unsafe member paths are rejected.
 Empty directories are not stored; unsupported special members are skipped with
 a warning. Only explicitly named tar sources are expanded: a tar file inside
 a source directory, or inside another tar, is stored as a regular file. Both

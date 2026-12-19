@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -82,11 +83,25 @@ func newTarArchive(t *testing.T) (*Superblock, *Options) {
 	return sb, opts
 }
 
+func testTarModes(t *testing.T, check func(*testing.T, bool)) {
+	t.Helper()
+	for _, single := range []bool{false, true} {
+		t.Run(fmt.Sprintf("single_pass=%t", single), func(t *testing.T) {
+			check(t, single)
+		})
+	}
+}
+
 func TestMergeTarFormatsMetadataAndSharing(t *testing.T) {
+	testTarModes(t, testMergeTarFormatsMetadataAndSharing)
+}
+
+func testMergeTarFormatsMetadataAndSharing(t *testing.T, single bool) {
 	payload := strings.Repeat("x", BlockSize) + "last block"
 	for _, suffix := range []string{".tar", ".tar.gz", ".tgz", ".TAR.GZ"} {
 		t.Run(suffix, func(t *testing.T) {
 			sb, opts := newTarArchive(t)
+			opts.SinglePass = single
 			root := tarTestEntry{header: tar.Header{Name: "./", Typeflag: tar.TypeDir, Mode: 0755}}
 			emptyDir := tarTestEntry{header: tar.Header{Name: "empty-dir/", Typeflag: tar.TypeDir, Mode: 0755}}
 			longName := strings.Repeat("long-directory/", 12) + "file.txt"
@@ -173,7 +188,12 @@ func TestMergeTarFormatsMetadataAndSharing(t *testing.T) {
 }
 
 func TestMergeTarExclusionsLimitsAndDryRun(t *testing.T) {
+	testTarModes(t, testMergeTarExclusionsLimitsAndDryRun)
+}
+
+func testMergeTarExclusionsLimitsAndDryRun(t *testing.T, single bool) {
 	sb, opts := newTarArchive(t)
+	opts.SinglePass = single
 	opts.MinSize, opts.MaxSize = 3, 20
 	file := writeTestTar(t, ".tgz", []tarTestEntry{
 		tarFile("dir/kept", "keep"), tarFile("dir/ignored.tmp", "ignore"), tarFile("dir/local", "ignore"),
@@ -190,10 +210,14 @@ func TestMergeTarExclusionsLimitsAndDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Use a fresh superblock after a dry run, whose working maps are ephemeral.
+	previewBytes := sb.totalBytesWritten
 	opts.DryRun = false
 	sb, _ = GetSuperblock(opts)
 	if n, failures, err := sb.Merge(file); err != nil || failures != 0 || n != 4 {
 		t.Fatalf("merge: %d, %d, %v", n, failures, err)
+	}
+	if sb.totalBytesWritten != previewBytes {
+		t.Fatalf("dry run predicted %d bytes, wrote %d", previewBytes, sb.totalBytesWritten)
 	}
 	for _, name := range []string{"dir/ignored.tmp", "dir/local", "omitted/sub/file", "tiny", "big", "hidden-data", "big-alias", ".erwtensoep"} {
 		if sb.Entries[name] != nil {
@@ -214,7 +238,12 @@ func TestMergeTarExclusionsLimitsAndDryRun(t *testing.T) {
 }
 
 func TestMergeTarVersionsAndExplicitSources(t *testing.T) {
-	sb, _ := newTarArchive(t)
+	testTarModes(t, testMergeTarVersionsAndExplicitSources)
+}
+
+func testMergeTarVersionsAndExplicitSources(t *testing.T, single bool) {
+	sb, opts := newTarArchive(t)
+	opts.SinglePass = single
 	old, newer := tarFile("same", "old"), tarFile("same", "new")
 	newer.header.ModTime = time.Unix(200, 0)
 	for _, entries := range [][]tarTestEntry{{old, newer}, {newer}} {
@@ -247,7 +276,11 @@ func TestMergeTarVersionsAndExplicitSources(t *testing.T) {
 	}
 }
 
-func TestMergeTarRejectsBadSourcesBeforeWriting(t *testing.T) {
+func TestMergeTarRejectsBadSources(t *testing.T) {
+	testTarModes(t, testMergeTarRejectsBadSources)
+}
+
+func testMergeTarRejectsBadSources(t *testing.T, single bool) {
 	plain := tarTestBytes(t, []tarTestEntry{tarFile("good", "data")}, false)
 	compressed := tarTestBytes(t, []tarTestEntry{tarFile("good", "data")}, true)
 	badChecksum := bytes.Clone(compressed)
@@ -271,6 +304,7 @@ func TestMergeTarRejectsBadSourcesBeforeWriting(t *testing.T) {
 	for name, data := range cases {
 		t.Run(name, func(t *testing.T) {
 			sb, opts := newTarArchive(t)
+			opts.SinglePass = single
 			file := filepath.Join(t.TempDir(), name)
 			if err := os.WriteFile(file, data, 0600); err != nil {
 				t.Fatal(err)

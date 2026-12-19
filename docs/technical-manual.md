@@ -55,7 +55,8 @@ erwtensoep/
 | [`internal/fs/superblock.go`](../internal/fs/superblock.go), `options.go`, `storage.go` | Index lifecycle, serialization, options, default backend. |
 | `internal/fs/block.go`, `blob.go`, `regularfile.go`, `symlink.go`, `filestats.go` | Object types, IDs, source metadata, file ingestion. |
 | `internal/fs/merge.go`, `read.go`, `restore.go`, `remove.go`, `stats.go` | Archive operations. |
-| `internal/fs/merge_tar.go` | Tar/gzip source validation, exclusion discovery, metadata conversion, hard-link resolution, and streamed member import. |
+| `internal/fs/merge_tar.go`, `merge_tar_single.go` | Tar/gzip validation, exclusion discovery, metadata conversion, hard-link resolution and both import modes. |
+| `internal/fs/merge_stage.go` | Object reuse and rollback for single-pass tar imports and repository merges. |
 | `cmd/merge_repo.go`, `internal/fs/merge_repo.go`, `internal/storage/transfer.go` | Repository version union, block reuse, hard links, server-side copies and fallback transfers. |
 | [`internal/fs/fsck.go`](../internal/fs/fsck.go), [`fsck_objects.go`](../internal/fs/fsck_objects.go) | Inspection, validation, repair planning, and repair execution. |
 | `internal/fs/verify.go`, `rebuild.go` | Earlier presence/gzip verifier and separate index reconstruction. |
@@ -509,13 +510,14 @@ only block buffers and metadata are held in memory.
 
 ### Tar sources
 
-`mergeTar` opens a local source once and seeks it back to the start for two
-passes. `readTar` wraps `.tar.gz`/`.tgz` input in `gzip.Reader`, then uses
+`mergeTar` opens a local source once. By default it seeks back to the start
+after validation for a second pass. `readTar` accepts a forward-only reader,
+wraps `.tar.gz`/`.tgz` input in `gzip.Reader`, then uses
 `archive/tar.Reader` for headers and member payloads. Every payload is consumed,
 including skipped members, and the decompressed stream is drained past tar EOF
 to validate the gzip trailer. The reader checks the merge cancellation flag.
 
-The first pass retains member headers and reads regular `.erwtensoep` payloads
+Both modes use `scanTar` to retain member headers and read regular `.erwtensoep` payloads
 into a directory-to-pattern map. Names are normalized with POSIX path rules;
 absolute names, NULs, and any `..` component are rejected. A `.` directory
 header is accepted but does not become an entry. Symlink target text is retained
@@ -530,7 +532,7 @@ member at a directory determines its rules. Needed payloads include data for
 included hard links whose target path is excluded. Already-saved aliases do not
 cause excluded target data to be written unnecessarily.
 
-The second pass checks that headers still match the first pass and streams
+The default second pass checks that headers still match the first pass and streams
 needed regular members into the ordinary block/blob pipeline. Tar metadata uses
 header permissions, mtime, and owner/group names (or numeric strings). Symlink
 size is the target-text length. Hard links are written after their payloads are
@@ -543,7 +545,24 @@ does not make the operation transactional or snapshot a changing source. Backend
 errors, interruption, or source changes during import can leave partial results
 and unreferenced objects, just as a directory merge can. Headers, exclusion-file
 contents, and hard-link relationships consume memory proportional to the input
-metadata. Tar payloads are read twice, and gzip inputs are decompressed twice.
+metadata. By default tar payloads are read twice and gzip inputs are decompressed twice.
+The reader tracks the current member and counts bytes after decompression,
+including tar headers and padding. Each pass reports progress on stderr
+at the first file and then about every two seconds, even within a large file.
+
+With `merge --single_pass`, `scanTar` streams size-eligible regular files
+through the same block reader during validation. `tarImport` stages distinct
+missing blocks under their normal keys, tracking which objects it created.
+This keeps file payloads out of memory apart from the current block and the
+exclusion files. It also means excluded data may be uploaded to S3.
+
+After the stream validates, the importer selects versions using the final
+rules, processes hard links after regular members and writes only the retained
+blob and entry descriptors. It deletes unused new blocks and merges the
+selected metadata into the working index. Until then, the destination index
+maps stay unchanged. On a handled failure, `mergeStage` attempts to delete
+the objects created for that source. It preserves pre-existing objects,
+including unindexed ones, and reports cleanup failures.
 
 ### Checkpoints and interruption
 
@@ -553,7 +572,8 @@ rehash existing contents. `fsck` is the path for full content validation.
 
 `dataWrite` tracks uncompressed bytes written for objects, including descriptor
 JSON. `maybeWrite` checks the threshold after directory-source regular files and
-tar members, including completed hard links. The
+two-pass tar members, including completed hard links. A single-pass tar skips
+these checkpoints and relies on the enclosing command to save the index. The
 default CLI threshold is 1,000,000,000 bytes, not 1 GiB. `Write` increments the
 generation, sets the time, gzip-encodes the index, and resets the threshold
 counter after success. If the index was loaded from disk, it attempts a
@@ -563,7 +583,8 @@ are not propagated.
 Dry-run mode changes in-memory working state but suppresses object/index
 writes. SIGINT/SIGTERM sets an atomic cancellation flag checked by directory,
 file, and tar-read loops. Each `Merge` unregisters its signal channel and stops
-its signal-waiting goroutine on return. This is cooperative stopping, not a rollback of the merge.
+its signal-waiting goroutine on return. A single-pass tar attempts to roll
+back its current source on cancellation. Other imports can retain partial results.
 Objects written before an interruption or index-write failure can be absent
 from the saved index, which fsck can detect.
 
@@ -578,8 +599,13 @@ can start with a missing index.
 The merge plans a union of saved versions before writing. Versions with
 the same ID must agree on path, type, hashed metadata and blob ID or link
 target. It retains the destination timestamp when just the fractional
-seconds differ. New versions lead to a set of missing blobs and, in turn,
-a set of distinct missing blocks. Indexed objects are reused directly.
+seconds differ. The plan checks missing blobs and their blocks for conflicts
+before processing versions in path order, newest first within a path.
+The progress callback announces each version before its first block transfer
+or descriptor write. This includes symlinks and versions with no new blocks.
+As each blob is processed, the in-memory destination index tracks staged
+blocks so shared or repeated blocks are transferred or estimated only once.
+Indexed objects are reused directly.
 Unindexed destination objects at required keys are validated before reuse.
 The merge relies on the archive's normal CRC64 identity assumptions and
 does not provide a full integrity check.
@@ -988,7 +1014,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | `cmd/config_encrypt_test.go` | Credential encryption and tamper detection, safe file replacement, noninteractive failures and one unlock across two S3 buckets. |
 | `internal/storage/location_test.go`, `cmd/repository_url_test.go`, `cmd/repository_alias_test.go` | Named repositories, literal `@` paths, URL parsing, legacy path selection, configuration, read-only access, comparison operands and local merge exclusions. |
 | `internal/fs/backup_test.go`, `restore_test.go`, `rebuild_test.go` | Versions, sharing, restoration patterns, independent index reconstruction. |
-| `internal/fs/merge_tar_test.go`, `cmd/merge_tar_test.go` | Tar/gzip formats, metadata, hard links, exclusion order, size limits, dry runs, damaged/unsafe sources, fixed block boundaries, warnings, mixed sources, and local/S3 round trips. |
+| `internal/fs/merge_tar_test.go`, `internal/fs/merge_tar_single_test.go`, `cmd/merge_tar_test.go` | Both tar import modes, forward-only reads, rollback, metadata, hard links, exclusion order, size limits, dry runs, damaged/unsafe sources, fixed block boundaries, warnings, mixed sources and local/S3 round trips. |
 | `internal/fs/merge_repo_test.go`, `cmd/merge_repo_test.go` | Version union, dry-run counts and transfer estimates, block reuse, conflicts, rollback, inode identity, source protection, tar import, S3 copy requests and cross-backend fallback. |
 | `internal/storage/tar_test.go`, `readonly_test.go`, `internal/fs/readonly_test.go`, `cmd/tar_backend_test.go` | Tar offset reads, bounds, hard links, malformed/replaced inputs, modern/legacy indexes, read-only API enforcement, early command rejection, configuration overrides, and S3 reads without write requests. |
 | `internal/fs/read_test.go` | Streaming across blocks, early close, missing/corrupt content. |

@@ -75,9 +75,39 @@ func (rf *RegularFile) blobify(sb *Superblock, path string) (*Blob, error) {
 	return rf.blobifyReader(sb, f)
 }
 
+func (rf *RegularFile) blobifyReader(sb *Superblock, source io.Reader) (*Blob, error) {
+	blob, err := rf.readBlob(sb, source, sb.storeBlock)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := sb.Blobs[blob.ID]; !ok {
+		sb.Blobs[blob.ID] = blob
+	}
+	return blob, sb.jsonWrite(sb.blobsDir, blob.ID, blob)
+}
+
+func (sb *Superblock) storeBlock(id string, data []byte) error {
+	if sb.Blocks[id] != nil {
+		return nil
+	}
+	block := &Block{ID: id, Size: uint32(len(data))}
+	if exists, err := sb.blockExists(block); err != nil {
+		return err
+	} else if !exists {
+		if err := sb.dataWrite(sb.blocksDir, id, data); err != nil {
+			return err
+		}
+	} else {
+		fmt.Printf("Block already exists on disk: %v\n", block)
+	}
+	sb.Blocks[id] = block
+	return nil
+}
+
 // Full block reads keep content addressing independent of the source reader's
 // chunk sizes (local files, gzip streams, or tar members).
-func (rf *RegularFile) blobifyReader(sb *Superblock, source io.Reader) (*Blob, error) {
+// The caller controls when to publish the blocks and blob descriptor.
+func (rf *RegularFile) readBlob(sb *Superblock, source io.Reader, store func(string, []byte) error) (*Blob, error) {
 	sw := utils.NewStopwatch("")
 	fmt.Printf("%s [%s bytes]\n", rf.Path, humanize.Comma(rf.size))
 
@@ -85,7 +115,7 @@ func (rf *RegularFile) blobifyReader(sb *Superblock, source io.Reader) (*Blob, e
 	defer bufPool.Put(buf)
 
 	blob := &Blob{
-		Blocks: make([]string, 0, 1+rf.size/BlockSize),
+		Blocks: make([]string, 0, min(1024, 1+rf.size/BlockSize)),
 		Size:   rf.Size,
 		size:   rf.size,
 	}
@@ -112,27 +142,11 @@ func (rf *RegularFile) blobifyReader(sb *Superblock, source io.Reader) (*Blob, e
 		h.Write(buf[0:n])
 		id := fmt.Sprintf("%016x", h.Sum64())
 
-		var block *Block
-		var ok bool
-
-		if block, ok = sb.Blocks[id]; !ok {
-			// Creates a new block.
-			block = &Block{ID: id, Size: uint32(n)}
-			if exists, err := sb.blockExists(block); err != nil {
-				return nil, err
-			} else if !exists {
-				if err := sb.dataWrite(sb.blocksDir, block.ID, buf[0:n]); err != nil {
-					return nil, err
-				}
-			} else {
-				fmt.Printf("Block already exists on disk: %v\n", block)
-				// TODO: Add an option to always rewrite the block on disk
-			}
-
-			sb.Blocks[id] = block
+		if err := store(id, buf[:n]); err != nil {
+			return nil, err
 		}
 		blob.Blocks = append(blob.Blocks, id)
-		blobIDHash.Write([]byte(block.ID))
+		blobIDHash.Write([]byte(id))
 		if err != nil {
 			break
 		}
@@ -143,10 +157,7 @@ func (rf *RegularFile) blobifyReader(sb *Superblock, source io.Reader) (*Blob, e
 
 	fmt.Printf("%d bytes took %s (%s/sec)\n", countBytesRead, sw.Elapsed(), humanize.Bytes(uint64(float64(countBytesRead)/sw.Elapsed().Seconds())))
 	blob.ID = fmt.Sprintf("%016x", blobIDHash.Sum64())
-	if _, ok := sb.Blobs[blob.ID]; !ok {
-		sb.Blobs[blob.ID] = blob
-	}
-	return blob, sb.jsonWrite(sb.blobsDir, blob.ID, blob)
+	return blob, nil
 }
 
 func (rf *RegularFile) hash() string {
@@ -167,9 +178,16 @@ func (sb *Superblock) mergeRegularfile(fullPath string, info os.FileInfo, relati
 	return sb.mergeRegularEntry(rf, func() (*Blob, error) { return rf.blobify(sb, fullPath) })
 }
 
-func (sb *Superblock) mergeRegularEntry(rf *RegularFile, readBlob func() (*Blob, error)) (int, error) {
+func (sb *Superblock) inSizeRange(rf *RegularFile) bool {
 	if rf.size < sb.options.MinSize || rf.size > sb.options.MaxSize {
 		fmt.Printf("%s skipped: Size %d not in [%d, %d]\n", rf.Path, rf.size, sb.options.MinSize, sb.options.MaxSize)
+		return false
+	}
+	return true
+}
+
+func (sb *Superblock) mergeRegularEntry(rf *RegularFile, readBlob func() (*Blob, error)) (int, error) {
+	if !sb.inSizeRange(rf) {
 		return 0, nil
 	}
 	ID := rf.hash()
