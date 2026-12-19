@@ -8,11 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"strconv"
 	"sync/atomic"
 	"time"
 
+	"josvisser.nl/erwtensoep/internal/archiveformat"
 	"josvisser.nl/erwtensoep/internal/storage"
 	"josvisser.nl/erwtensoep/internal/utils"
 )
@@ -25,12 +24,12 @@ type Entry interface {
 }
 
 type Superblock struct {
-	Version    int                               `json:"version"`
-	Generation int                               `json:"generation"`
-	Entries    map[string]map[string]interface{} `json:"entries"`
-	Blocks     map[string]*Block                 `json:"blocks"`
-	Blobs      map[string]*Blob                  `json:"blobs"`
-	LastUpdate time.Time                         `json:"last_update"` // will be encoded as a string
+	Version    int                 `json:"version"`
+	Generation int                 `json:"generation"`
+	Entries    map[string]Versions `json:"entries"`
+	Blocks     map[string]*Block   `json:"blocks"`
+	Blobs      map[string]*Blob    `json:"blobs"`
+	LastUpdate time.Time           `json:"last_update"` // will be encoded as a string
 
 	options      *Options
 	srcDir       string
@@ -56,6 +55,9 @@ func (sb *Superblock) Write() error {
 // again from storage solely to create the backup.
 func (sb *Superblock) writeWithBackup(previous []byte) error {
 	if err := sb.requireWritable(); err != nil {
+		return err
+	}
+	if err := archiveformat.CheckVersion(sb.Version); err != nil {
 		return err
 	}
 	if !sb.options.QuietIndex {
@@ -108,9 +110,9 @@ func (sb *Superblock) maybeWrite() error {
 func newSuperblock(options *Options) *Superblock {
 	return &Superblock{
 		options:    options,
-		Version:    0,
+		Version:    archiveformat.Version,
 		Generation: 0,
-		Entries:    make(map[string]map[string]interface{}),
+		Entries:    make(map[string]Versions),
 		Blobs:      make(map[string]*Blob),
 		Blocks:     make(map[string]*Block),
 		LastUpdate: time.Time{},
@@ -122,47 +124,7 @@ func newSuperblock(options *Options) *Superblock {
 	}
 }
 
-func (sb *Superblock) fix(sbFile string) (err error) {
-	// Fixes the interface{} back to actual objects.
-	for _, m := range sb.Entries {
-		for k, o := range m {
-			if sl := FromJsonSL(o.(map[string]interface{})); sl != nil {
-				m[k] = sl
-			} else if rf := FromJsonRF(o.(map[string]interface{})); rf != nil {
-				m[k] = rf
-			} else {
-				panic(fmt.Sprintf("Cannot convert: %v", o))
-			}
-		}
-	}
-
-	// Fix the blob size cache and the block back pointers to the blobs they are in.
-	for blobID, blob := range sb.Blobs {
-		if blob == nil {
-			return fmt.Errorf("missing metadata for blob %s", blobID)
-		}
-		blob.size, err = strconv.ParseInt(blob.Size, 10, 64)
-		if err != nil {
-			return
-		}
-
-		for _, blockID := range blob.Blocks {
-			block := sb.Blocks[blockID]
-			if block == nil {
-				return fmt.Errorf("blob %s references missing block %s", blobID, blockID)
-			}
-			block.blobs = append(block.blobs, blob)
-		}
-	}
-
-	sb.sbFile = sbFile
-	sb.blocksDir = "blocks"
-	sb.entriesDir = "entries"
-	sb.blobsDir = "blobs"
-	return nil
-}
-
-func GetSuperblock(options *Options) (sb *Superblock, err error) {
+func GetSuperblock(options *Options) (*Superblock, error) {
 	if options.ArchiveDir == "" {
 		return nil, errors.New("archive-dir is required")
 	}
@@ -171,47 +133,17 @@ func GetSuperblock(options *Options) (sb *Superblock, err error) {
 		defer utils.NewStopwatch("Reading the superblock").Stop()
 	}
 
-	if err = ensureStorage(options); err != nil {
+	if err := ensureStorage(options); err != nil {
 		return nil, err
 	}
-	sbFile := "superblock.json.gz"
-	fin, sourceKey, err := openStoredSuperblock(options.Storage)
+	sb, _, err := loadSuperblock(options, false)
 	if err != nil {
-		if os.IsNotExist(err) {
-			if storage.IsReadOnly(options.Storage) {
-				return nil, fmt.Errorf("read-only repository has no superblock; use fsck -n to inspect stored objects: %w", err)
-			}
-			if !options.QuietIndex {
-				fmt.Println("Creating new super block in", options.ArchiveDir)
-			}
-			sb = newSuperblock(options)
-		} else {
-			return nil, err
-		}
-	} else {
-		defer fin.Close()
-		var rdr io.Reader = fin
-		if sourceKey == "superblock.json.gz" {
-			gz, err := gzip.NewReader(fin)
-			if err != nil {
-				return nil, err
-			}
-			defer gz.Close()
-			rdr = gz
-		}
-		if err = json.NewDecoder(rdr).Decode(&sb); err != nil {
-			return nil, err
-		}
-		if sb == nil {
-			return nil, fmt.Errorf("invalid null superblock in %s", sourceKey)
-		}
-
-		sb.readFromDisk = true
-		sb.options = options
-		sb.storage = options.Storage
+		return nil, err
 	}
-
-	return sb, sb.fix(sbFile)
+	if !sb.readFromDisk && !options.QuietIndex {
+		fmt.Println("Creating new super block in", options.ArchiveDir)
+	}
+	return sb, nil
 }
 
 func (sb *Superblock) jsonWrite(baseDir, hash string, data interface{}) error {

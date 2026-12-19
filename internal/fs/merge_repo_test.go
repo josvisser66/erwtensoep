@@ -97,7 +97,7 @@ func TestMergeRepoVersionsAndSharedBlocks(t *testing.T) {
 	}
 	for name, versions := range src.Entries {
 		for id, entry := range versions {
-			if !sameEntry(merged.Entries[name][id].(Entry), entry.(Entry)) {
+			if !sameEntry(merged.Entries[name][id], entry) {
 				t.Fatal("lost version", name, id)
 			}
 		}

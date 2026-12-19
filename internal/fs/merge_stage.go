@@ -1,10 +1,8 @@
 package fs
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"slices"
 
@@ -43,22 +41,25 @@ func (m *mergeStage) needsObject(section, id string, value any) (bool, error) {
 		}
 		return false, nil
 	}
-	err = readCheckedObject(m.dst.storage, key, true, func(r io.Reader) error {
-		var raw json.RawMessage
-		if err := decodeCheckedJSON(r, &raw); err != nil {
-			return err
+	switch expected := value.(type) {
+	case *Blob:
+		existing, err := readDescriptor(m.dst.storage, key, id, parseCheckedBlob)
+		if err != nil {
+			return false, err
 		}
-		if blob, ok := value.(*Blob); ok {
-			existing, err := parseCheckedBlob(raw, id)
-			if err == nil && existing.Size == blob.Size && slices.Equal(existing.Blocks, blob.Blocks) {
-				return nil
-			}
-		} else if existing, err := parseCheckedEntry(raw, id); err == nil && sameEntry(existing, value.(Entry)) {
-			return nil
+		if existing.Size == expected.Size && slices.Equal(existing.Blocks, expected.Blocks) {
+			return false, nil
 		}
-		return fmt.Errorf("conflicting stored object %s", key)
-	})
-	return false, err
+	case Entry:
+		existing, err := readDescriptor(m.dst.storage, key, id, parseCheckedEntry)
+		if err != nil {
+			return false, err
+		}
+		if sameEntry(existing, expected) {
+			return false, nil
+		}
+	}
+	return false, fmt.Errorf("conflicting stored object %s", key)
 }
 
 func (m *mergeStage) stageDescriptor(section, id string, value any) error {

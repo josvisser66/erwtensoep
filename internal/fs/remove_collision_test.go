@@ -6,12 +6,12 @@ import (
 )
 
 func TestRemoveTargetsFileDirectoryCollisions(t *testing.T) {
-	sb := &Superblock{Entries: make(map[string]map[string]interface{})}
+	sb := &Superblock{Entries: make(map[string]Versions)}
 	for _, name := range []string{"a", "a/child", "a/.hidden", "parent/a", "parent/a/child", "plain/child", "link/child", "link-only", "other"} {
-		sb.Entries[name] = map[string]interface{}{"v1": &RegularFile{Path: name}}
+		sb.Entries[name] = Versions{"v1": &RegularFile{Path: name}}
 	}
-	sb.Entries["link"] = map[string]interface{}{"v1": &Symlink{Path: "link", Target: "plain"}}
-	sb.Entries["link-only"] = map[string]interface{}{"v1": &Symlink{Path: "link-only", Target: "plain"}}
+	sb.Entries["link"] = Versions{"v1": &Symlink{Path: "link", Target: "plain"}}
+	sb.Entries["link-only"] = Versions{"v1": &Symlink{Path: "link-only", Target: "plain"}}
 	for _, tc := range []struct {
 		patterns []string
 		want     []string

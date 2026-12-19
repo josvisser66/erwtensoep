@@ -624,8 +624,10 @@ modifying it is detected when objects are opened or the inventory is listed.
 
 The current `superblock.json.gz` is preferred. Read-only repositories also
 support legacy `superblock.json` when the compressed index is absent; a corrupt
-compressed index does not silently fall back. Browsing a repository without
-either index fails; `fsck -n` can still inspect its stored objects.
+compressed index does not silently fall back. If only the legacy index exists,
+open the repository with `--read-only`. Writable commands refuse to create a
+new index over it. If both indexes are missing, `fsck -n` can still inspect
+stored objects.
 
 ### Protect a repository with read-only mode
 
@@ -1085,6 +1087,11 @@ retained alongside earlier ones. Source paths are
 local host paths. At least one source is required; ordinary standalone files
 are not accepted as sources. See [tar imports](#import-files-from-tar-archives).
 
+Archive paths and symlink targets must be valid UTF-8 so they survive a JSON
+round trip unchanged. A directory merge reports an invalid name or target as
+a file error. A tar import rejects that source if it encounters such a name
+or target, or an invalid UTF-8 owner or group name.
+
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--change-detection MODE` | `content` | Use `content`, `precise` or `fast`. See [change detection](#change-detection). |
@@ -1381,6 +1388,12 @@ mode because all directory entries, tar headers, and S3 listings must be visited
 Read the superblock, inventory storage, and independently validate all stored
 blocks, blobs, and entries. No positional arguments are accepted.
 
+When you open a repository, Erwtensoep checks its index for malformed records,
+incorrect IDs, missing references and inconsistent sizes. If a command refuses
+to open a damaged index, run `erwtensoep -a ARCHIVE fsck -n` to inspect the
+stored objects without making changes. An unsupported format version stops
+even `fsck -y`. Use a release that understands that format.
+
 | Option | Meaning |
 | --- | --- |
 | `-n`, `--no` | Check only, without asking for or applying repairs. |
@@ -1434,10 +1447,10 @@ Scan stored blob and entry descriptors and write a reconstructed index to
 The active `superblock.json.gz` is not replaced. No arguments or additional
 options are accepted.
 
-This is an index reconstruction tool, not a full corruption checker. It reads
-block size headers, assumes usable stored descriptors, and can fail on damaged
-objects. Use `fsck` for validated repair and recovery. Keep the archive idle
-while rebuilding.
+Rebuild checks the stored entry and blob records, their references and the
+original lengths in block headers. If a check fails, it reports the damaged
+object and leaves any previous rebuild output in place. Use `fsck -n` to
+verify the contents of every block. Keep the archive idle while rebuilding.
 
 ### `hello`
 

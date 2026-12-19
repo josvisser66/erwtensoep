@@ -139,7 +139,7 @@ func TestRestoreSelectedVersions(t *testing.T) {
 		t.Fatalf("selected symlink: %q, %v", target, err)
 	}
 	// Every ID is validated before any selected destination gets replaced.
-	selected["literal*.txt"] = latestVersionID(sb.Entries["literal*.txt"])
+	selected["literal*.txt"], _ = sb.Entries["literal*.txt"].Latest()
 	selected["missing"] = "bad-id"
 	if n, err := sb.RestoreVersions(selected, destination); err == nil || n != 0 {
 		t.Fatalf("invalid selection accepted: count %d, %v", n, err)
@@ -153,12 +153,12 @@ func TestRestoreSelectedVersions(t *testing.T) {
 }
 
 func TestRestoreLatestVersionOrdering(t *testing.T) {
-	versions := map[string]interface{}{
+	versions := Versions{
 		"a": &RegularFile{FileStats: FileStats{MTime: time.Unix(-100, 0)}},
 		"b": &RegularFile{FileStats: FileStats{MTime: time.Unix(-100, 0)}},
 		"c": &RegularFile{FileStats: FileStats{MTime: time.Unix(-200, 0)}},
 	}
-	if got := latestVersionID(versions); got != "b" {
+	if got, _ := versions.Latest(); got != "b" {
 		t.Fatalf("latest version = %q, want b", got)
 	}
 }

@@ -102,7 +102,7 @@ func TestRestoreFileDirectoryCollisions(t *testing.T) {
 			}
 			selected := map[string]string{}
 			for _, name := range []string{"0-first", "a", "a-other", "a/child.txt"} {
-				selected[name] = latestVersionID(sb.Entries[name])
+				selected[name], _ = sb.Entries[name].Latest()
 			}
 			destination := filepath.Join(t.TempDir(), "not-created")
 			if n, err := sb.RestoreVersions(selected, destination); n != 0 || err == nil || !strings.Contains(err.Error(), "restore path conflict") {

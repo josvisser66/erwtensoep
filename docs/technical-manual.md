@@ -29,6 +29,7 @@ there is no server process or external database.
 erwtensoep/
 ├── cmd/                 Executable, command handlers, interactive shell, tests
 ├── internal/
+│   ├── archiveformat/   Index decoding and archive record checks
 │   ├── fs/              Archive model, operations, validation, tests
 │   ├── storage/         Object-storage interface and backends, tests
 │   ├── testutil/s3test/  Local S3 HTTP fixture shared by tests
@@ -58,7 +59,8 @@ erwtensoep/
 | `internal/fs/merge_tar.go`, `merge_tar_single.go` | Tar/gzip validation, exclusion discovery, metadata conversion, hard-link resolution and both import modes. |
 | `internal/fs/merge_stage.go` | Object reuse and rollback for single-pass tar imports and repository merges. |
 | `cmd/merge_repo.go`, `internal/fs/merge_repo.go`, `internal/storage/transfer.go` | Repository version union, block reuse, hard links, server-side copies and fallback transfers. |
-| [`internal/fs/fsck.go`](../internal/fs/fsck.go), [`fsck_objects.go`](../internal/fs/fsck_objects.go) | Inspection, validation, repair planning, and repair execution. |
+| [`internal/archiveformat`](../internal/archiveformat), [`internal/fs/metadata.go`](../internal/fs/metadata.go), [`objects.go`](../internal/fs/objects.go) | Shared index decoding, record validation, reference checks and compressed object readers. |
+| [`internal/fs/fsck.go`](../internal/fs/fsck.go) | Inspection, repair planning and repair execution. |
 | `internal/fs/verify.go`, `rebuild.go` | Earlier presence/gzip verifier and separate index reconstruction. |
 | `cmd/compare.go`, `internal/fs/compare.go`, `internal/storage/walk.go` | Read-only physical comparison of local, tar/gzip, and S3 repositories, independent of the superblock. |
 | [`internal/storage/backend.go`](../internal/storage/backend.go), [`location.go`](../internal/storage/location.go), `local.go`, [`s3.go`](../internal/storage/s3.go), `memory.go`, `path.go`, `inventory.go` | Object operations, local/S3 fan-out mapping, memory backend, key validation, inventory/pruning. |
@@ -194,6 +196,9 @@ prefixes, which is why empty source directories cannot be reconstructed.
 
 `Entry` is an internal interface implemented by `RegularFile` and `Symlink`.
 It exposes metadata and path accessors plus private marker and hash methods.
+Each path maps to a `Versions` collection keyed by entry ID. Its values are
+typed as `Entry`. Browsing and restoration both use `Versions.Latest`, which
+orders versions by timestamp, then revision, then entry ID.
 
 ### Superblock
 
@@ -212,18 +217,27 @@ The superblock contains enough metadata to navigate entries and locate data
 blocks without reading every descriptor. Separately stored blob and entry
 records allow reconstruction when the index is missing or damaged.
 
-`GetSuperblock` reads the whole index into memory. For writable storage, a missing
-index produces a new empty in-memory superblock. Read-only storage falls back
-from an absent `superblock.json.gz` to legacy `superblock.json`, and errors if
-both are absent. Corrupt compressed indexes never fall back. It does not automatically discover existing
-object files. The `fix` method converts generic decoded entry maps to concrete
-types, parses size caches, and reconstructs each block's in-memory blob back
-pointers. Missing block metadata produces an error. Some malformed metadata
-can panic in this normal loader; fsck uses separate checked parsers.
+`GetSuperblock` and both sides of `merge_repo` use the same strict loader.
+A writable repository without an index starts with an empty in-memory index.
+A legacy `superblock.json` can only be opened read-only. The loader prefers
+`superblock.json.gz` and falls back to plain JSON only if the gzip file is absent.
+A read-only repository needs an index to open.
+
+`archiveformat.DecodeIndex` checks the header and sections, requires a single
+JSON document, and reads through the gzip checksum. It retains individual
+records as raw JSON so `fsck` can recover good records independently. Ordinary
+commands stop on any reported index problem. An unsupported format version
+or duplicate top-level field prevents even automatic repair.
+
+The loader checks block IDs and lengths, ordered blob hashes, entry types,
+paths, version IDs, references and size totals. It populates parsed sizes and
+block-to-blob references as it builds the typed index. Opening an index
+requires no separate descriptor or block payload reads. Use `fsck` to compare
+the index with stored objects.
 
 ### Record schemas
 
-A regular-file entry contains `path`, `blob_id`, and the flattened `FileStats`
+A regular-file entry contains `path`, `blob_id`, optional `revision`, and the flattened `FileStats`
 fields `owner`, `group`, `size`, `mode`, and `mtime`. A symlink replaces `blob_id`
 with `target`. There is no separate JSON type discriminator: these fields
 identify the concrete type.
@@ -889,8 +903,9 @@ acquire locks. Neither input is extracted or modified.
 
 ### Fsck inspection
 
-`CheckArchive` returns a `CheckReport` without mutating storage. It does not
-call the normal loader. The report contains discrepancies, proposed object
+`CheckArchive` returns a `CheckReport` without mutating storage. It uses the
+shared decoder and record checks, collecting repairable issues while checking
+the remaining records. The report contains discrepancies, proposed object
 counts, recovery/recreation counts, and the private repair state.
 
 The inspection sequence is:
@@ -957,15 +972,16 @@ repair, especially after a failure.
 
 ### Rebuild
 
-`RebuildSuperblock` starts with a fresh index and sets its output key to
-`rebuilt_superblock.json`. It enumerates blob descriptors, reads referenced
-block sizes from gzip extra fields, loads entry descriptors, and calls `Write`.
-That writer gzip-compresses the result despite the `.json` suffix.
+`RebuildSuperblock` reconstructs a separate index from stored descriptors
+without relying on the active index. It checks descriptor gzip streams, original
+lengths, JSON fields and IDs using the same readers as `fsck`. It reads each
+referenced block header once and checks the four-byte original length, block
+size limits and blob and entry size totals. A validation failure leaves both
+the active index and any previous rebuild output untouched.
 
-The active index remains untouched. Rebuild neither checks all payload hashes
-nor offers orphan recovery, deletion, or layout repair. It expects readable
-metadata and can fail or panic on malformed data. Fsck is the comprehensive
-validation and repair path.
+After validation, `Write` stores the candidate as gzip-compressed
+`rebuilt_superblock.json`. Use `fsck` for block payload hashes, orphan
+recovery and storage layout repairs.
 
 ## Consistency and implementation limits
 
@@ -1032,6 +1048,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | `cmd/config_command_test.go` | Strict validation, effective defaults and overrides, alias resolution, credential redaction on both output streams and offline inspection. |
 | `cmd/config_encrypt_test.go` | Credential encryption and tamper detection, safe file replacement, noninteractive failures and one unlock across two S3 buckets. |
 | `internal/storage/location_test.go`, `cmd/repository_url_test.go`, `cmd/repository_alias_test.go` | Named repositories, literal `@` paths, URL parsing, legacy path selection, configuration, read-only access, comparison operands and local merge exclusions. |
+| `internal/archiveformat/index_test.go`, `internal/fs/metadata_test.go`, `cmd/metadata_test.go` | Damaged indexes, unsupported versions, typed entry round trips, safe refusal, rebuild validation and recovery. |
 | `internal/fs/backup_test.go`, `restore_test.go`, `rebuild_test.go` | Versions, sharing, restoration patterns, independent index reconstruction. |
 | `internal/fs/merge_tar_test.go`, `internal/fs/merge_tar_single_test.go`, `cmd/merge_tar_test.go` | Both tar import modes, forward-only reads, rollback, metadata, hard links, exclusion order, size limits, dry runs, damaged/unsafe sources, fixed block boundaries, warnings, mixed sources and local/S3 round trips. |
 | `internal/fs/merge_repo_test.go`, `cmd/merge_repo_test.go` | Version union, dry-run counts and transfer estimates, block reuse, conflicts, rollback, inode identity, source protection, tar import, S3 copy requests and cross-backend fallback. |

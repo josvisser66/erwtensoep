@@ -42,13 +42,26 @@ func TestRebuildSuperblock(t *testing.T) {
 		t.Fatalf("Write: %v", err)
 	}
 
-	// Rebuild using the same backend and archive directory.
+	// Rebuild without a working active index, then open the candidate itself.
+	if err := backend.DeleteBlob("superblock.json.gz"); err != nil {
+		t.Fatal(err)
+	}
 	rebuildOptions := Options{
 		ArchiveDir: archiveDir,
 		Storage:    backend,
 	}
 	if err := RebuildSuperblock(&rebuildOptions); err != nil {
 		t.Fatalf("RebuildSuperblock: %v", err)
+	}
+	if _, err := readRawObject(backend, "superblock.json.gz"); !os.IsNotExist(err) {
+		t.Fatalf("rebuild touched the active index: %v", err)
+	}
+	candidate, err := readRawObject(backend, "rebuilt_superblock.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.PutBlob("superblock.json.gz", candidate); err != nil {
+		t.Fatal(err)
 	}
 
 	sb2, err := GetSuperblock(&rebuildOptions)

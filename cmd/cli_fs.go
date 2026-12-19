@@ -36,17 +36,7 @@ func archiveTree(sb *fs.Superblock) map[string]*archiveNode {
 	nodes := make(map[string]*archiveNode)
 	dirs := map[string]*archiveNode{"/": {path: "/"}}
 	for name, versions := range sb.Entries {
-		var newest fs.Entry
-		var newestID string
-		for id, value := range versions {
-			e, ok := value.(fs.Entry)
-			if !ok {
-				continue
-			}
-			if newest == nil || fs.CompareVersions(e, id, newest, newestID) > 0 {
-				newest, newestID = e, id
-			}
-		}
+		_, newest := versions.Latest()
 		if newest != nil {
 			p := path.Join("/", filepath.ToSlash(name))
 			if p != "/" {

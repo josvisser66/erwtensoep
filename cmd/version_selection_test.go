@@ -122,7 +122,7 @@ func TestShellFileSelectionSymlinksAndPaths(t *testing.T) {
 	// command; directory browsing and traversal still use the directory.
 	file := *s.sb.Entries["alpha.txt"]["v1"].(*fs.RegularFile)
 	file.Path = "dir"
-	s.sb.Entries["dir"] = map[string]interface{}{"v1": &file}
+	s.sb.Entries["dir"] = fs.Versions{"v1": &file}
 	s.nodes = archiveTree(s.sb)
 	if got := shellOutput(t, s, out, "cat dir"); got != "alpha\n" {
 		t.Fatalf("historical file hidden by inferred directory: %q", got)

@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
-	"josvisser.nl/erwtensoep/internal/fs"
 )
 
 func TestRestoreCommandCollisions(t *testing.T) {
@@ -16,11 +16,23 @@ func TestRestoreCommandCollisions(t *testing.T) {
 	t.Cleanup(func() { options, outputDir = previousOptions, previousOutputDir })
 	opts, sb := savedVersionArchive(t)
 	options = opts
-	sb.Entries["a.txt/child.txt"] = make(map[string]interface{})
-	for id, value := range sb.Entries["b.txt"] {
-		copy := *value.(*fs.RegularFile)
-		copy.Path = "a.txt/child.txt"
-		sb.Entries[copy.Path][id] = &copy
+	// Merge a second source so the file and its descendant have valid IDs.
+	source := t.TempDir()
+	if err := os.Mkdir(filepath.Join(source, "a.txt"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(source, "a.txt", "child.txt")
+	for i, contents := range []string{"old", "new contents"} {
+		if err := os.WriteFile(child, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Unix(int64(100*(i+1)), 0)
+		if err := os.Chtimes(child, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		if _, failures, err := sb.Merge(source); err != nil || failures != 0 {
+			t.Fatalf("merge: %d failures, %v", failures, err)
+		}
 	}
 	if err := sb.Write(); err != nil {
 		t.Fatal(err)

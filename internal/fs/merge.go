@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/dustin/go-humanize"
+	"josvisser.nl/erwtensoep/internal/archiveformat"
 	"josvisser.nl/erwtensoep/internal/utils"
 )
 
@@ -26,6 +27,10 @@ func (sb *Superblock) merge(fullPath string, info os.FileInfo) (int, error) {
 	relativePath, err := filepath.Rel(sb.srcDir, fullPath)
 	if err != nil {
 		return 0, err
+	}
+	// JSON replaces invalid UTF-8, changing the path after its ID was computed.
+	if !archiveformat.ValidPath(relativePath) {
+		return 0, fmt.Errorf("invalid archive path %q", relativePath)
 	}
 	mode := info.Mode()
 	// Treat symlinks separately to preserve targets.

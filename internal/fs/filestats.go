@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"os/user"
-	"strconv"
 	"syscall"
 	"time"
 )
@@ -39,45 +38,8 @@ func (f *FileStats) String() string {
 	return b.String()
 }
 
-func (f *FileStats) FromJson(o map[string]interface{}) {
-	var ok bool
-	var err error
-
-	owner := o["owner"]
-	if f.Owner, ok = owner.(string); !ok {
-		panic(fmt.Sprintf("Cannot convert owner: %v (%T)", owner, owner))
-	}
-	group := o["group"]
-	if f.Group, ok = group.(string); !ok {
-		panic(fmt.Sprintf("Cannot convert group: %v (%T)", group, group))
-	}
-	size := o["size"]
-	if sz, ok := o["size"].(string); !ok {
-		panic(fmt.Sprintf("Cannot convert size: %v (%T)", size, size))
-	} else {
-		f.Size = sz
-		f.size, err = strconv.ParseInt(sz, 10, 64)
-		if err != nil {
-			panic(fmt.Sprintf("Cannot convert size to uint64: %v", size))
-		}
-	}
-	mode := o["mode"]
-	if fm, ok := mode.(float64); !ok {
-		// JSON numbers decode to float64 by default.
-		panic(fmt.Sprintf("Cannot convert file mode: %v (%T)", mode, mode))
-	} else {
-		f.Mode = fs.FileMode(fm)
-	}
-	mtime := o["mtime"]
-	if s, ok := mtime.(string); !ok {
-		panic(fmt.Sprintf("Cannot convert mtime: %v (%T)", mtime, mtime))
-	} else {
-		// Use RFC3339Nano to match encoding/json's time serialization format.
-		if f.MTime, err = time.Parse(time.RFC3339Nano, s); err != nil {
-			panic(fmt.Sprintf("Cannot parse mtime: %s", s))
-		}
-	}
-}
+// SizeBytes returns the parsed original length of an archived entry.
+func (f *FileStats) SizeBytes() int64 { return f.size }
 
 func newFileStats(info os.FileInfo) FileStats {
 	fs := FileStats{

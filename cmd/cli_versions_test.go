@@ -89,7 +89,7 @@ func TestShellVersionsPathsAndErrors(t *testing.T) {
 		t.Fatalf("missing command in shell help: %s", got)
 	}
 	// Paths that have become inferred directories still retain old file entries.
-	s.sb.Entries["dir"] = map[string]interface{}{"old-file": &fs.RegularFile{Path: "dir", FileStats: fs.FileStats{Size: "3"}}}
+	s.sb.Entries["dir"] = fs.Versions{"old-file": &fs.RegularFile{Path: "dir", FileStats: fs.FileStats{Size: "3"}}}
 	s.nodes = archiveTree(s.sb)
 	assertVersionIDs(t, shellOutput(t, s, out, "versions dir"), []string{"old-file"})
 }

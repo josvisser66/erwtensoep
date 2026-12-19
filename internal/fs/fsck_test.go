@@ -61,7 +61,7 @@ func (f *checkFixture) entry(name, blob string, second int64) string {
 	entry := &RegularFile{Path: name, BlobID: blob, FileStats: FileStats{Owner: "user", Group: "group", Mode: 0600, Size: f.sb.Blobs[blob].Size, MTime: time.Unix(second, 0).UTC()}}
 	id := entry.hash()
 	if f.sb.Entries[name] == nil {
-		f.sb.Entries[name] = make(map[string]interface{})
+		f.sb.Entries[name] = make(Versions)
 	}
 	f.sb.Entries[name][id] = entry
 	if err := f.sb.jsonWrite("entries", id, entry); err != nil {

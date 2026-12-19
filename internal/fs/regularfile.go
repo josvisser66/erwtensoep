@@ -53,27 +53,6 @@ func (rf *RegularFile) isEntry()                 {}
 func (rf *RegularFile) GetFileStats() *FileStats { return &rf.FileStats }
 func (rf *RegularFile) GetPath() string          { return rf.Path }
 
-func FromJsonRF(o map[string]interface{}) *RegularFile {
-	blobID, ok := o["blob_id"].(string)
-	if !ok {
-		return nil
-	}
-	path, ok := o["path"].(string)
-	if !ok {
-		return nil
-	}
-	rf := &RegularFile{Path: path, BlobID: blobID}
-	if value, exists := o["revision"]; exists {
-		n, ok := value.(float64)
-		if !ok || n != float64(uint32(n)) {
-			return nil
-		}
-		rf.Revision = uint32(n)
-	}
-	rf.FileStats.FromJson(o)
-	return rf
-}
-
 func (rf *RegularFile) blobify(sb *Superblock, path string) (*Blob, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -226,10 +205,6 @@ func (sb *Superblock) mergeRegularEntry(rf *RegularFile, readBlob func() (*Blob,
 	if err := sb.jsonWrite(sb.entriesDir, ID, rf); err != nil {
 		return 0, err
 	}
-	if versions == nil {
-		versions = make(map[string]interface{})
-		sb.Entries[rf.Path] = versions
-	}
-	versions[ID] = rf
+	sb.addEntry(ID, rf)
 	return 1, nil
 }

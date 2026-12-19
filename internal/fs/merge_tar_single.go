@@ -165,10 +165,7 @@ func (t *tarImport) addMember(member *tarMember) (int, error) {
 	if err := t.stageDescriptor(t.dst.entriesDir, id, entry); err != nil {
 		return 0, err
 	}
-	if t.added.Entries[name] == nil {
-		t.added.Entries[name] = make(map[string]interface{})
-	}
-	t.added.Entries[name][id] = entry
+	t.added.addEntry(id, entry)
 	return 1, nil
 }
 

@@ -141,7 +141,7 @@ func TestShellCompletionAmbiguityAndCursor(t *testing.T) {
 func TestCompletionPreservesSpecialFilenames(t *testing.T) {
 	s, _ := testArchiveShell(t)
 	for _, name := range []string{"a'b.txt", `a"b.txt`, `a\b.txt`, "a*.txt", "a?.txt", "a[1].txt", "één.txt", "中文.txt"} {
-		s.sb.Entries["special/"+name] = map[string]interface{}{"v1": &fs.RegularFile{Path: "special/" + name}}
+		s.sb.Entries["special/"+name] = fs.Versions{"v1": &fs.RegularFile{Path: "special/" + name}}
 	}
 	s.nodes = archiveTree(s.sb)
 	for _, name := range []string{"a'b.txt", `a"b.txt`, `a\b.txt`, "a*.txt", "a?.txt", "a[1].txt", "één.txt", "中文.txt"} {
@@ -156,8 +156,8 @@ func TestCompletionPreservesSpecialFilenames(t *testing.T) {
 		}
 	}
 	// The shared prefix of two non-ASCII names must end on a rune boundary.
-	s.sb.Entries["één.txt"] = map[string]interface{}{"v1": &fs.RegularFile{}}
-	s.sb.Entries["ëén.txt"] = map[string]interface{}{"v1": &fs.RegularFile{}}
+	s.sb.Entries["één.txt"] = fs.Versions{"v1": &fs.RegularFile{}}
+	s.sb.Entries["ëén.txt"] = fs.Versions{"v1": &fs.RegularFile{}}
 	s.nodes = archiveTree(s.sb)
 	got, pos, _ := s.complete("cat ", len("cat "))
 	if !utf8.ValidString(got) || !utf8.ValidString(got[:pos]) {

@@ -246,6 +246,11 @@ local and S3 archive destinations support tar imports. See the
 
 ## Checking and repairing an archive
 
+Opening a repository validates the index, including entry IDs, paths, sizes
+and references. If the index is damaged, use `fsck -n` to inspect the stored
+objects without changing them. An unsupported archive version stops loading
+and repair. These checks keep the version 0 archive format unchanged.
+
 To compare two repositories, supply names, directories, tar files or S3
 locations in either position.
 

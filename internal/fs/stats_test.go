@@ -32,7 +32,7 @@ func statsFixture(t *testing.T, backend storage.Backend) *Superblock {
 	file := func(path, blobID string) *RegularFile {
 		return &RegularFile{Path: path, BlobID: blobID, FileStats: FileStats{Size: sb.Blobs[blobID].Size}}
 	}
-	sb.Entries = map[string]map[string]interface{}{
+	sb.Entries = map[string]Versions{
 		"same-a":  {"v1": file("same-a", "ab"), "v2": file("same-a", "ab")},
 		"same-b":  {"v1": file("same-b", "ab")},
 		"partial": {"v1": file("partial", "ac")},
@@ -131,7 +131,7 @@ func TestStatsCompression(t *testing.T) {
 	data := bytes.Repeat([]byte("a"), 4096)
 	sb.Blocks["a"] = &Block{ID: "a", Size: uint32(len(data))}
 	sb.Blobs["a"] = &Blob{ID: "a", Size: "4096", Blocks: []string{"a"}}
-	sb.Entries["file"] = map[string]interface{}{
+	sb.Entries["file"] = Versions{
 		"v1": &RegularFile{Path: "file", BlobID: "a", FileStats: FileStats{Size: "4096"}},
 	}
 	if err := sb.dataWrite(sb.blocksDir, "a", data); err != nil {
@@ -148,14 +148,13 @@ func TestStatsCompression(t *testing.T) {
 
 func TestLoadRejectsMissingBlockMetadata(t *testing.T) {
 	t.Parallel()
-	backend := storage.NewMemoryBackend()
-	sb := statsFixture(t, backend)
-	delete(sb.Blocks, "c")
-	if err := sb.Write(); err != nil {
-		t.Fatal(err)
-	}
-	_, err := GetSuperblock(&Options{ArchiveDir: t.TempDir(), Storage: backend})
-	if err == nil || !strings.Contains(err.Error(), "missing block c") {
-		t.Fatalf("GetSuperblock error = %v, want missing block c", err)
+	f := newCheckFixture(t, storage.NewMemoryBackend())
+	block := f.block("missing")
+	f.entry("file", f.blob(block), 100)
+	delete(f.sb.Blocks, block)
+	f.write()
+	_, err := GetSuperblock(f.opts)
+	if err == nil || !strings.Contains(err.Error(), "missing block "+block) {
+		t.Fatalf("GetSuperblock error = %v, want missing block %s", err, block)
 	}
 }

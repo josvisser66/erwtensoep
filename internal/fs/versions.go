@@ -6,6 +6,21 @@ import (
 	"math"
 )
 
+// Versions holds the saved entries for a single archive path, keyed by entry ID.
+type Versions map[string]Entry
+
+// Latest selects the same saved version for browsing and restoration.
+func (versions Versions) Latest() (string, Entry) {
+	var newest Entry
+	var newestID string
+	for id, entry := range versions {
+		if entry != nil && (newest == nil || CompareVersions(entry, id, newest, newestID) > 0) {
+			newestID, newest = id, entry
+		}
+	}
+	return newestID, newest
+}
+
 // CompareVersions returns a positive value if a is newer. Equal modification
 // times use the revision assigned on import, then the historical ID tie break.
 func CompareVersions(a Entry, aID string, b Entry, bID string) int {
@@ -32,14 +47,14 @@ func (sb *Superblock) checkContent() bool {
 // resolveFileVersion reuses a matching version or reserves a revision for a
 // new one. Include earlier members of this tar before publishing its index.
 // A first version keeps the original repository's metadata-only ID.
-func (sb *Superblock) resolveFileVersion(file *RegularFile, pending map[string]interface{}) (bool, error) {
+func (sb *Superblock) resolveFileVersion(file *RegularFile, pending Versions) (bool, error) {
 	if sb.checkContent() && file.BlobID == "" {
 		return false, nil // Requires the payload first.
 	}
 	var match *RegularFile
 	var matchID string
 	var next uint32
-	for _, versions := range []map[string]interface{}{sb.Entries[file.Path], pending} {
+	for _, versions := range []Versions{sb.Entries[file.Path], pending} {
 		for id, value := range versions {
 			old, ok := value.(*RegularFile)
 			if !ok || old.MTime.Unix() != file.MTime.Unix() {
@@ -67,4 +82,12 @@ func (sb *Superblock) resolveFileVersion(file *RegularFile, pending map[string]i
 	}
 	file.Revision = next
 	return false, nil
+}
+
+func (sb *Superblock) addEntry(id string, entry Entry) {
+	name := entry.GetPath()
+	if sb.Entries[name] == nil {
+		sb.Entries[name] = make(Versions)
+	}
+	sb.Entries[name][id] = entry
 }

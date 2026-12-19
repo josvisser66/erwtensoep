@@ -48,11 +48,10 @@ type archiveVersion struct {
 	entry fs.Entry
 }
 
-func sortedArchiveVersions(saved map[string]interface{}) ([]archiveVersion, error) {
+func sortedArchiveVersions(saved fs.Versions) ([]archiveVersion, error) {
 	rows := make([]archiveVersion, 0, len(saved))
-	for id, value := range saved {
-		entry, ok := value.(fs.Entry)
-		if !ok {
+	for id, entry := range saved {
+		if entry == nil {
 			return nil, fmt.Errorf("invalid archived version %s", id)
 		}
 		rows = append(rows, archiveVersion{id, entry})

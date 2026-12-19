@@ -3,7 +3,6 @@ package fs
 import (
 	"bytes"
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -29,77 +28,6 @@ type MergeRepoProgress struct {
 	MergeRepoReport
 	Entry     Entry
 	VersionID string
-}
-
-// readMergeIndex uses the same checked metadata decoder as fsck, without
-// scanning the payloads. Never treat a missing source as an empty repository.
-func readMergeIndex(opts *Options) (*Superblock, []byte, error) {
-	sb := newSuperblock(opts)
-	r := &CheckReport{sb: sb}
-	idx, err := r.readIndex()
-	if err != nil {
-		return nil, nil, err
-	}
-	if !r.hadSuperblock {
-		if sb.ReadOnly() {
-			return nil, nil, errors.New("repository has no superblock")
-		}
-		// A legacy index is readable only as a source. Don't shadow it.
-		if _, err := storage.BlobSize(sb.storage, "superblock.json"); err == nil {
-			return nil, nil, errors.New("destination has a legacy read-only superblock")
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, nil, err
-		}
-		return sb, nil, nil
-	}
-	if len(r.Issues) != 0 {
-		return nil, nil, fmt.Errorf("%s: %s", r.Issues[0].Key, r.Issues[0].Detail)
-	}
-	sb.readFromDisk = true
-	for id, raw := range idx.blocks {
-		var block Block
-		if !validArchiveHash(id) || json.Unmarshal(raw, &block) != nil || block.ID != id || block.Size == 0 || block.Size > BlockSize {
-			return nil, nil, fmt.Errorf("invalid block metadata for %q", id)
-		}
-		sb.Blocks[id] = &block
-	}
-	for id, raw := range idx.blobs {
-		blob, err := parseCheckedBlob(raw, id)
-		if err != nil {
-			return nil, nil, fmt.Errorf("blob %q: %w", id, err)
-		}
-		var size int64
-		for _, blockID := range blob.Blocks {
-			block := sb.Blocks[blockID]
-			if block == nil {
-				return nil, nil, fmt.Errorf("blob %s references missing block %s", id, blockID)
-			}
-			size += int64(block.Size)
-		}
-		if size != blob.size {
-			return nil, nil, fmt.Errorf("blob %s has inconsistent size", id)
-		}
-		sb.Blobs[id] = blob
-	}
-	for name, versions := range idx.entries {
-		sb.Entries[name] = make(map[string]interface{}, len(versions))
-		for id, raw := range versions {
-			entry, err := parseCheckedEntry(raw, id)
-			if err != nil {
-				return nil, nil, fmt.Errorf("entry %q: %w", name, err)
-			}
-			if entry.GetPath() != name || name == ".." {
-				return nil, nil, fmt.Errorf("invalid path for entry %s", id)
-			}
-			if rf, ok := entry.(*RegularFile); ok {
-				if blob := sb.Blobs[rf.BlobID]; blob == nil || blob.size != rf.size {
-					return nil, nil, fmt.Errorf("entry %q has missing or inconsistent blob %s", name, rf.BlobID)
-				}
-			}
-			sb.Entries[name][id] = entry
-		}
-	}
-	return sb, r.original, nil
 }
 
 type repoMerge struct {
@@ -147,12 +75,11 @@ func (m *repoMerge) plan() error {
 	known := make(map[string]Entry)
 	for _, versions := range m.dst.Entries {
 		for id, value := range versions {
-			known[id] = value.(Entry)
+			known[id] = value
 		}
 	}
 	for name, versions := range m.src.Entries {
-		for id, value := range versions {
-			entry := value.(Entry)
+		for id, entry := range versions {
 			if old := known[id]; old != nil {
 				if !sameRepoVersion(old, entry) {
 					return fmt.Errorf("conflicting entry %s for %q and %q", id, old.GetPath(), name)
@@ -262,12 +189,12 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 		return report, fmt.Errorf("source: %w", err)
 	}
 	m := &repoMerge{}
-	m.src, _, err = readMergeIndex(&source)
+	m.src, _, err = loadSuperblock(&source, false)
 	if err != nil {
 		return report, fmt.Errorf("source: %w", err)
 	}
 	var original []byte
-	m.dst, original, err = readMergeIndex(&destination)
+	m.dst, original, err = loadSuperblock(&destination, true)
 	if err != nil {
 		return report, fmt.Errorf("destination: %w", err)
 	}
@@ -296,11 +223,7 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 		if err := m.stageDescriptor(m.dst.entriesDir, id, entry); err != nil {
 			return report, fmt.Errorf("destination entry %s: %w", id, err)
 		}
-		name := entry.GetPath()
-		if m.dst.Entries[name] == nil {
-			m.dst.Entries[name] = make(map[string]interface{})
-		}
-		m.dst.Entries[name][id] = entry
+		m.dst.addEntry(id, entry)
 		report.Entries++
 	}
 	if destination.DryRun {

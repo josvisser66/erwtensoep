@@ -146,7 +146,7 @@ func TestShellRemoveGlobsAndLiteralNames(t *testing.T) {
 	for _, name := range []string{"literal*.txt", "literal-other.txt", "literal[1].txt", "literal1.txt"} {
 		copy := *s.sb.Entries["alpha.txt"]["v1"].(*fs.RegularFile)
 		copy.Path = name
-		s.sb.Entries[name] = map[string]interface{}{"v1": &copy}
+		s.sb.Entries[name] = fs.Versions{"v1": &copy}
 	}
 	s.nodes = archiveTree(s.sb)
 	shellOutput(t, s, out, `rm 'literal*.txt' literal\[1\].txt -- -dash`)
@@ -174,11 +174,11 @@ func TestShellRemoveGlobsAndLiteralNames(t *testing.T) {
 func TestShellRemoveDirectoriesAndSymlinks(t *testing.T) {
 	s, out := testArchiveShell(t)
 	// A symlink within a deleted directory must not delete its outside target.
-	s.sb.Entries["dir/outside"] = map[string]interface{}{"v1": &fs.Symlink{Path: "dir/outside", Target: "/alpha.txt"}}
+	s.sb.Entries["dir/outside"] = fs.Versions{"v1": &fs.Symlink{Path: "dir/outside", Target: "/alpha.txt"}}
 	// Older file versions at the directory path must survive directory removal.
 	copy := *s.sb.Entries["alpha.txt"]["v1"].(*fs.RegularFile)
 	copy.Path = "dir"
-	s.sb.Entries["dir"] = map[string]interface{}{"v1": &copy}
+	s.sb.Entries["dir"] = fs.Versions{"v1": &copy}
 	s.nodes = archiveTree(s.sb)
 	for _, command := range []string{"rm dir/", "rm -r link/", "rm -f alpha.txt/", "rm -rf /", "rm -rf dir/..", "rm -rf dir/."} {
 		before := len(s.sb.Entries)

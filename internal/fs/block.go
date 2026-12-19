@@ -1,8 +1,12 @@
 package fs
 
-import "os"
+import (
+	"os"
 
-const BlockSize = 1024 * 1024
+	"josvisser.nl/erwtensoep/internal/archiveformat"
+)
+
+const BlockSize = archiveformat.BlockSize
 
 type Block struct {
 	ID string `json:"id"`

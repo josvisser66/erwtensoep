@@ -13,8 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dustin/go-humanize"
+	"josvisser.nl/erwtensoep/internal/archiveformat"
 	"josvisser.nl/erwtensoep/internal/tarutil"
 )
 
@@ -243,7 +245,12 @@ func (sb *Superblock) scanTar(input io.Reader, compressed bool, stage func(*Regu
 			return err
 		}
 		member.name = name
-		if h.Typeflag == tar.TypeSymlink && (h.Linkname == "" || strings.ContainsRune(h.Linkname, 0)) {
+		if tarRegular(h) || h.Typeflag == tar.TypeSymlink || h.Typeflag == tar.TypeLink {
+			if !archiveformat.ValidPath(name) || !utf8.ValidString(h.Uname) || !utf8.ValidString(h.Gname) {
+				return fmt.Errorf("%q: invalid archive path or ownership metadata", name)
+			}
+		}
+		if h.Typeflag == tar.TypeSymlink && !archiveformat.ValidTarget(h.Linkname) {
 			return fmt.Errorf("%s: invalid symlink target", name)
 		}
 		if h.Typeflag == tar.TypeLink {

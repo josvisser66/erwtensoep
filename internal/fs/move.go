@@ -3,13 +3,13 @@ package fs
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path"
 	"sort"
 	"strings"
 
+	"josvisser.nl/erwtensoep/internal/archiveformat"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
@@ -40,7 +40,7 @@ func (sb *Superblock) MovePath(source, dest string, directory bool) error {
 		return err
 	}
 	for _, name := range []string{source, dest} {
-		if name == "." || !fs.ValidPath(name) || strings.ContainsRune(name, 0) {
+		if !archiveformat.ValidPath(name) {
 			return fmt.Errorf("invalid archive path %q", name)
 		}
 	}
@@ -70,10 +70,10 @@ func (sb *Superblock) MovePath(source, dest string, directory bool) error {
 	var oldIDs []string
 	for _, name := range names {
 		target := dest + strings.TrimPrefix(name, source)
-		versions := make(map[string]interface{}, len(sb.Entries[name]))
-		for id, v := range sb.Entries[name] {
+		versions := make(Versions, len(sb.Entries[name]))
+		for id, original := range sb.Entries[name] {
 			var moved Entry
-			switch e := v.(type) {
+			switch e := original.(type) {
 			case *RegularFile:
 				copy := *e
 				copy.Path = target
@@ -85,7 +85,6 @@ func (sb *Superblock) MovePath(source, dest string, directory bool) error {
 			default:
 				return fmt.Errorf("%q: unknown entry type", name)
 			}
-			original := v.(Entry)
 			if original.GetPath() != name || original.hash() != id {
 				return fmt.Errorf("inconsistent entry at %q; run fsck -n before moving it", name)
 			}

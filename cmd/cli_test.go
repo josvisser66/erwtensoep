@@ -1,15 +1,16 @@
 package main
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
-	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ const noteContents = "first\n\n\nlast\tline\n"
 func testArchiveShell(t *testing.T) (*archiveShell, *bytes.Buffer) {
 	t.Helper()
 	backend := storage.NewMemoryBackend()
-	opts := fs.Options{ArchiveDir: t.TempDir(), Storage: backend}
+	opts := fs.Options{ArchiveDir: t.TempDir(), Storage: backend, MaxSize: math.MaxInt64, SuperblockWriteThreshold: math.MaxInt64}
 	sb, err := fs.GetSuperblock(&opts)
 	if err != nil {
 		t.Fatal(err)
@@ -33,34 +34,36 @@ func testArchiveShell(t *testing.T) (*archiveShell, *bytes.Buffer) {
 		"dir/note.txt": noteContents, "dir/.secret": "secret\n",
 		"dir/sub/long.txt": "one\ntwo\nthree\nfour\nfive\n", "space dir/a b.txt": "space\n",
 	}
-	for name, data := range files {
-		id := fmt.Sprintf("%016x", len(sb.Blobs)+1)
-		var compressed bytes.Buffer
-		zw := gzip.NewWriter(&compressed)
-		if _, err := io.WriteString(zw, data); err != nil {
+	// Import deterministic metadata so the serialized fixture has real IDs.
+	var data bytes.Buffer
+	tw := tar.NewWriter(&data)
+	for name, contents := range files {
+		h := &tar.Header{Name: name, Typeflag: tar.TypeReg, Size: int64(len(contents)),
+			Mode: 0640, Uname: "alice", Gname: "staff", ModTime: time.Unix(100, 0)}
+		if err := tw.WriteHeader(h); err != nil {
 			t.Fatal(err)
 		}
-		if err := zw.Close(); err != nil {
+		if _, err := io.WriteString(tw, contents); err != nil {
 			t.Fatal(err)
 		}
-		if err := backend.PutBlob("blocks/"+id, compressed.Bytes()); err != nil {
-			t.Fatal(err)
-		}
-		sb.Blocks[id] = &fs.Block{ID: id, Size: uint32(len(data))}
-		sb.Blobs[id] = &fs.Blob{ID: id, Size: strconv.Itoa(len(data)), Blocks: []string{id}}
-		sb.Entries[name] = map[string]interface{}{"v1": &fs.RegularFile{
-			Path: name, BlobID: id, FileStats: fs.FileStats{
-				Size: strconv.Itoa(len(data)), Mode: 0640, Owner: "alice", Group: "staff", MTime: time.Unix(100, 0),
-			},
-		}}
 	}
 	for name, target := range map[string]string{
 		"link": "dir", "deep-link": "dir/sub", "file-link": "dir/note.txt", "absolute": "/alpha.txt",
 		"broken": "missing", "loop1": "loop2", "loop2": "loop1", "escape": "../../etc/passwd",
 	} {
-		sb.Entries[name] = map[string]interface{}{"v1": &fs.Symlink{
-			Path: name, Target: target, FileStats: fs.FileStats{Size: strconv.Itoa(len(target)), Mode: os.ModeSymlink | 0777},
-		}}
+		if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeSymlink, Linkname: target, Mode: 0777}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "shell.tar")
+	if err := os.WriteFile(source, data.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, failures, err := sb.Merge(source); err != nil || failures != 0 {
+		t.Fatalf("shell fixture: %d failures, %v", failures, err)
 	}
 	// Exercise the same serialized metadata that cli reads in production.
 	if err := sb.Write(); err != nil {
@@ -69,6 +72,11 @@ func testArchiveShell(t *testing.T) (*archiveShell, *bytes.Buffer) {
 	sb, err = fs.GetSuperblock(&opts)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Shell tests refer to the first version by a short, predictable name.
+	for name, versions := range sb.Entries {
+		_, first := versions.Latest()
+		sb.Entries[name] = fs.Versions{"v1": first}
 	}
 	out := &bytes.Buffer{}
 	return newArchiveShell(sb, strings.NewReader(""), out, io.Discard), out
@@ -309,7 +317,7 @@ func TestArchiveTreeLatestAndConflictingDirectories(t *testing.T) {
 	old := &fs.RegularFile{Path: "file", FileStats: fs.FileStats{MTime: time.Unix(-100, 0)}}
 	newest := &fs.RegularFile{Path: "file", FileStats: fs.FileStats{MTime: time.Time{}}}
 	tie := &fs.RegularFile{Path: "file", FileStats: fs.FileStats{MTime: time.Time{}}}
-	sb := &fs.Superblock{Entries: map[string]map[string]interface{}{
+	sb := &fs.Superblock{Entries: map[string]fs.Versions{
 		"file": {"old": old, "a": newest, "z": tie},
 		"dir":  {"old": old}, "dir/child": {"new": newest},
 	}}

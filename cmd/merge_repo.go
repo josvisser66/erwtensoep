@@ -64,7 +64,7 @@ func init() {
 						fmt.Fprintf(out, "%s %q -> %q [version %s]\n", action, link.Path, link.Target, r.VersionID)
 					} else {
 						fmt.Fprintf(out, "%s %q [%s, version %s]\n", action, entry.GetPath(),
-							mergeBytes(uint64(size(entry.GetFileStats().Size))), r.VersionID)
+							mergeBytes(uint64(entry.GetFileStats().SizeBytes())), r.VersionID)
 					}
 					return
 				}

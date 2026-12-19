@@ -2,7 +2,6 @@ package fs
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"josvisser.nl/erwtensoep/internal/archiveformat"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
@@ -53,65 +53,24 @@ func readRawObject(b storage.Backend, key string) ([]byte, error) {
 	return data, errors.Join(err, reader.Close())
 }
 
-type checkIndex struct {
-	entries       map[string]map[string]json.RawMessage
-	blobs, blocks map[string]json.RawMessage
-}
-
-func (r *CheckReport) readIndex() (*checkIndex, error) {
-	index := &checkIndex{}
+func (r *CheckReport) readIndex() (*archiveformat.Index, error) {
 	reader, key, err := openStoredSuperblock(r.sb.storage)
 	r.indexKey = key
 	if errors.Is(err, os.ErrNotExist) {
-		r.add("missing", "superblock.json.gz", "archive index is absent", "rebuild from valid stored objects")
-		return index, nil
+		r.add("missing", key, "archive index is absent", "rebuild from valid stored objects")
+		return &archiveformat.Index{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	data, err := io.ReadAll(reader)
-	if err := errors.Join(err, reader.Close()); err != nil {
+	index, original, err := readStoredIndex(reader, key, true)
+	if err != nil {
 		return nil, err
 	}
-	r.original, r.hadSuperblock = data, true
-	var fields map[string]json.RawMessage
-	if key == "superblock.json" {
-		err = decodeCheckedJSON(bytes.NewReader(data), &fields)
-	} else {
-		var gz *gzip.Reader
-		gz, err = gzip.NewReader(bytes.NewReader(data))
-		if err == nil {
-			err = decodeCheckedJSON(gz, &fields)
-			_ = gz.Close()
-		}
-	}
-	if err != nil || fields == nil {
-		r.add("corrupt", key, fmt.Sprintf("unreadable index: %v", err), "rebuild from valid stored objects")
-		return index, nil
-	}
-	// Do not rewrite an archive produced by an unsupported future format.
-	if err := json.Unmarshal(fields["version"], &r.sb.Version); err == nil && r.sb.Version != 0 {
-		return nil, fmt.Errorf("unsupported archive version %d", r.sb.Version)
-	} else if err != nil {
-		r.add("corrupt", key, "invalid or missing format version", "rebuild version 0 index")
-		r.sb.Version = 0
-	}
-	if err := json.Unmarshal(fields["generation"], &r.sb.Generation); err != nil || r.sb.Generation < 0 || r.sb.Generation == int(^uint(0)>>1) {
-		r.sb.Generation = 0
-		r.add("corrupt", key, "invalid generation", "reset generation")
-	}
-	if err := json.Unmarshal(fields["last_update"], &r.sb.LastUpdate); err != nil {
-		r.add("corrupt", key, "invalid last-update timestamp", "replace timestamp")
-	}
-	for _, section := range []struct {
-		name string
-		dst  interface{}
-	}{
-		{"entries", &index.entries}, {"blobs", &index.blobs}, {"blocks", &index.blocks},
-	} {
-		if err := json.Unmarshal(fields[section.name], section.dst); err != nil || string(fields[section.name]) == "null" {
-			r.add("corrupt", key+"/"+section.name, "invalid index section", "rebuild section from disk")
-		}
+	r.original, r.hadSuperblock = original, true
+	r.sb.Generation, r.sb.LastUpdate = index.Generation, index.LastUpdate
+	for _, problem := range index.Problems {
+		r.add("corrupt", path.Join(key, problem.Field), problem.Detail, "rebuild index from valid stored objects")
 	}
 	return index, nil
 }
@@ -174,44 +133,31 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 			seen[key] = true
 			id := strings.TrimPrefix(key, section+"/")
 			var contentErr error
-			if !validArchiveHash(id) {
+			if !archiveformat.ValidID(id) {
 				contentErr = &corruptObjectError{fmt.Errorf("invalid object hash %q", id)}
-			} else if section == "blocks" {
-				var block *Block
-				block, contentErr = readCheckedBlock(opts.Storage, key, id)
-				if contentErr == nil {
-					r.sb.Blocks[id] = block
-				}
 			} else {
-				contentErr = readCheckedObject(opts.Storage, key, true, func(reader io.Reader) error {
-					var raw json.RawMessage
-					if err := decodeCheckedJSON(reader, &raw); err != nil {
-						return err
-					}
-					if section == "blobs" {
-						blob, err := parseCheckedBlob(raw, id)
-						if err == nil {
-							r.sb.Blobs[id] = blob
-						}
-						return err
-					}
-					entry, err := parseCheckedEntry(raw, id)
-					if err == nil {
-						entries[id] = entry
-					}
-					return err
-				})
-			}
-			if contentErr != nil {
-				// Validation may fail after JSON was decoded (gzip trailer/size).
 				switch section {
 				case "blocks":
-					delete(r.sb.Blocks, id)
+					var block *Block
+					block, contentErr = readCheckedBlock(opts.Storage, key, id)
+					if contentErr == nil {
+						r.sb.Blocks[id] = block
+					}
 				case "blobs":
-					delete(r.sb.Blobs, id)
+					var blob *Blob
+					blob, contentErr = readDescriptor(opts.Storage, key, id, parseCheckedBlob)
+					if contentErr == nil {
+						r.sb.Blobs[id] = blob
+					}
 				case "entries":
-					delete(entries, id)
+					var entry Entry
+					entry, contentErr = readDescriptor(opts.Storage, key, id, parseCheckedEntry)
+					if contentErr == nil {
+						entries[id] = entry
+					}
 				}
+			}
+			if contentErr != nil {
 				var corrupt *corruptObjectError
 				if errors.As(contentErr, &corrupt) {
 					r.add("corrupt", key, contentErr.Error(), "remove object")
@@ -231,21 +177,8 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 
 	// A valid blob descriptor is still unusable if any data block is absent.
 	for id, blob := range r.sb.Blobs {
-		var total int64
-		problem := ""
-		for _, blockID := range blob.Blocks {
-			block := r.sb.Blocks[blockID]
-			if block == nil {
-				problem = "missing or corrupt block " + blockID
-				break
-			}
-			total += int64(block.Size)
-		}
-		if problem == "" && total != blob.size {
-			problem = fmt.Sprintf("declared size %s differs from block data size %d", blob.Size, total)
-		}
-		if problem != "" {
-			r.add("broken blob", "blobs/"+id, problem, "remove blob and referring entries")
+		if err := r.sb.checkBlobReferences(blob); err != nil {
+			r.add("broken blob", "blobs/"+id, err.Error(), "remove blob and referring entries")
 			r.remove["blobs/"+id] = true
 			delete(r.sb.Blobs, id)
 		}
@@ -254,14 +187,14 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 	// Valid entry records missing from disk can be restored from the index.
 	// Corrupt records on disk are deliberately not resurrected from the index.
 	indexedEntries := make(map[string]Entry)
-	for name, versions := range index.entries {
+	for name, versions := range index.Entries {
 		if len(versions) == 0 {
 			r.add("index mismatch", r.indexKey+"/entries/"+name, "empty version group", "remove empty group")
 		}
 		for id, raw := range versions {
-			entry, err := parseCheckedEntry(raw, id)
-			if err != nil || entry.GetPath() != name {
-				r.add("index mismatch", "entries/"+id, "invalid entry metadata in superblock", "use valid disk metadata or remove index record")
+			entry, err := parseIndexedEntry(name, id, raw)
+			if err != nil {
+				r.add("index mismatch", "entries/"+id, "invalid entry metadata in superblock: "+err.Error(), "use valid disk metadata or remove index record")
 				continue
 			}
 			indexedEntries[id] = entry
@@ -276,20 +209,13 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 	}
 	for id, entry := range entries {
 		key := "entries/" + id
-		if rf, ok := entry.(*RegularFile); ok {
-			blob := r.sb.Blobs[rf.BlobID]
-			if blob == nil || blob.size != rf.size {
-				detail := "missing or corrupt blob " + rf.BlobID
-				if blob != nil {
-					detail = "file size differs from blob size"
-				}
-				r.add("broken entry", key, fmt.Sprintf("%q: %s", entry.GetPath(), detail), "remove entry and all its index references")
-				if seen[key] {
-					r.remove[key] = true
-				}
-				delete(entries, id)
-				continue
+		if err := r.sb.checkEntryReference(entry); err != nil {
+			r.add("broken entry", key, fmt.Sprintf("%q: %s", entry.GetPath(), err), "remove entry and all its index references")
+			if seen[key] {
+				r.remove[key] = true
 			}
+			delete(entries, id)
+			continue
 		}
 		if !seen[key] {
 			r.newEntries[id] = entry
@@ -309,7 +235,7 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 		name    string
 		indexed map[string]json.RawMessage
 	}{
-		{"blocks", index.blocks}, {"blobs", index.blobs},
+		{"blocks", index.Blocks}, {"blobs", index.Blobs},
 	} {
 		for id := range section.indexed {
 			if !seen[section.name+"/"+id] {
@@ -318,8 +244,8 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 		}
 	}
 
-	for _, entry := range entries {
-		r.addEntry(entry)
+	for id, entry := range entries {
+		r.sb.addEntry(id, entry)
 	}
 	if err := r.recoverBlobs(entries); err != nil {
 		r.blocked = err
@@ -329,7 +255,7 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 		for _, blockID := range blob.Blocks {
 			blockRefs[blockID] = true
 		}
-		indexed, err := parseCheckedBlob(index.blobs[id], id)
+		indexed, err := parseCheckedBlob(index.Blobs[id], id)
 		if err != nil || !reflect.DeepEqual(indexed, blob) {
 			r.add("index mismatch", "blobs/"+id, "valid disk blob is absent or different in the superblock", "rebuild blob index record")
 		}
@@ -341,9 +267,8 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 			delete(r.sb.Blocks, id)
 			continue
 		}
-		var indexed *Block
-		err := json.Unmarshal(index.blocks[id], &indexed)
-		if err != nil || indexed == nil || indexed.ID != block.ID || indexed.Size != block.Size {
+		indexed, err := parseCheckedBlock(index.Blocks[id], id)
+		if err != nil || indexed.Size != block.Size {
 			r.add("index mismatch", "blocks/"+id, "valid block differs from or is absent from the superblock", "rebuild block index record")
 		}
 	}
@@ -368,14 +293,6 @@ func sameEntry(a, b Entry) bool {
 	left, _ := json.Marshal(a)
 	right, _ := json.Marshal(b)
 	return bytes.Equal(left, right)
-}
-
-func (r *CheckReport) addEntry(entry Entry) {
-	name := entry.GetPath()
-	if r.sb.Entries[name] == nil {
-		r.sb.Entries[name] = make(map[string]interface{})
-	}
-	r.sb.Entries[name][entry.hash()] = entry
 }
 
 func (r *CheckReport) recoverBlobs(entries map[string]Entry) error {
@@ -412,10 +329,11 @@ func (r *CheckReport) recoverBlobs(entries map[string]Entry) error {
 		for entries[entry.hash()] != nil {
 			entry.MTime = entry.MTime.Add(time.Second)
 		}
-		entries[entry.hash()] = entry
-		r.newEntries[entry.hash()] = entry
-		delete(r.remove, "entries/"+entry.hash())
-		r.addEntry(entry)
+		entryID := entry.hash()
+		entries[entryID] = entry
+		r.newEntries[entryID] = entry
+		delete(r.remove, "entries/"+entryID)
+		r.sb.addEntry(entryID, entry)
 		occupied[name] = true
 		r.Recovered = append(r.Recovered, name)
 		r.add("orphan blob", "blobs/"+id, "no valid entry refers to this blob", "recover as "+name)

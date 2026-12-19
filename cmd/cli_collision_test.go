@@ -22,10 +22,10 @@ func collisionShell(t *testing.T) (*archiveShell, *bytes.Buffer) {
 		newer.Path, newer.MTime = name, time.Unix(200, 0)
 		child := old
 		child.Path = name + "/child.txt"
-		s.sb.Entries[name] = map[string]interface{}{"v1": &old, "v2": &newer}
-		s.sb.Entries[child.Path] = map[string]interface{}{"v1": &child}
+		s.sb.Entries[name] = fs.Versions{"v1": &old, "v2": &newer}
+		s.sb.Entries[child.Path] = fs.Versions{"v1": &child}
 	}
-	s.sb.Entries["alias"] = map[string]interface{}{"v1": &fs.Symlink{Path: "alias", Target: "/a"}}
+	s.sb.Entries["alias"] = fs.Versions{"v1": &fs.Symlink{Path: "alias", Target: "/a"}}
 	s.nodes = archiveTree(s.sb)
 	return s, out
 }
@@ -119,7 +119,7 @@ func TestShellSymlinkDirectoryCollision(t *testing.T) {
 	s, out := collisionShell(t)
 	child := *s.sb.Entries["alpha.txt"]["v1"].(*fs.RegularFile)
 	child.Path = "alias/local.txt"
-	s.sb.Entries[child.Path] = map[string]interface{}{"v1": &child}
+	s.sb.Entries[child.Path] = fs.Versions{"v1": &child}
 	s.nodes = archiveTree(s.sb)
 	// The bare alias follows its target file; a slash selects its own inferred
 	// directory rather than the target's same-named directory.

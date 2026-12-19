@@ -54,7 +54,7 @@ func TestSameSecondChanges(t *testing.T) {
 					}
 					count += n
 					if i == 0 {
-						firstID = latestVersionID(sb.Entries["note"])
+						firstID, _ = sb.Entries["note"].Latest()
 					}
 					if n != 0 {
 						if err := sb.Write(); err != nil {

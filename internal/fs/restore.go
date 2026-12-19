@@ -4,13 +4,13 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	iofs "io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"golang.org/x/sys/unix"
+	"josvisser.nl/erwtensoep/internal/archiveformat"
 )
 
 // Restore extracts the newest versions matching patterns into outDir, without
@@ -22,7 +22,7 @@ func (sb *Superblock) Restore(patterns []string, outDir string) (int, error) {
 	}
 	selected := make(map[string]string, len(paths))
 	for _, name := range paths {
-		selected[name] = latestVersionID(sb.Entries[name])
+		selected[name], _ = sb.Entries[name].Latest()
 	}
 	return sb.RestoreVersions(selected, outDir)
 }
@@ -41,7 +41,7 @@ func (sb *Superblock) RestoreTargets(patterns []string) ([]string, error) {
 func validateRestorePaths(paths []string) error {
 	selected := make(map[string]bool, len(paths))
 	for _, name := range paths {
-		if name == "." || !iofs.ValidPath(name) || strings.ContainsRune(name, 0) {
+		if !archiveformat.ValidPath(name) {
 			return fmt.Errorf("invalid restore path %q", name)
 		}
 		selected[name] = true
@@ -98,8 +98,8 @@ func (sb *Superblock) RestoreVersions(selected map[string]string, outDir string)
 	paths := make([]string, 0, len(selected))
 	entries := make(map[string]Entry, len(selected))
 	for p, id := range selected {
-		entry, ok := sb.Entries[p][id].(Entry)
-		if !ok || entry.GetPath() != p {
+		entry := sb.Entries[p][id]
+		if entry == nil || entry.GetPath() != p {
 			return 0, fmt.Errorf("%s: invalid saved version %s", p, id)
 		}
 		switch entry.(type) {
@@ -137,25 +137,6 @@ func (sb *Superblock) RestoreVersions(selected map[string]string, outDir string)
 		}
 	}
 	return restored, nil
-}
-
-func latestVersionID(versions map[string]interface{}) string {
-	var (
-		maxEntry Entry
-		maxID    string
-	)
-
-	for id, v := range versions {
-		e, ok := v.(Entry)
-		if !ok {
-			continue
-		}
-		if maxEntry == nil || CompareVersions(e, id, maxEntry, maxID) > 0 {
-			maxEntry, maxID = e, id
-		}
-	}
-
-	return maxID
 }
 
 func normalizePattern(pattern string) string {
@@ -293,13 +274,13 @@ func (sb *Superblock) writeRestoredFile(file *os.File, dir int, rf *RegularFile)
 	if blob.ID != rf.BlobID || blob.size != rf.size {
 		return fmt.Errorf("inconsistent metadata for blob %s", rf.BlobID)
 	}
-	if err := checkBlockList(rf.BlobID, blob.Blocks); err != nil {
+	if err := archiveformat.CheckBlockList(rf.BlobID, blob.Blocks); err != nil {
 		return err
 	}
 	var written int64
 	for _, id := range blob.Blocks {
 		expected := sb.Blocks[id]
-		if expected == nil || expected.Size == 0 || expected.Size > BlockSize {
+		if expected == nil || expected.ID != id || archiveformat.CheckBlock(id, expected.Size) != nil {
 			return fmt.Errorf("invalid or missing block %s", id)
 		}
 		block, err := copyCheckedBlock(sb.storage, blobKey(sb.blocksDir, id), id, file)

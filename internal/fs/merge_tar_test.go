@@ -347,3 +347,23 @@ func TestBlobifyStreamingBlockBoundaries(t *testing.T) {
 		t.Fatal("short payload accepted")
 	}
 }
+
+func TestMergeTarRejectsMetadataThatCannotRoundTripAsJSON(t *testing.T) {
+	t.Parallel()
+	for _, bad := range []tarTestEntry{tarFile("bad\xff", "data"), tarLink("link", "bad\xff", tar.TypeSymlink)} {
+		// GNU tar allows arbitrary name and link bytes. JSON replaces invalid
+		// UTF-8, which would leave the saved entry with an incorrect hash.
+		bad.header.Format = tar.FormatGNU
+		filename := writeTestTar(t, ".tar", []tarTestEntry{tarFile("valid", "good"), bad})
+		for _, single := range []bool{false, true} {
+			sb, opts := newTarArchive(t)
+			opts.SinglePass = single
+			if n, _, err := sb.Merge(filename); err == nil || n != 0 || len(sb.Entries) != 0 {
+				t.Fatalf("single=%t: invalid metadata imported: %d changes, %v", single, n, err)
+			}
+			if objects := snapshotObjects(t, opts.Storage); len(objects) != 0 {
+				t.Fatalf("single=%t: failed import left %d objects", single, len(objects))
+			}
+		}
+	}
+}

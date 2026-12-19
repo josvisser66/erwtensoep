@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"hash/crc64"
 	"os"
+
+	"josvisser.nl/erwtensoep/internal/archiveformat"
 )
 
 type Symlink struct {
@@ -15,20 +17,6 @@ type Symlink struct {
 func (sl *Symlink) isEntry()                 {}
 func (sl *Symlink) GetFileStats() *FileStats { return &sl.FileStats }
 func (sl *Symlink) GetPath() string          { return sl.Path }
-
-func FromJsonSL(o map[string]interface{}) *Symlink {
-	target, ok := o["target"].(string)
-	if !ok {
-		return nil
-	}
-	path, ok := o["path"].(string)
-	if !ok {
-		return nil
-	}
-	sl := &Symlink{Path: path, Target: target}
-	sl.FileStats.FromJson(o)
-	return sl
-}
 
 func (sl *Symlink) hash() string {
 	h := crc64.New(crc64.MakeTable(crc64.ECMA))
@@ -46,6 +34,9 @@ func (sb *Superblock) mergeSymlink(fullPath string, info os.FileInfo, relativePa
 	target, err := os.Readlink(fullPath)
 	if err != nil {
 		return 0, err
+	}
+	if !archiveformat.ValidTarget(target) {
+		return 0, fmt.Errorf("invalid symlink target for %q", relativePath)
 	}
 	sl := &Symlink{
 		FileStats: newFileStats(info),
@@ -67,11 +58,6 @@ func (sb *Superblock) mergeSymlinkEntry(sl *Symlink) (int, error) {
 	if err := sb.jsonWrite(sb.entriesDir, h, sl); err != nil {
 		return 0, err
 	}
-	if entries == nil {
-		entries = make(map[string]interface{})
-		sb.Entries[sl.Path] = entries
-	}
-
-	entries[h] = sl
+	sb.addEntry(h, sl)
 	return 1, nil
 }

@@ -103,6 +103,12 @@ func TestReadOnlyLegacySuperblockFallback(t *testing.T) {
 	if err := b.DeleteBlob("superblock.json.gz"); err != nil {
 		t.Fatal(err)
 	}
+	if sb, err := GetSuperblock(f.opts); err == nil || sb != nil {
+		t.Fatal("writable open shadowed legacy index")
+	}
+	if report, err := CheckArchive(f.opts, nil); err == nil || report != nil {
+		t.Fatal("offered to replace a legacy index during repair")
+	}
 	opts := &Options{ArchiveDir: t.TempDir(), Storage: b, ReadOnly: true}
 	sb, err := GetSuperblock(opts)
 	if err != nil || len(sb.Entries["file"]) != 1 {
