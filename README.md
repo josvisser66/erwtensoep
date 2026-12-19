@@ -12,6 +12,24 @@ and replay additional workloads.
 - [Technical manual](docs/technical-manual.md): repository structure, archive
   format, implementation, storage, integrity checking, and development.
 
+## Backup and restore safety
+
+By default, `merge` reads regular files and compares their contents as well as
+their metadata. This catches same-size edits even when timestamps are preserved.
+For faster metadata-only checks use `--change-detection=precise` (nanoseconds)
+or `--change-detection=fast` (whole seconds). Both can miss content changes.
+Existing repositories open without migration. Use the updated binary for
+all writers and repairs once the repository contains same-second revisions.
+
+`restore` verifies each file in a temporary file before publishing it. The
+default `--overwrite=replace` replaces regular files and symlinks atomically.
+Use `--overwrite=skip` to keep existing paths or `--overwrite=error` to stop
+at the first conflict. Restore refuses to replace directories or follow
+symlinks in parent directories inside the output tree.
+
+For automated backups, check the [exit status](docs/user-manual.md#exit-status).
+A partial merge returns 2 and preserves successfully archived entries.
+
 ## Check your configuration
 
 Run `erwtensoep config` to validate `~/.erwtensoep.json` and inspect the

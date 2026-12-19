@@ -36,7 +36,6 @@ func archiveTree(sb *fs.Superblock) map[string]*archiveNode {
 	nodes := make(map[string]*archiveNode)
 	dirs := map[string]*archiveNode{"/": {path: "/"}}
 	for name, versions := range sb.Entries {
-		// Break equal-mtime ties by version ID, including zero/negative mtimes.
 		var newest fs.Entry
 		var newestID string
 		for id, value := range versions {
@@ -44,8 +43,7 @@ func archiveTree(sb *fs.Superblock) map[string]*archiveNode {
 			if !ok {
 				continue
 			}
-			if newest == nil || e.GetFileStats().MTime.After(newest.GetFileStats().MTime) ||
-				(e.GetFileStats().MTime.Equal(newest.GetFileStats().MTime) && id > newestID) {
+			if newest == nil || fs.CompareVersions(e, id, newest, newestID) > 0 {
 				newest, newestID = e, id
 			}
 		}

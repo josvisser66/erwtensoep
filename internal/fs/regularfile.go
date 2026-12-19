@@ -1,21 +1,22 @@
 package fs
 
 import (
-	"errors"
 	"fmt"
-	"github.com/dustin/go-humanize"
 	"hash/crc64"
 	"io"
-	"josvisser.nl/erwtensoep/internal/utils"
 	"os"
 	"strings"
 	"sync"
+
+	"github.com/dustin/go-humanize"
+	"josvisser.nl/erwtensoep/internal/utils"
 )
 
 type RegularFile struct {
 	FileStats
-	Path   string `json:"path"`
-	BlobID string `json:"blob_id"`
+	Path     string `json:"path"`
+	BlobID   string `json:"blob_id"`
+	Revision uint32 `json:"revision,omitempty"`
 }
 
 // Buffer pool for block reads; protects shared reuse across concurrent merges.
@@ -62,6 +63,13 @@ func FromJsonRF(o map[string]interface{}) *RegularFile {
 		return nil
 	}
 	rf := &RegularFile{Path: path, BlobID: blobID}
+	if value, exists := o["revision"]; exists {
+		n, ok := value.(float64)
+		if !ok || n != float64(uint32(n)) {
+			return nil
+		}
+		rf.Revision = uint32(n)
+	}
 	rf.FileStats.FromJson(o)
 	return rf
 }
@@ -80,10 +88,14 @@ func (rf *RegularFile) blobifyReader(sb *Superblock, source io.Reader) (*Blob, e
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := sb.Blobs[blob.ID]; !ok {
-		sb.Blobs[blob.ID] = blob
+	if known := sb.Blobs[blob.ID]; known != nil {
+		return known, nil
 	}
-	return blob, sb.jsonWrite(sb.blobsDir, blob.ID, blob)
+	if err := sb.jsonWrite(sb.blobsDir, blob.ID, blob); err != nil {
+		return nil, err
+	}
+	sb.Blobs[blob.ID] = blob
+	return blob, nil
 }
 
 func (sb *Superblock) storeBlock(id string, data []byte) error {
@@ -126,7 +138,7 @@ func (rf *RegularFile) readBlob(sb *Superblock, source io.Reader, store func(str
 
 	for {
 		if sb.sigReceived.Load() {
-			return nil, errors.New("signal received")
+			return nil, ErrInterrupted
 		}
 		fmt.Printf("%-12s\r", strings.ReplaceAll(humanize.Bytes(uint64(countBytesRead)), "kB", "KB"))
 		n, err := io.ReadFull(source, buf)
@@ -166,10 +178,11 @@ func (rf *RegularFile) hash() string {
 	h.Write([]byte(rf.Path))
 	rf.FileStats.hash(h)
 
-	// Note: BlobID is not part of the hash because that would
-	// mean that we would have to read the entire file just
-	// to see if it is in the map.
-
+	// Keep original IDs byte-for-byte for existing entries. Only versions
+	// that need to disambiguate metadata include a revision and content ID.
+	if rf.Revision > 0 {
+		fmt.Fprintf(h, "\x00revision:%d:%d:%d:%s", rf.Revision, rf.MTime.Unix(), rf.MTime.Nanosecond(), rf.BlobID)
+	}
 	return fmt.Sprintf("%016x", h.Sum64())
 }
 
@@ -190,24 +203,26 @@ func (sb *Superblock) mergeRegularEntry(rf *RegularFile, readBlob func() (*Blob,
 	if !sb.inSizeRange(rf) {
 		return 0, nil
 	}
+	if !sb.checkContent() {
+		if known, err := sb.resolveFileVersion(rf, nil); err != nil || known {
+			return 0, err
+		}
+	}
+	blob, err := readBlob()
+	if err != nil {
+		return 0, err
+	}
+	rf.BlobID = blob.ID
+	if sb.checkContent() {
+		if known, err := sb.resolveFileVersion(rf, nil); err != nil || known {
+			return 0, err
+		}
+	}
 	ID := rf.hash()
 	versions := sb.Entries[rf.Path]
-	if existing, ok := versions[ID].(*RegularFile); ok {
-		// File exists, and _this_ version exists.
-		// We assume that if the mtime did not change, the content did not change either.
-		// TODO: Make this an option to override this behavior so that we
-		// can rewrite the entire archive.
-		rf.BlobID = existing.BlobID
-		return 0, nil
+	if versions[ID] != nil {
+		return 0, fmt.Errorf("conflicting version ID %s for %q", ID, rf.Path)
 	}
-
-	// New version.
-	if blob, err := readBlob(); err != nil {
-		return 0, err
-	} else {
-		rf.BlobID = blob.ID
-	}
-
 	if err := sb.jsonWrite(sb.entriesDir, ID, rf); err != nil {
 		return 0, err
 	}

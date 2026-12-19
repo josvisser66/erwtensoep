@@ -84,7 +84,7 @@ func (t *tarImport) finish(members []*tarMember) (int, error) {
 	for _, links := range []bool{false, true} {
 		for _, member := range members {
 			if sb.sigReceived.Load() {
-				return 0, errors.New("merge interrupted")
+				return 0, ErrInterrupted
 			}
 			if !member.include || (member.header.Typeflag == tar.TypeLink) != links {
 				continue
@@ -100,7 +100,7 @@ func (t *tarImport) finish(members []*tarMember) (int, error) {
 		return 0, err
 	}
 	if sb.sigReceived.Load() {
-		return 0, errors.New("merge interrupted")
+		return 0, ErrInterrupted
 	}
 
 	// Only now can a checkpoint or the command's final index write include
@@ -129,6 +129,9 @@ func (t *tarImport) addMember(member *tarMember) (int, error) {
 		if member.target != nil {
 			file.BlobID = member.target.file.BlobID
 		}
+		if known, err := t.dst.resolveFileVersion(file, t.added.Entries[name]); known || err != nil {
+			return 0, err
+		}
 		entry = file
 	case h.Typeflag == tar.TypeSymlink:
 		entry = &Symlink{Path: name, Target: h.Linkname, FileStats: tarStats(h)}
@@ -140,13 +143,9 @@ func (t *tarImport) addMember(member *tarMember) (int, error) {
 	}
 
 	id := entry.hash()
-	old := t.dst.Entries[name][id]
-	if old == nil {
-		old = t.added.Entries[name][id]
-	}
-	if old != nil {
-		if file, ok := old.(*RegularFile); ok && member.file != nil {
-			member.file.BlobID = file.BlobID
+	if t.dst.Entries[name][id] != nil || t.added.Entries[name][id] != nil {
+		if member.file != nil {
+			return 0, fmt.Errorf("conflicting version ID %s", id)
 		}
 		return 0, nil
 	}

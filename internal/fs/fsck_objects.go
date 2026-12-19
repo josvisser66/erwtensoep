@@ -93,10 +93,16 @@ func validArchiveHash(id string) bool {
 }
 
 func readCheckedBlock(backend storage.Backend, key, id string) (*Block, error) {
+	return copyCheckedBlock(backend, key, id, io.Discard)
+}
+
+// Stream at most one block into a private restore file while validating it.
+// The caller publishes the file only after all its blocks have passed.
+func copyCheckedBlock(backend storage.Backend, key, id string, dst io.Writer) (*Block, error) {
 	block := &Block{ID: id}
 	err := readCheckedObject(backend, key, true, func(r io.Reader) error {
 		h := crc64.New(crc64.MakeTable(crc64.ECMA))
-		n, err := io.Copy(h, io.LimitReader(r, BlockSize+1))
+		n, err := io.Copy(io.MultiWriter(h, dst), io.LimitReader(r, BlockSize+1))
 		if err != nil {
 			return err
 		}
@@ -134,17 +140,25 @@ func parseCheckedBlob(raw json.RawMessage, id string) (*Blob, error) {
 		return nil, fmt.Errorf("invalid blob size %q", blob.Size)
 	}
 	blob.size = n
+	if err := checkBlockList(id, blob.Blocks); err != nil {
+		return nil, err
+	}
+	return &blob, nil
+}
+
+// Check the identity and order of the blocks before reading their payloads.
+func checkBlockList(id string, blocks []string) error {
 	h := crc64.New(crc64.MakeTable(crc64.ECMA))
-	for _, blockID := range blob.Blocks {
+	for _, blockID := range blocks {
 		if !validArchiveHash(blockID) {
-			return nil, fmt.Errorf("invalid block ID %q", blockID)
+			return fmt.Errorf("invalid block ID %q", blockID)
 		}
 		_, _ = io.WriteString(h, blockID)
 	}
 	if actual := fmt.Sprintf("%016x", h.Sum64()); actual != id {
-		return nil, fmt.Errorf("block-list hash is %s, expected %s", actual, id)
+		return fmt.Errorf("block-list hash is %s, expected %s", actual, id)
 	}
-	return &blob, nil
+	return nil
 }
 
 func parseCheckedEntry(raw json.RawMessage, id string) (Entry, error) {

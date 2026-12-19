@@ -46,33 +46,35 @@ func (aliases repositoryAliases) resolve(location string) (namedRepository, erro
 }
 
 type config struct {
-	ArchiveDir     *string `json:"archive-dir"`
-	StorageBackend *string `json:"storage-backend"`
-	EndpointURL    *string `json:"endpoint_url"`
-	Region         *string `json:"region"`
-	MinSize        *int64  `json:"min-size"`
-	MaxSize        *int64  `json:"max-size"`
-	DryRun         *bool   `json:"dry-run"`
-	CopyBlocks     *bool   `json:"copy_blocks"`
-	ReadOnly       *bool   `json:"read-only"`
-	TarPrefix      *string `json:"tar-prefix"`
-	SBThreshold    *int64  `json:"sb-write-threshold"`
-	OutputDir      *string `json:"output-dir"`
-	Shallow        *bool   `json:"shallow"`
-	Merge          *config `json:"merge"`
-	MergeRepo      *config `json:"merge_repo"`
-	Ls             *config `json:"ls"`
-	Cli            *config `json:"cli"`
-	MC             *config `json:"mc"`
-	Rm             *config `json:"rm"`
-	Restore        *config `json:"restore"`
-	Verify         *config `json:"verify"`
-	Compare        *config `json:"compare"`
-	Fsck           *config `json:"fsck"`
-	Stats          *config `json:"stats"`
-	Rebuild        *config `json:"rebuild"`
-	Hello          *config `json:"hello"`
-	Recipe         *config `json:"recipe"`
+	ArchiveDir      *string `json:"archive-dir"`
+	StorageBackend  *string `json:"storage-backend"`
+	EndpointURL     *string `json:"endpoint_url"`
+	Region          *string `json:"region"`
+	ChangeDetection *string `json:"change-detection"`
+	Overwrite       *string `json:"overwrite"`
+	MinSize         *int64  `json:"min-size"`
+	MaxSize         *int64  `json:"max-size"`
+	DryRun          *bool   `json:"dry-run"`
+	CopyBlocks      *bool   `json:"copy_blocks"`
+	ReadOnly        *bool   `json:"read-only"`
+	TarPrefix       *string `json:"tar-prefix"`
+	SBThreshold     *int64  `json:"sb-write-threshold"`
+	OutputDir       *string `json:"output-dir"`
+	Shallow         *bool   `json:"shallow"`
+	Merge           *config `json:"merge"`
+	MergeRepo       *config `json:"merge_repo"`
+	Ls              *config `json:"ls"`
+	Cli             *config `json:"cli"`
+	MC              *config `json:"mc"`
+	Rm              *config `json:"rm"`
+	Restore         *config `json:"restore"`
+	Verify          *config `json:"verify"`
+	Compare         *config `json:"compare"`
+	Fsck            *config `json:"fsck"`
+	Stats           *config `json:"stats"`
+	Rebuild         *config `json:"rebuild"`
+	Hello           *config `json:"hello"`
+	Recipe          *config `json:"recipe"`
 
 	Repositories  repositoryAliases                `json:"repositories"`
 	S3Buckets     map[string]storage.S3Bucket      `json:"s3-buckets"`
@@ -194,6 +196,8 @@ func (cfg *config) values() map[string]any {
 	addValue(v, "storage-backend", cfg.StorageBackend)
 	addValue(v, "endpoint_url", cfg.EndpointURL)
 	addValue(v, "region", cfg.Region)
+	addValue(v, "change-detection", cfg.ChangeDetection)
+	addValue(v, "overwrite", cfg.Overwrite)
 	addValue(v, "min-size", cfg.MinSize)
 	addValue(v, "max-size", cfg.MaxSize)
 	addValue(v, "dry-run", cfg.DryRun)

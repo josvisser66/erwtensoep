@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"josvisser.nl/erwtensoep/internal/fs"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
@@ -29,6 +31,17 @@ var rootCmd = &cobra.Command{
 		aliases, err := applyConfig(cmd)
 		if err != nil {
 			return err
+		}
+		// Reject invalid policies before opening or creating a repository.
+		switch cmd.Name() {
+		case "merge":
+			if err := fs.ValidateChangeDetection(options.ChangeDetection); err != nil {
+				return err
+			}
+		case "restore":
+			if err := fs.ValidateOverwrite(options.Overwrite); err != nil {
+				return err
+			}
 		}
 		if !requireArchive(cmd) {
 			return nil
@@ -126,9 +139,33 @@ func checkRepositoryAccess(cmd *cobra.Command, loc storage.RepositoryLocation) e
 	return nil
 }
 
+var (
+	errPartial        = errors.New("operation incomplete")
+	errArchivesDiffer = errors.New("archives differ")
+	errSaveFailed     = errors.New("could not save the repository index")
+)
+
+// Keep exit status independent of human-readable error text and wrapping.
+func exitCode(err error) int {
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, errSaveFailed):
+		return 1
+	case errors.Is(err, fs.ErrInterrupted):
+		return 130
+	case errors.Is(err, errPartial):
+		return 2
+	case errors.Is(err, errArchivesDiffer), errors.Is(err, errFSCKUnrepaired), errors.Is(err, fs.ErrVerification):
+		return 3
+	default:
+		return 1
+	}
+}
+
 func main() {
 	// Execute the CLI root command.
 	if err := rootCmd.Execute(); err != nil {
-		os.Exit(1)
+		os.Exit(exitCode(err))
 	}
 }

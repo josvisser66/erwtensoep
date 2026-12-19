@@ -59,11 +59,7 @@ func sortedArchiveVersions(saved map[string]interface{}) ([]archiveVersion, erro
 	}
 	sort.Slice(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]
-		at, bt := a.entry.GetFileStats().MTime, b.entry.GetFileStats().MTime
-		if at.Equal(bt) {
-			return a.id > b.id // Match archiveTree's newest-version tie break.
-		}
-		return at.After(bt)
+		return fs.CompareVersions(a.entry, a.id, b.entry, b.id) > 0
 	})
 	return rows, nil
 }

@@ -160,17 +160,16 @@ paths, so empty directories and original directory metadata are absent. Sockets,
 pipes, and device files are skipped. Hard links are stored as file entries and
 may share data, but are not restored as hard links.
 
-Merge adds versions; it does not mirror deletions from the source. Removing a
-source file does not remove it from the archive. Files whose identifying
-metadata has not changed are skipped without rereading their contents. In
-particular, changing content while preserving size and modification time can
-make a change go undetected.
+Merge adds versions and keeps older ones even if you delete a source file.
+By default, it rereads regular files and compares both metadata and contents.
+See [change detection](#change-detection) for faster metadata-only modes.
 
 Directory browsing shows the version with the greatest saved modification
 time, not the time of the merge. `cat`, `more`, `du`, `restore`, and `ls` with
 explicit file operands offer a numbered list when a file has multiple versions.
 Choose one number, Enter to skip the file, or `q` to cancel the command. Versions
-are sorted newest first, with equal times ordered by version ID descending.
+are sorted newest first. Ties use the highest saved revision, then the highest
+version ID.
 Use `--latest` on these commands to use the newest versions without prompting.
 Single-version files need no selection. Choices last only for that command;
 `versions FILE` displays all saved metadata without making a choice.
@@ -288,9 +287,8 @@ The second and third examples conflict if both `parent/a` and
 operand's own path; it does not discard conflicting files deeper in the tree.
 Narrow the selection, or restore the file and directory into separate output
 directories as shown above. Repeating the same file operand is harmless.
-`--latest` does not override a conflict. Do not restore both objects into the
-same destination in separate runs: restoring the file can replace an existing
-directory there. Top-level restore globs match whole archive paths; `*` does
+`--latest` does not override a conflict. Restore refuses to replace an
+existing directory with a file, even in a separate run. Top-level restore globs match whole archive paths; `*` does
 not cross `/`, and globs should be quoted in your host shell.
 
 ### Removing a collision with top-level `rm`
@@ -352,9 +350,46 @@ Run the same merge again to add changed or new files:
 erwtensoep -a "$HOME/archives/work" merge "$HOME/backup-source"
 ```
 
-The result reports changes and processing errors. Review those counts: some
-per-file failures are reported in the summary without making the process exit
-nonzero. Permission-denied source directories may also be skipped.
+The result reports changes and processing errors. A partial merge saves
+completed files and exits with status 2. An unreadable file, unreadable
+directory or unreadable exclusion file counts as a failure. If erwtensoep
+cannot read the exclusion rules it skips that directory and its descendants.
+
+### Change detection
+
+```sh
+erwtensoep -a "$HOME/archives/work" merge --change-detection=precise "$HOME/backup-source"
+```
+
+| Mode | How a regular file matches a saved version |
+| --- | --- |
+| `content` (default) | Match the full modification time, other metadata and the blob ID calculated from the file contents. This rereads unchanged files. |
+| `precise` | Match metadata including the modification time down to nanoseconds. Preserving that timestamp can hide a same-size edit. |
+| `fast` | Match metadata using whole seconds, as in earlier releases. Two same-size edits within one second can appear identical. |
+
+All three modes check the path, size, permissions, owner and group. A tar
+may record timestamps only to whole seconds. Use `content` to detect edits
+even in that case. Tar streams still have to be consumed in metadata modes,
+and single-pass imports can stage data before the final selection.
+
+Existing versions keep their IDs. New versions that share the old metadata
+ID or have identical timestamps can carry an additional revision number.
+Use the updated program for all writers, verification and repair tools on
+repositories with these versions. Older releases cannot validate revised
+entry IDs. No conversion of existing files is needed.
+
+### Exit status
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success, including an unchanged merge or an explicitly skipped restore. |
+| 1 | Fatal error, such as an invalid option, missing input or failed final index save. |
+| 2 | Incomplete operation. A merge reported processing errors, or a merge or restore failed after completing earlier work. |
+| 3 | `compare` found differences, `verify` found integrity issues or `fsck` left discrepancies unrepaired. |
+| 130 | Interrupted merge or keyboard interrupt. |
+
+Check the exit status even if some files were saved. A failed final index
+save takes precedence over a partial result.
 
 ### Use S3-compatible storage
 
@@ -806,13 +841,22 @@ versions without questions, add `--latest`:
 erwtensoep -a "$HOME/archives/work" restore --latest -o "$HOME/restored-work" documents
 ```
 
-Restore replaces existing output paths without confirmation, including removing
-an existing directory at a selected file path. Regular-file permission bits and
-modification times are reapplied on a best-effort basis; ownership, ACLs,
-extended attributes, and directory metadata are not restored. Symlinks are
-recreated with their saved target text, including absolute targets. Use a fresh
-output tree, and inspect symlinks before restoring descendants through them;
-restore does not provide the CLI's archive-only path resolution.
+Restore verifies each regular file's block IDs and lengths, sets permissions
+and modification time, and flushes and closes the temporary file before
+publishing it. If reading or writing fails, the old destination stays intact.
+This guarantee applies per file. Files already restored remain in place.
+
+| Existing path policy | Behavior |
+| --- | --- |
+| `--overwrite=replace` (default) | Atomically replace an existing regular file or symlink. Refuse to replace a directory or special file. |
+| `--overwrite=skip` | Leave existing paths unchanged and continue. |
+| `--overwrite=error` | Stop on the first existing path. |
+
+The output directory itself and the parent directories below it must not
+be symlinks. Existing links at the final path are replaced as links. Restored
+symlinks retain their literal targets, which can point outside the output
+directory. Inspect them before following them. Ownership, ACLs, extended
+attributes and original directory metadata are not restored.
 
 ### Measure sharing and compression
 
@@ -940,7 +984,9 @@ command sections are `merge`, `merge_repo`, `ls`, `cli`, `mc`, `rm`, `restore`, 
 Use the top-level [`repositories` map](#named-repositories) to define names.
 The other settings are `archive-dir`, `storage-backend`, `read-only`, `tar-prefix`,
 `endpoint_url`, `region`, `s3-buckets`, legacy `s3-credentials`, `min-size`, `max-size`,
-`dry-run`, `copy_blocks`, `sb-write-threshold`, `output-dir`, and `shallow`. JSON sizes are
+`dry-run`, `change-detection`, `copy_blocks`, `sb-write-threshold`, `output-dir`,
+`overwrite` and `shallow`. Set `change-detection` in the `merge` section and
+`overwrite` in the `restore` section. JSON sizes are
 integer byte counts. Repository addresses use the same name, URL and bare-path rules
 as `-a`. Paths in JSON are literal. Only `access-key` and `secret-key` in the
 [S3 bucket settings](#configure-s3-by-bucket) support
@@ -1034,13 +1080,14 @@ credentials](#use-default-credentials).
 
 Add files and symlinks from one or more source directories or the contents of
 explicit `.tar`, `.tar.gz`, and `.tgz` files. Print a `WARNING` for every tar
-source to explain that its contents will be imported. New metadata versions are
-retained alongside earlier ones; matching metadata is skipped. Source paths are
+source to explain that its contents will be imported. New versions are
+retained alongside earlier ones. Source paths are
 local host paths. At least one source is required; ordinary standalone files
 are not accepted as sources. See [tar imports](#import-files-from-tar-archives).
 
 | Option | Default | Meaning |
 | --- | --- | --- |
+| `--change-detection MODE` | `content` | Use `content`, `precise` or `fast`. See [change detection](#change-detection). |
 | `--min-size BYTES` | `0` | Smallest regular file to include. |
 | `--max-size BYTES` | `9223372036854775807` | Largest regular file to include. |
 | `--dry-run` | `false` | Process without writing archive objects or the index. |
@@ -1204,8 +1251,9 @@ archive-relative paths and do not cross `/`. Selecting both a file and any of
 its descendants fails before prompting or writing output. See
 [files and directories with the same name](#files-and-directories-with-the-same-name).
 Choices are collected before any files are written; Enter skips a file and `q`
-or unanswered EOF cancels the operation. There is no overwrite prompt or
-dry-run flag.
+or unanswered EOF cancels the operation. Choose `--overwrite=replace`,
+`--overwrite=skip` or `--overwrite=error` to handle existing destinations.
+The default is `replace`. There is no overwrite prompt or dry-run flag.
 See the [restore task](#restore-selected-files-or-directories).
 
 ### `rm PATTERN...`
@@ -1519,7 +1567,7 @@ erwtensoep:/documents/ versions -hr "meeting notes.txt"
 Each row shows the entry's version ID, saved modification time (including
 timezone and fractional seconds when present), logical size in bytes,
 permissions, and archive path. Versions appear newest modification time first;
-equal timestamps are ordered by version ID descending, matching the CLI's
+equal timestamps are ordered by descending revision and then version ID, matching the CLI's
 latest-version selection. These are source-file modification times, not the
 time the file was backed up. Versions with shared contents still get separate
 rows.
@@ -1645,7 +1693,7 @@ moves to its nearest surviving ancestor.
 | S3 removal does not reduce provider usage | Check retained object versions and lifecycle/retention settings; erwtensoep removes current objects, not historical provider versions. |
 | Files appear under unexpected paths | Source roots are stripped during merge; multiple sources share one namespace. |
 | A tar source expands instead of being stored as a file | Explicit `.tar`, `.tar.gz`, and `.tgz` sources import their members and print a warning. Merge the containing directory to store the tar file itself. |
-| An updated file was skipped | Merge identifies versions from metadata. Check size and modification time. |
+| An updated file was skipped | Check the selected mode and exclusions. Use `merge --change-detection=content` for same-size edits with preserved timestamps. |
 | A glob matches too little | Top-level patterns match whole paths and `*` does not cross `/`; use a trailing `/` to select a subtree with `rm` or `restore`. |
 | `ls -l` fails | Start `cli` for Unix-style listing flags; top-level `ls` has fixed output. |
 | `du` and `stats` differ | CLI `du` measures selected logical file versions; `stats` measures all versions and sharing/compression stages. |

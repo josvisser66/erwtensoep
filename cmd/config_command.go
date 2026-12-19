@@ -72,11 +72,13 @@ func configDefaults(command string) map[string]any {
 	}
 	switch command {
 	case "merge":
+		v["change-detection"] = options.ChangeDetection
 		v["min-size"], v["max-size"] = options.MinSize, options.MaxSize
 		v["dry-run"], v["sb-write-threshold"] = options.DryRun, options.SuperblockWriteThreshold
 	case "merge_repo":
 		v["copy_blocks"], v["dry-run"] = false, options.DryRun
 	case "restore":
+		v["overwrite"] = options.Overwrite
 		v["output-dir"] = outputDir
 	case "verify", "compare":
 		v["shallow"] = false

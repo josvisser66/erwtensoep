@@ -257,10 +257,16 @@ then little-endian `uint32` mode and little-endian `uint32(mtime.Unix())`.
 Strings are not length-prefixed. Stored times can have nanoseconds, but the
 hash uses seconds and truncates the Unix time to 32 bits.
 
-The regular-file entry hash intentionally excludes `blob_id`. Merge can decide
-that a version already exists from metadata alone, without reading its content.
-This also means content changes with identical hashed metadata are missed, and
-changes within one timestamp second can collide at the entry-identity level.
+The original regular-file entry ID excludes `blob_id`. Version records
+without a `revision` field retain this ID. When a new regular-file version
+shares its metadata within the same second or ties an exact modification time,
+`resolveFileVersion` allocates the next revision for that path from matching
+records, including pending single-pass members. For a positive revision, the
+ID also hashes a NUL byte followed by `revision:R:S:N:B`, where R is the
+decimal revision, S the full Unix seconds, N the fractional nanoseconds and B
+the blob ID. The optional JSON field is an unsigned 32-bit integer. Use an
+updated reader for these entries, especially before repair or rebuilding.
+Existing IDs and block and blob formats stay unchanged.
 
 Block sharing assumes equal CRC64 IDs identify equal data; there is no
 secondary cryptographic digest or content comparison on an existing ID. CRC64
@@ -494,19 +500,25 @@ completed entries even when a later source returns an error. The recursive walke
    skips sockets, named pipes, and device files.
 4. Computes a relative path and `FileStats`. Regular files outside inclusive
    size limits are skipped.
-5. Calculates the entry hash. An existing hash skips the regular-file content
-   read; otherwise the file is read through a reusable 1 MiB buffer.
-6. Hashes each chunk, reuses known blocks, and writes missing compressed blocks.
-   It hashes the ordered block IDs into a blob ID, writes the blob descriptor,
-   then writes the entry record and updates the in-memory index.
+5. Applies the change-detection policy. `fast` compares metadata at whole
+   seconds and `precise` uses full timestamps. Both can skip reading an
+   unchanged directory file. The default `content` mode reads all eligible
+   files and requires matching metadata and blob ID to reuse a version.
+6. Hashes each chunk, reuses known blocks and writes missing compressed
+   blocks and blob descriptors. New versions receive an entry descriptor
+   and an index record.
 
-Both source kinds share `mergeRegularEntry` and `mergeSymlinkEntry` for metadata
-version checks and entry writes. `blobifyReader` reads an `io.Reader` with
-`io.ReadFull`, giving fixed 1 MiB block boundaries plus a final partial block.
-This makes blob IDs independent of gzip/tar reader chunk sizes and preserves
-sharing with directory imports. The total payload length must match the saved
-file size before a blob descriptor is accepted. File contents remain streamed;
-only block buffers and metadata are held in memory.
+Both tar modes and directory imports share `resolveFileVersion`.
+`readBlob` uses `io.ReadFull` to give fixed 1 MiB block boundaries plus a
+final partial block. This makes blob IDs independent of gzip/tar reader
+chunk sizes. The total length must match the saved file size before a
+blob descriptor is accepted. File contents remain streamed.
+
+An unreadable directory or exclusion file skips the affected subtree and
+counts as a processing failure. The command saves completed work and returns
+status 2 on partial success. Failure to save the final index returns 1.
+`exitCode` maps wrapped errors to statuses, including 3 for detected
+discrepancies and 130 for an interrupted merge.
 
 ### Tar sources
 
@@ -529,8 +541,8 @@ regular members; missing targets, cycles, and targets of other types are errors
 for included links. After the full stream validates, inherited exclusion rules
 are evaluated independently of header order. The last regular `.erwtensoep`
 member at a directory determines its rules. Needed payloads include data for
-included hard links whose target path is excluded. Already-saved aliases do not
-cause excluded target data to be written unnecessarily.
+included hard links whose target path is excluded. Content detection reads the target even for an existing alias so changes
+with preserved timestamps are detected.
 
 The default second pass checks that headers still match the first pass and streams
 needed regular members into the ordinary block/blob pipeline. Tar metadata uses
@@ -598,8 +610,8 @@ can start with a missing index.
 
 The merge plans a union of saved versions before writing. Versions with
 the same ID must agree on path, type, hashed metadata and blob ID or link
-target. It retains the destination timestamp when just the fractional
-seconds differ. The plan checks missing blobs and their blocks for conflicts
+target. For legacy entry IDs it retains the destination timestamp when
+only the fractional seconds differ and the content matches. The plan checks missing blobs and their blocks for conflicts
 before processing versions in path order, newest first within a path.
 The progress callback announces each version before its first block transfer
 or descriptor write. This includes symlinks and versions with no new blocks.
@@ -644,13 +656,13 @@ loading a whole archived file in memory. Fully consumed blocks receive gzip
 validation, but this reader does not recompute CRC64 IDs as fsck does.
 
 The CLI builds an `archiveTree` snapshot from the latest entry per path. Equal
-modification times are broken deterministically by entry ID. It
+modification times are ordered by revision and then by entry ID. It
 synthesizes parent directories while retaining any file entry at the same path.
 Bare lookup keys prefer file entries; slash-suffixed keys select directories,
 and bare directory aliases exist where there is no file. Each parent has both
 children when a collision exists. Traversal and directory-only operations use
 the directory node; final bare file operands use the entry node. Top-level listing and
-restore use the same time/ID ordering, including zero and negative timestamps.
+restore use the same time/revision/ID ordering, including zero and negative timestamps.
 Both top-level and interactive `ls` append `(N versions)` when a displayed
 entry's path has multiple saved versions. Interactive listings use the exact
 entry path to count versions, including a symlink's own history, and omit the
@@ -729,15 +741,22 @@ checking adjacent sorted names alone would miss intervening siblings such as
 for library callers before writing any output. The command collects one
 version ID per path, then calls `RestoreVersions` with exact path/ID pairs.
 `RestoreVersions` validates every selection before touching output files, sorts
-paths, and writes under the output directory. The library's existing `Restore`
-API remains noninteractive and selects newest versions with deterministic ID
-tie-breaking. Regular files are rebuilt
-by decompressing blocks in order. Existing selected paths are removed first;
-parent directories are created as needed. Permissions and timestamps are
-reapplied with errors ignored. Symlinks retain their literal targets. Ownership,
-ACLs, extended attributes, and original directory metadata are not restored.
-Restore uses host filesystem paths and does not reuse the CLI's virtual path
-resolver or enforce a symlink-safe output boundary.
+paths, and writes under the output directory. The noninteractive `Restore`
+API selects the newest version using the same ordering as the CLI.
+
+Restore validates relative paths before writing. It opens the output directory
+and walks parents with descriptor-relative `openat` and `O_NOFOLLOW`.
+Regular files are created under exclusive temporary names in the destination
+directory. Restore checks the ordered block list against the blob ID. The
+same bounded block reader used by fsck verifies the gzip stream, size and
+CRC64 ID of each block. Restore checks the total length,
+applies permissions and timestamps, syncs and closes the file. Symlinks are
+created under temporary names with their literal targets.
+`replace` uses `renameat` to replace a file or link atomically. `skip` and
+`error` use `linkat` to avoid overwriting a name created during the restore.
+Failures remove the temporary name. Each publication is independent.
+Ownership, ACLs, extended attributes and original directory metadata are
+outside the restore format.
 
 ## Removal and reference tracking
 
@@ -959,8 +978,8 @@ validation and repair path.
 - Checksums detect accidental changes within their limits; they do not
   authenticate a hostile archive. Gzip is not encryption.
 - Source files can change during ingestion; metadata and block reads are not
-  captured from a filesystem snapshot. Preserved or subsecond modification
-  times can defeat metadata-based change detection.
+  captured from a filesystem snapshot. Preserved modification times can
+  defeat the optional metadata-only modes.
 - Versions are per path, not named backup snapshots. “Latest” follows file
   modification time. The command's numbered chooser supports older versions;
   there is no date or version-ID command-line flag.
@@ -969,8 +988,8 @@ validation and repair path.
   restore does not apply ownership.
 - Normal key validation rejects absolute and parent-traversal keys but does
   not establish a general symlink-safe host filesystem boundary. Fsck's
-  inventory/invalid-object removal has explicit no-follow checks; normal
-  operations and restore should not be treated as sandboxing untrusted trees.
+  inventory and restore use explicit no-follow checks. Restored symlinks
+  still contain the original target text and may point outside the tree.
 - Unix-specific `Stat_t`, `flock`, and `rmdir` usage requires platform work for
   a Windows port. Generating a PowerShell completion script is not a guarantee
   that the executable builds on Windows.
@@ -1024,6 +1043,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | `internal/storage/*_test.go` | Backend contracts, fan-out layout, size fallback, pruning, no-follow inventory. |
 | `internal/storage/s3_test.go`, `internal/fs/s3_test.go`, `cmd/s3_test.go` | Endpoint/region/credential configuration, signed HTTP requests, pagination, prefix isolation, errors, full S3 command flow, corruption repair, orphan recovery. |
 | `cmd/cli*_test.go` | Navigation, globs/quoting, listings and saved versions, pager, completion, history persistence, removal, and same-name file/directory selection. |
+| `cmd/backup_safety_test.go`, `internal/fs/restore_atomic_test.go`, `internal/fs/versions_test.go` | Partial backup exit codes, atomic publication, overwrite policies, failed reads, symlink containment, same-second and preserved-time changes, revision persistence and hard links. |
 | `internal/fs/restore_collision_test.go`, `cmd/restore_collision_test.go` | Exact file versus directory restore, nested collisions, symlink ancestors, and rejection before prompts or output mutation. |
 | `cmd/version_selection_test.go` | Selected-version reads, size totals, restoration/listing, symlinks, skipped paths, cancellation, input/output errors, latest flags, and pager input boundaries. |
 | `cmd/integration_test.go` | Actual executable behavior and persistence across invocations. |

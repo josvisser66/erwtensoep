@@ -3,15 +3,18 @@ package fs
 import (
 	"errors"
 	"fmt"
-	"github.com/dustin/go-humanize"
-	"josvisser.nl/erwtensoep/internal/utils"
 	"os"
 	"os/signal"
 	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/dustin/go-humanize"
+	"josvisser.nl/erwtensoep/internal/utils"
 )
+
+var ErrInterrupted = errors.New("merge interrupted")
 
 func (sb *Superblock) merge(fullPath string, info os.FileInfo) (int, error) {
 	if info == nil {
@@ -68,7 +71,7 @@ func readIgnorePatterns(fullPath string, prev *ignorePatterns) (*ignorePatterns,
 	filename := path.Join(fullPath, ".erwtensoep")
 	data, err := os.ReadFile(filename)
 	if err != nil {
-		if os.IsNotExist(err) || os.IsPermission(err) {
+		if os.IsNotExist(err) {
 			return ip, nil
 		}
 		return nil, err
@@ -90,7 +93,9 @@ func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int,
 
 	ip, err = readIgnorePatterns(fullPath, ip)
 	if err != nil {
-		return
+		// An unreadable rules file must never cause excluded files to leak.
+		fmt.Fprintf(os.Stderr, "Skipping %s: %v\n", fullPath, err)
+		return 0, 1, nil
 	}
 
 	var de []os.DirEntry
@@ -98,14 +103,15 @@ func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int,
 	de, err = os.ReadDir(fullPath)
 	if err != nil {
 		if os.IsPermission(err) {
-			err = nil
+			fmt.Fprintf(os.Stderr, "Skipping %s: %v\n", fullPath, err)
+			return 0, 1, nil
 		}
 		return
 	}
 
 	for _, e := range de {
 		if sb.sigReceived.Load() {
-			return
+			return changes, errors, ErrInterrupted
 		}
 		if ip.match(e.Name()) {
 			// Maybe for verbose option?
@@ -128,14 +134,16 @@ func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int,
 		info, err := e.Info()
 		if err != nil {
 			errors++
-			fmt.Printf("Error reading file info for %s: %v\n", newFullPath, err)
+			fmt.Fprintf(os.Stderr, "Error reading file info for %s: %v\n", newFullPath, err)
 		} else {
 			n, err := sb.merge(newFullPath, info)
+			changes += n
 			if err != nil {
+				if sb.sigReceived.Load() {
+					return changes, errors, ErrInterrupted
+				}
 				errors++
-				fmt.Printf("Error processing file %s: %v\n", newFullPath, err)
-			} else {
-				changes += n
+				fmt.Fprintf(os.Stderr, "Error processing file %s: %v\n", newFullPath, err)
 			}
 		}
 	}
@@ -145,6 +153,9 @@ func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int,
 
 func (sb *Superblock) Merge(srcDir string) (changes int, errors int, err error) {
 	if err := sb.requireWritable(); err != nil {
+		return 0, 1, err
+	}
+	if err := ValidateChangeDetection(sb.options.ChangeDetection); err != nil {
 		return 0, 1, err
 	}
 	sw := utils.NewStopwatch(fmt.Sprintf("Merging of %s", srcDir))
@@ -189,5 +200,9 @@ func (sb *Superblock) Merge(srcDir string) (changes int, errors int, err error) 
 	if tarSource {
 		return sb.mergeTar(sb.srcDir)
 	}
-	return sb.walkDir(sb.srcDir, nil)
+	changes, errors, err = sb.walkDir(sb.srcDir, nil)
+	if sb.sigReceived.Load() && err == nil {
+		err = ErrInterrupted
+	}
+	return
 }

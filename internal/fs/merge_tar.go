@@ -88,7 +88,7 @@ func (r *mergeSourceReader) progress() {
 
 func (r *mergeSourceReader) Read(p []byte) (int, error) {
 	if r.sb.sigReceived.Load() {
-		return 0, errors.New("merge interrupted")
+		return 0, ErrInterrupted
 	}
 	n, err := r.Reader.Read(p)
 	r.scanned += uint64(n)
@@ -204,9 +204,11 @@ func (sb *Superblock) mergeTar(filename string) (changes, failures int, resultEr
 			if blob == nil {
 				return nil, fmt.Errorf("missing data for hard-link target %q", member.header.Linkname)
 			}
-			fmt.Printf("%q -> %q (tar hard link)\n", member.name, member.target.name)
 			return blob, nil
 		})
+		if n != 0 {
+			fmt.Printf("%q -> %q (tar hard link)\n", member.name, member.target.name)
+		}
 		changes += n
 		if err != nil {
 			return changes, 0, err
@@ -310,7 +312,10 @@ func (sb *Superblock) scanTar(input io.Reader, compressed bool, stage func(*Regu
 		member.file = &RegularFile{Path: member.name, FileStats: tarStats(member.header)}
 		member.file.Mode &^= os.ModeType
 		member.file.Size, member.file.size = target.file.Size, target.file.size
-		_, alreadySaved := sb.Entries[member.name][member.file.hash()].(*RegularFile)
+		alreadySaved, err := sb.resolveFileVersion(member.file, nil)
+		if err != nil {
+			return nil, err
+		}
 		if !alreadySaved && member.file.size >= sb.options.MinSize && member.file.size <= sb.options.MaxSize {
 			target.needed = true
 		}

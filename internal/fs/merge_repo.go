@@ -114,8 +114,8 @@ type mergeVersion struct {
 	entry Entry
 }
 
-// The archive identifies versions at one-second precision. Keep the existing
-// timestamp when only the fractional seconds or timezone representation vary.
+// Original IDs use whole seconds. Revised versions also bind the fractional
+// timestamp, revision and blob ID. Timezone representation is immaterial.
 func sameRepoVersion(a, b Entry) bool {
 	if a.GetPath() != b.GetPath() {
 		return false
@@ -131,7 +131,7 @@ func sameRepoVersion(a, b Entry) bool {
 	switch x := a.(type) {
 	case *RegularFile:
 		y, ok := b.(*RegularFile)
-		return ok && x.BlobID == y.BlobID
+		return ok && x.BlobID == y.BlobID && x.Revision == y.Revision && (x.Revision == 0 || x.MTime.Equal(y.MTime))
 	case *Symlink:
 		y, ok := b.(*Symlink)
 		return ok && x.Target == y.Target
@@ -186,10 +186,7 @@ func (m *repoMerge) plan() error {
 		if order := cmp.Compare(a.entry.GetPath(), b.entry.GetPath()); order != 0 {
 			return order
 		}
-		if order := b.entry.GetFileStats().MTime.Compare(a.entry.GetFileStats().MTime); order != 0 {
-			return order
-		}
-		return cmp.Compare(b.id, a.id)
+		return CompareVersions(b.entry, b.id, a.entry, a.id)
 	})
 	return nil
 }

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"josvisser.nl/erwtensoep/internal/fs"
 	"josvisser.nl/erwtensoep/internal/storage"
 	"josvisser.nl/erwtensoep/internal/tarutil"
 )
@@ -132,6 +133,16 @@ func (cfg *config) validateSection(command string, aliases repositoryAliases) er
 	}
 	if (cfg.MinSize != nil && *cfg.MinSize < 0) || (cfg.MaxSize != nil && *cfg.MaxSize < 0) {
 		return errors.New("min-size and max-size must be nonnegative")
+	}
+	if cfg.ChangeDetection != nil {
+		if err := fs.ValidateChangeDetection(*cfg.ChangeDetection); err != nil {
+			return err
+		}
+	}
+	if cfg.Overwrite != nil {
+		if err := fs.ValidateOverwrite(*cfg.Overwrite); err != nil {
+			return err
+		}
 	}
 	if cfg.SBThreshold != nil && *cfg.SBThreshold < 0 {
 		return errors.New("sb-write-threshold must be nonnegative")

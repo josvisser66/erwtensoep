@@ -126,7 +126,7 @@ func init() {
 				return err
 			}
 			if !report.Equal() {
-				return errors.New("archives differ")
+				return errArchivesDiffer
 			}
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), "Archives match under the selected comparison.")
 			return err

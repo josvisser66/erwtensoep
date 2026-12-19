@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+var ErrVerification = errors.New("verify failed")
+
 // Verify checks that referenced blobs exist and that stored blobs are referenced.
 // It runs in two phases: scan stored blobs (optional decompression) and then
 // compare the stored sets with the superblock references.
@@ -250,7 +252,7 @@ func (sb *Superblock) Verify(shallow bool) error {
 		return nil
 	}
 
-	msg := "verify failed"
+	msg := ""
 	if len(missing) > 0 {
 		msg += fmt.Sprintf(": %d missing", len(missing))
 	}
@@ -275,5 +277,5 @@ func (sb *Superblock) Verify(shallow bool) error {
 	for _, key := range orphans {
 		fmt.Fprintf(os.Stderr, "Unreferenced: %s\n", key)
 	}
-	return errors.New(msg)
+	return fmt.Errorf("%w%s", ErrVerification, msg)
 }

@@ -1,0 +1,70 @@
+package fs
+
+import (
+	"cmp"
+	"errors"
+	"math"
+)
+
+// CompareVersions returns a positive value if a is newer. Equal modification
+// times use the revision assigned on import, then the historical ID tie break.
+func CompareVersions(a Entry, aID string, b Entry, bID string) int {
+	if order := a.GetFileStats().MTime.Compare(b.GetFileStats().MTime); order != 0 {
+		return order
+	}
+	if order := cmp.Compare(revision(a), revision(b)); order != 0 {
+		return order
+	}
+	return cmp.Compare(aID, bID)
+}
+
+func revision(entry Entry) uint32 {
+	if file, ok := entry.(*RegularFile); ok {
+		return file.Revision
+	}
+	return 0
+}
+
+func (sb *Superblock) checkContent() bool {
+	return sb.options.ChangeDetection == "" || sb.options.ChangeDetection == "content"
+}
+
+// resolveFileVersion reuses a matching version or reserves a revision for a
+// new one. Include earlier members of this tar before publishing its index.
+// A first version keeps the original repository's metadata-only ID.
+func (sb *Superblock) resolveFileVersion(file *RegularFile, pending map[string]interface{}) (bool, error) {
+	if sb.checkContent() && file.BlobID == "" {
+		return false, nil // Requires the payload first.
+	}
+	var match *RegularFile
+	var matchID string
+	var next uint32
+	for _, versions := range []map[string]interface{}{sb.Entries[file.Path], pending} {
+		for id, value := range versions {
+			old, ok := value.(*RegularFile)
+			if !ok || old.MTime.Unix() != file.MTime.Unix() {
+				continue
+			}
+			sameStats := old.Size == file.Size && old.Mode == file.Mode && old.Owner == file.Owner && old.Group == file.Group
+			sameTime := old.MTime.Equal(file.MTime)
+			if sameStats && (sameTime || sb.options.ChangeDetection == "fast") &&
+				(!sb.checkContent() || old.BlobID == file.BlobID) {
+				if match == nil || CompareVersions(old, id, match, matchID) > 0 {
+					match, matchID = old, id
+				}
+			}
+			if sameStats || sameTime {
+				if old.Revision == math.MaxUint32 {
+					return false, errors.New("file revision limit reached")
+				}
+				next = max(next, old.Revision+1)
+			}
+		}
+	}
+	if match != nil {
+		file.BlobID, file.Revision = match.BlobID, match.Revision
+		return true, nil
+	}
+	file.Revision = next
+	return false, nil
+}

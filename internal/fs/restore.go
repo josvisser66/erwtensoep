@@ -1,14 +1,16 @@
 package fs
 
 import (
-	"compress/gzip"
+	"crypto/rand"
 	"errors"
 	"fmt"
-	"io"
+	iofs "io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 // Restore extracts the newest versions matching patterns into outDir, without
@@ -39,6 +41,9 @@ func (sb *Superblock) RestoreTargets(patterns []string) ([]string, error) {
 func validateRestorePaths(paths []string) error {
 	selected := make(map[string]bool, len(paths))
 	for _, name := range paths {
+		if name == "." || !iofs.ValidPath(name) || strings.ContainsRune(name, 0) {
+			return fmt.Errorf("invalid restore path %q", name)
+		}
 		selected[name] = true
 	}
 	for _, name := range paths {
@@ -110,24 +115,27 @@ func (sb *Superblock) RestoreVersions(selected map[string]string, outDir string)
 	if err := validateRestorePaths(paths); err != nil {
 		return 0, err
 	}
+	if err := ValidateOverwrite(sb.options.Overwrite); err != nil || len(paths) == 0 {
+		return 0, err
+	}
+	if err := os.MkdirAll(outDir, 0700); err != nil {
+		return 0, err
+	}
+	root, err := unix.Open(outDir, restoreDirFlags, 0)
+	if err != nil {
+		return 0, fmt.Errorf("open restore directory %q: %w", outDir, err)
+	}
+	defer unix.Close(root)
 	restored := 0
 	for _, p := range paths {
-		entry := entries[p]
-		switch e := entry.(type) {
-		case *RegularFile:
-			if err := sb.restoreRegularFile(e, outDir); err != nil {
-				return restored, err
-			}
-		case *Symlink:
-			if err := sb.restoreSymlink(e, outDir); err != nil {
-				return restored, err
-			}
-		default:
-			return restored, errors.New("unknown entry type")
+		written, err := sb.restoreEntry(root, entries[p])
+		if written {
+			restored++
 		}
-		restored++
+		if err != nil {
+			return restored, fmt.Errorf("restore %q: %w", p, err)
+		}
 	}
-
 	return restored, nil
 }
 
@@ -142,8 +150,7 @@ func latestVersionID(versions map[string]interface{}) string {
 		if !ok {
 			continue
 		}
-		if maxEntry == nil || e.GetFileStats().MTime.After(maxEntry.GetFileStats().MTime) ||
-			(e.GetFileStats().MTime.Equal(maxEntry.GetFileStats().MTime) && id > maxID) {
+		if maxEntry == nil || CompareVersions(e, id, maxEntry, maxID) > 0 {
 			maxEntry, maxID = e, id
 		}
 	}
@@ -186,61 +193,133 @@ func matchesPattern(path string, pattern string) bool {
 	return false
 }
 
-func (sb *Superblock) restoreRegularFile(rf *RegularFile, outDir string) error {
-	blob, ok := sb.Blobs[rf.BlobID]
-	if !ok {
-		return os.ErrNotExist
-	}
+const restoreDirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 
-	outPath := filepath.Join(outDir, filepath.FromSlash(rf.Path))
-	if err := os.MkdirAll(filepath.Dir(outPath), 0700); err != nil {
-		return err
-	}
-	_ = os.RemoveAll(outPath)
-	fout, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, rf.Mode.Perm())
-	if err != nil {
-		return err
-	}
-	defer fout.Close()
-
-	for _, blockID := range blob.Blocks {
-		key := blobKey(sb.blocksDir, blockID)
-		fin, err := sb.storage.GetBlob(key)
+// Walk one component at a time relative to an open directory. Neither a
+// pre-existing symlink nor a replaced parent can redirect a subsequent open.
+func restoreParent(root int, name string) (int, string, error) {
+	dir := root
+	for {
+		part, rest, more := strings.Cut(name, "/")
+		if !more {
+			return dir, part, nil
+		}
+		next, err := unix.Openat(dir, part, restoreDirFlags, 0)
+		if errors.Is(err, unix.ENOENT) {
+			err = unix.Mkdirat(dir, part, 0700)
+			if err == nil || errors.Is(err, unix.EEXIST) {
+				next, err = unix.Openat(dir, part, restoreDirFlags, 0)
+			}
+		}
+		if dir != root {
+			unix.Close(dir)
+		}
 		if err != nil {
-			return err
+			return -1, "", fmt.Errorf("open parent %q: %w", part, err)
 		}
-		rdr, err := gzip.NewReader(fin)
-		if err != nil {
-			_ = fin.Close()
-			return err
-		}
-		if _, err := io.Copy(fout, rdr); err != nil {
-			_ = rdr.Close()
-			_ = fin.Close()
-			return err
-		}
-		if err := rdr.Close(); err != nil {
-			_ = fin.Close()
-			return err
-		}
-		if err := fin.Close(); err != nil {
-			return err
-		}
+		dir, name = next, rest
 	}
-
-	_ = os.Chtimes(outPath, rf.MTime, rf.MTime)
-	_ = os.Chmod(outPath, rf.Mode.Perm())
-	return nil
 }
 
-func (sb *Superblock) restoreSymlink(sl *Symlink, outDir string) error {
-	outPath := filepath.Join(outDir, filepath.FromSlash(sl.Path))
-	if err := os.MkdirAll(filepath.Dir(outPath), 0700); err != nil {
+func (sb *Superblock) restoreEntry(root int, entry Entry) (written bool, err error) {
+	dir, name, err := restoreParent(root, entry.GetPath())
+	if err != nil {
+		return false, err
+	}
+	if dir != root {
+		defer unix.Close(dir)
+	}
+	policy := sb.options.Overwrite
+	var st unix.Stat_t
+	if err := unix.Fstatat(dir, name, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		switch policy {
+		case "skip":
+			return false, nil
+		case "error":
+			return false, os.ErrExist
+		}
+		if kind := st.Mode & unix.S_IFMT; kind != unix.S_IFREG && kind != unix.S_IFLNK {
+			return false, errors.New("refusing to replace a directory or special file")
+		}
+	} else if !errors.Is(err, unix.ENOENT) {
+		return false, err
+	}
+
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return false, err
+	}
+	temp := fmt.Sprintf(".erwtensoep-restore-%x", nonce)
+	switch e := entry.(type) {
+	case *RegularFile:
+		fd, err := unix.Openat(dir, temp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0600)
+		if err != nil {
+			return false, err
+		}
+		file := os.NewFile(uintptr(fd), temp)
+		writeErr := sb.writeRestoredFile(file, dir, e)
+		if err := errors.Join(writeErr, file.Close()); err != nil {
+			return false, errors.Join(err, unix.Unlinkat(dir, temp, 0))
+		}
+	case *Symlink:
+		if err := unix.Symlinkat(e.Target, dir, temp); err != nil {
+			return false, err
+		}
+	default:
+		return false, errors.New("unknown entry type")
+	}
+
+	// Rename replaces a file or the link itself atomically. Linkat publishes
+	// without clobbering an entry created after the existence check.
+	if policy == "skip" || policy == "error" {
+		err = unix.Linkat(dir, temp, dir, name, 0)
+		cleanupErr := unix.Unlinkat(dir, temp, 0)
+		if policy == "skip" && errors.Is(err, unix.EEXIST) {
+			return false, cleanupErr
+		}
+		return err == nil, errors.Join(err, cleanupErr)
+	}
+	if err := unix.Renameat(dir, temp, dir, name); err != nil {
+		return false, errors.Join(err, unix.Unlinkat(dir, temp, 0))
+	}
+	return true, nil
+}
+
+func (sb *Superblock) writeRestoredFile(file *os.File, dir int, rf *RegularFile) error {
+	blob := sb.Blobs[rf.BlobID]
+	if blob == nil {
+		return fmt.Errorf("missing blob %s", rf.BlobID)
+	}
+	if blob.ID != rf.BlobID || blob.size != rf.size {
+		return fmt.Errorf("inconsistent metadata for blob %s", rf.BlobID)
+	}
+	if err := checkBlockList(rf.BlobID, blob.Blocks); err != nil {
 		return err
 	}
-	_ = os.RemoveAll(outPath)
-	if err := os.Symlink(sl.Target, outPath); err != nil {
+	var written int64
+	for _, id := range blob.Blocks {
+		expected := sb.Blocks[id]
+		if expected == nil || expected.Size == 0 || expected.Size > BlockSize {
+			return fmt.Errorf("invalid or missing block %s", id)
+		}
+		block, err := copyCheckedBlock(sb.storage, blobKey(sb.blocksDir, id), id, file)
+		if err != nil {
+			return fmt.Errorf("block %s: %w", id, err)
+		}
+		if block.Size != expected.Size {
+			return fmt.Errorf("block %s size mismatch", id)
+		}
+		written += int64(block.Size)
+	}
+	if written != rf.size {
+		return fmt.Errorf("file size mismatch: wrote %d bytes, expected %d", written, rf.size)
+	}
+	if err := file.Chmod(rf.Mode.Perm()); err != nil {
 		return err
 	}
-	return nil
+	stamp := unix.Timespec{Sec: rf.MTime.Unix(), Nsec: int64(rf.MTime.Nanosecond())}
+	if err := unix.UtimesNanoAt(dir, file.Name(), []unix.Timespec{stamp, stamp}, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return err
+	}
+	return file.Sync()
 }
