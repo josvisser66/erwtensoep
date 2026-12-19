@@ -2,6 +2,7 @@ package fs
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,14 +31,13 @@ type CheckReport struct {
 	RecreatedEntries       int
 	EmptyDirectories       int
 
-	sb            *Superblock
-	original      []byte
-	hadSuperblock bool
-	indexKey      string
-	newEntries    map[string]Entry
-	remove        map[string]bool
-	invalidPaths  []string
-	blocked       error
+	sb           *Superblock
+	indexKey     string
+	newEntries   map[string]Entry
+	remove       map[string]bool
+	invalidPaths []string
+	blocked      error
+	inventory    *storage.Inventory
 }
 
 func (r *CheckReport) add(kind, key, detail, action string) {
@@ -63,11 +63,11 @@ func (r *CheckReport) readIndex() (*archiveformat.Index, error) {
 	if err != nil {
 		return nil, err
 	}
-	index, original, err := readStoredIndex(reader, key, true)
+	index, err := r.sb.readStoredIndex(reader, key)
 	if err != nil {
 		return nil, err
 	}
-	r.original, r.hadSuperblock = original, true
+
 	r.sb.Generation, r.sb.LastUpdate = index.Generation, index.LastUpdate
 	for _, problem := range index.Problems {
 		r.add("corrupt", path.Join(key, problem.Field), problem.Detail, "rebuild index from valid stored objects")
@@ -87,6 +87,13 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 		return nil, err
 	}
 	r := &CheckReport{sb: newSuperblock(&opts), newEntries: make(map[string]Entry), remove: make(map[string]bool)}
+	if err := checkPending(opts.Storage); err != nil {
+		if !errors.Is(err, ErrRecovery) {
+			return nil, err
+		}
+		r.add("interrupted transaction", storage.JournalKey, err.Error(), "run recover, then rerun fsck")
+		r.blocked = err
+	}
 	index, err := r.readIndex()
 	if err != nil {
 		return nil, err
@@ -98,6 +105,7 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 	if err != nil {
 		return nil, err
 	}
+	r.inventory = inventory
 	totals := make(map[string]int)
 	if progress != nil {
 		count := len(inventory.Objects) + len(inventory.InvalidPaths) + len(inventory.EmptyDirs)
@@ -346,7 +354,7 @@ func (r *CheckReport) ReadOnly() bool { return r.sb.ReadOnly() }
 // Repair applies the reviewed plan, preserves the old superblock, and writes a
 // complete replacement index. Failures are reported; no repair is called clean
 // if object deletion or directory pruning fails.
-func (r *CheckReport) Repair() error {
+func (r *CheckReport) Repair() (result error) {
 	if err := r.sb.requireWritable(); err != nil {
 		return err
 	}
@@ -359,59 +367,55 @@ func (r *CheckReport) Repair() error {
 	if len(r.Issues) == 0 {
 		return nil
 	}
-	current, err := readRawObject(r.sb.storage, "superblock.json.gz")
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("re-read superblock before repair: %w", err)
+	tx, err := r.sb.beginTransaction(context.Background())
+	if err != nil {
+		return err
 	}
-	if r.hadSuperblock {
-		if err != nil || !bytes.Equal(current, r.original) {
-			return fmt.Errorf("superblock changed since inspection; run fsck again")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("superblock changed since inspection; run fsck again")
+	defer func() { result = tx.finish(result) }()
+	// An overlapping writer may have staged and then rolled back objects
+	// during inspection without changing the index. Reject a stale inventory.
+	inventory, err := storage.InspectArchive(r.sb.storage)
+	if err != nil {
+		return err
 	}
-	if r.hadSuperblock {
-		if err := r.sb.storage.PutBlob("superblock.json.gz.fsck.bak", r.original); err != nil {
-			return fmt.Errorf("back up superblock: %w", err)
-		}
+	if !reflect.DeepEqual(inventory, r.inventory) {
+		return fmt.Errorf("repository inventory changed since inspection; run fsck again")
 	}
-	if inspector, ok := r.sb.storage.(storage.ArchiveInspector); ok {
-		for _, physical := range r.invalidPaths {
-			if err := inspector.RemoveInvalidArchivePath(physical); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
-	}
+	tx.backup = "superblock.json.gz.fsck.bak"
+	tx.plan.Repair = true
 	var ids []string
 	for id := range r.newEntries {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
-		if err := r.sb.jsonWrite("entries", id, r.newEntries[id]); err != nil {
+		key := blobKey("entries", id)
+		if _, err := storage.BlobSize(r.sb.storage, key); !errors.Is(err, os.ErrNotExist) {
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("%s changed since inspection; run fsck again", key)
+		}
+		if err := tx.work.jsonWrite("entries", id, r.newEntries[id]); err != nil {
 			return fmt.Errorf("write recovered entry: %w", err)
 		}
 	}
-	if err := r.sb.Write(); err != nil {
-		return fmt.Errorf("write repaired superblock: %w", err)
-	}
-	var errs []error
-	var keys []string
 	for key := range r.remove {
-		keys = append(keys, key)
+		tx.plan.Retire = append(tx.plan.Retire, key)
 	}
-	sort.Strings(keys)
-	for _, section := range []string{"entries/", "blobs/", "blocks/"} {
-		for _, key := range keys {
-			if !strings.HasPrefix(key, section) {
-				continue
-			}
-			if err := r.sb.storage.DeleteBlob(key); err != nil && !errors.Is(err, os.ErrNotExist) {
-				errs = append(errs, fmt.Errorf("remove %s: %w", key, err))
+	sort.Sort(sort.Reverse(sort.StringSlice(tx.plan.Retire)))
+	if err := tx.commit(); err != nil {
+		return fmt.Errorf("repair: %w", err)
+	}
+	// Malformed physical paths are never replayed from a recovery journal.
+	// Clean only the reviewed inventory, after the new index is durable.
+	var errs []error
+	if inspector, ok := r.sb.storage.(storage.ArchiveInspector); ok {
+		for _, physical := range r.invalidPaths {
+			if err := inspector.RemoveInvalidArchivePath(physical); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
 			}
 		}
-	}
-	if inspector, ok := r.sb.storage.(storage.ArchiveInspector); ok {
 		if _, err := inspector.PruneEmptyArchiveDirs(); err != nil {
 			errs = append(errs, err)
 		}

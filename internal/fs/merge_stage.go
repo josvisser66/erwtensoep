@@ -9,16 +9,9 @@ import (
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
-// Repository merges and single-pass tar imports write objects ahead of the
-// index. Only objects created by this operation may be removed on failure.
-type mergeStage struct {
-	dst    *Superblock
-	staged []stagedObject
-}
-
-type stagedObject struct {
-	section, id string
-}
+// All imports validate a pre-existing orphan before reuse. Only the shared
+// transaction records ownership of genuinely new keys.
+type mergeStage struct{ dst *Superblock }
 
 // A previous interrupted import may have left an unindexed object. Validate
 // it before reuse and never include it in this invocation's rollback list.
@@ -68,22 +61,5 @@ func (m *mergeStage) stageDescriptor(section, id string, value any) error {
 		return err
 	}
 	// jsonWrite also accounts for simulated bytes without storing them.
-	if err := m.dst.jsonWrite(section, id, value); err != nil {
-		return err
-	}
-	if !m.dst.options.DryRun {
-		m.staged = append(m.staged, stagedObject{section, id})
-	}
-	return nil
-}
-
-func (m *mergeStage) rollback() error {
-	var failures []error
-	for _, object := range m.staged {
-		key := blobKey(object.section, object.id)
-		if err := m.dst.storage.DeleteBlob(key); err != nil && !errors.Is(err, os.ErrNotExist) {
-			failures = append(failures, fmt.Errorf("cleaning up %s: %w", key, err))
-		}
-	}
-	return errors.Join(failures...)
+	return m.dst.jsonWrite(section, id, value)
 }

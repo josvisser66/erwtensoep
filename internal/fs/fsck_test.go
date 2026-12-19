@@ -400,13 +400,16 @@ func TestFSCKRefusesChangedSuperblockAndFailedWrites(t *testing.T) {
 		t.Fatalf("stale plan: %v", err)
 	}
 	r = f.check()
+	before := snapshotObjects(t, backend)
 	original, _ := readRawObject(backend, "superblock.json.gz")
 	backend.writeErr = errors.New("disk failure")
 	if err := r.Repair(); !errors.Is(err, backend.writeErr) {
 		t.Fatalf("failed index write: %v", err)
 	}
-	if backend.deletes != 0 {
-		t.Fatal("deleted objects before saving repaired index")
+	after := snapshotObjects(t, backend)
+	delete(after, "superblock.json.gz.fsck.bak")
+	if !reflect.DeepEqual(after, before) {
+		t.Fatal("failed repair must retain every previous object and roll back the proposed recovery entry")
 	}
 	if current, _ := readRawObject(backend, "superblock.json.gz"); !bytes.Equal(original, current) {
 		t.Fatal("failed save changed old index")

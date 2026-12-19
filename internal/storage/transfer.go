@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 // BlockTransfer describes how a missing, immutable block reached its destination.
@@ -192,9 +193,12 @@ func (dst *S3Backend) copyFrom(src *S3Backend, key string) error {
 	// Encode '+' and spaces distinctly while retaining the key's slash separators.
 	header := src.bucket + "/" + strings.ReplaceAll(url.PathEscape(source), "%2F", "/")
 	header = strings.ReplaceAll(header, "+", "%2B")
-	result, err := dst.client.CopyObject(context.Background(), &s3.CopyObjectInput{
-		Bucket: &dst.bucket, Key: &target, CopySource: &header,
-	})
+	input := &s3.CopyObjectInput{Bucket: &dst.bucket, Key: &target, CopySource: &header}
+	if metadata := dst.metadataFor(key); metadata != nil {
+		input.MetadataDirective = types.MetadataDirectiveReplace
+		input.Metadata = metadata
+	}
+	result, err := dst.client.CopyObject(context.Background(), input)
 	if err != nil {
 		return err
 	}

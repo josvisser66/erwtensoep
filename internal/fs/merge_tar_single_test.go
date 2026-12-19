@@ -36,7 +36,7 @@ func TestMergeTarSinglePassStreamsBeforeEOF(t *testing.T) {
 			}
 		},
 	})
-	if n, err := sb.mergeTarSinglePass(reader, false); err != nil || n != 2 {
+	if n, err := mergeTestStream(sb, reader, false); err != nil || n != 2 {
 		t.Fatalf("single pass: %d, %v", n, err)
 	}
 	if len(sb.Blocks) != 2 || len(sb.Blobs) != 1 || len(sb.Entries) != 2 || sb.Entries["skip"] != nil {
@@ -113,7 +113,7 @@ func TestMergeTarSinglePassRollback(t *testing.T) {
 			if failure == "bad checksum" {
 				raw[len(raw)-8] ^= 1
 			}
-			n, err := sb.mergeTarSinglePass(shortTarReader{bytes.NewReader(raw)}, true)
+			n, err := mergeTestStream(sb, shortTarReader{bytes.NewReader(raw)}, true)
 			if err == nil || n != 0 || writes == 0 || (failure == "entry write" && !errors.Is(err, injected)) {
 				t.Fatalf("expected failed import after staging, got %d changes, %d writes, %v", n, writes, err)
 			}
@@ -125,4 +125,12 @@ func TestMergeTarSinglePassRollback(t *testing.T) {
 			}
 		})
 	}
+}
+
+func mergeTestStream(sb *Superblock, r io.Reader, compressed bool) (int, error) {
+	n, _, err := sb.runMerge(func(w *Superblock) (int, int, error) {
+		n, err := w.mergeTarSinglePass(r, compressed)
+		return n, 0, err
+	})
+	return n, err
 }

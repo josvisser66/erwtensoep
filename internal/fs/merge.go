@@ -1,6 +1,7 @@
 package fs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -144,6 +145,15 @@ func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int,
 			n, err := sb.merge(newFullPath, info)
 			changes += n
 			if err != nil {
+				if sb.tx != nil && sb.tx.checkpointErr != nil {
+					return changes, errors, sb.tx.checkpointErr
+				}
+				// Do not carry a failed file into the next checkpoint.
+				if sb.tx != nil && !sb.options.DryRun {
+					if cleanupErr := sb.tx.discardIncomplete(); cleanupErr != nil {
+						return changes, errors, fmt.Errorf("%w: cleaning up failed file %q: %w", ErrCommit, newFullPath, cleanupErr)
+					}
+				}
 				if sb.sigReceived.Load() {
 					return changes, errors, ErrInterrupted
 				}
@@ -156,7 +166,47 @@ func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int,
 	return
 }
 
-func (sb *Superblock) Merge(srcDir string) (changes int, errors int, err error) {
+// Merge publishes completed work for this source before releasing the writer.
+// Each checkpoint is a durable boundary for rollback and interruption.
+func (sb *Superblock) Merge(srcDir string) (int, int, error) {
+	return sb.runMerge(func(work *Superblock) (int, int, error) { return work.mergeSource(srcDir) })
+}
+
+func (sb *Superblock) runMerge(importSource func(*Superblock) (int, int, error)) (changes, failures int, err error) {
+	base := sb
+	if sb.options.DryRun && sb.preview != nil {
+		base = sb.preview
+	}
+	tx, err := base.beginTransaction(context.Background())
+	if err != nil {
+		return 0, 1, err
+	}
+	defer func() { err = tx.finish(err) }()
+	tx.detach()
+	changes, failures, err = importSource(tx.work)
+	if sb.options.DryRun {
+		// Successive sources in one preview deduplicate against the same view.
+		tx.work.tx = nil
+		sb.preview = tx.work
+		return
+	}
+	if errors.Is(err, ErrCommit) {
+		return
+	}
+	if changes > 0 && tx.dirty {
+		if failures > 0 || err != nil {
+			if cleanupErr := tx.discardIncomplete(); cleanupErr != nil {
+				return changes, failures, errors.Join(err, cleanupErr)
+			}
+		}
+		if saveErr := tx.commit(); saveErr != nil {
+			err = errors.Join(err, fmt.Errorf("%w: %w", ErrCommit, saveErr))
+		}
+	}
+	return
+}
+
+func (sb *Superblock) mergeSource(srcDir string) (changes int, errors int, err error) {
 	if err := sb.requireWritable(); err != nil {
 		return 0, 1, err
 	}

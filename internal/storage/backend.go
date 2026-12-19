@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"errors"
 	"io"
 )
@@ -8,6 +9,8 @@ import (
 // Backend defines the minimal operations needed to store and retrieve archive data.
 // All keys are backend-relative and opaque to callers.
 type Backend interface {
+	// LockWriter excludes cooperating writers until Release. Readers never lock.
+	LockWriter(context.Context) (*WriterLock, error)
 	// GetBlob returns a reader for an existing blob by key.
 	GetBlob(key string) (io.ReadCloser, error)
 	// PutBlob stores a blob by key, replacing any existing blob.

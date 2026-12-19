@@ -183,9 +183,10 @@ globs expand to individual operands, so `ls *.txt` offers choices for matching
 files. Archive-wide `stats`, `verify`,
 `fsck`, and `rebuild` include every saved version and do not ask for selections.
 
-Keep an archive idle while checking or repairing it, and use one modifying
-process at a time. The archive does not have a lock coordinating separate
-merge, removal, repair, and CLI processes.
+Keep an archive idle while checking or restoring it. Erwtensoep takes an
+exclusive lock for each write. A competing writer stops immediately. Reopen
+the archive if another writer changed its index. Use the same updated
+version for every writer, including interactive sessions.
 
 ## Files and directories with the same name
 
@@ -341,7 +342,7 @@ erwtensoep -a "$HOME/archives/work" ls
 
 Keep local archives outside the source tree. If the archive directory does not
 exist, ordinary archive commands offer to create it; answer `y` or `yes`.
-Creating it in advance avoids that prompt. `fsck` requires existing storage.
+Creating it in advance avoids that prompt. `fsck` and `recover` require existing storage.
 `compare` never creates either input. `--read-only` also disables creation.
 
 Run the same merge again to add changed or new files:
@@ -579,9 +580,11 @@ S3 usage differs from local disk usage:
   physical versions remain. Reclaiming their space depends on provider version
   and lifecycle settings; erwtensoep does not delete individual S3 version IDs.
   [S3 DeleteObject behavior](https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html)
-- Use only one archive writer at a time. S3 does not add an
-  archive lock or make a multi-object update transactional. Keep it idle during
-  `fsck` and `rebuild` as with local storage.
+- Writers need strongly consistent object reads and prefix listings, user
+  metadata support and permission to list, read, write and delete objects
+  under the repository prefix. This includes `.erwtensoep-writers/` and
+  `.erwtensoep.transaction`. Exclude these from automatic lifecycle cleanup.
+  See [recovery](#recover) if a stopped process left an S3 claim.
 
 ### Use a tar file as a read-only repository
 
@@ -641,7 +644,7 @@ erwtensoep --read-only -a /path/to/archive fsck
 ```
 
 `merge` (including `--dry-run`), `merge_repo` with a read-only destination,
-top-level `rm`, `rebuild`, and `fsck -y` fail
+top-level `rm`, `rebuild`, `recover`, and `fsck -y` fail
 before opening or indexing the repository, accessing S3, or prompting to create
 storage. The interactive command dispatcher checks each command's write-access
 requirement before argument expansion or running its handler. `rm` is the current
@@ -737,8 +740,8 @@ blocks as it reads, even when a later rule excludes the file. It removes
 unneeded new blocks once all paths are known and attempts cleanup on error.
 For S3 this can mean extra uploads and deletes. A versioned bucket may retain
 deleted data. Use the default mode when excluded data must stay private.
-If cleanup fails or the process is killed, run `fsck -n` to check for
-unreferenced objects.
+If cleanup fails or the process is killed, run [`recover`](#recover)
+before `fsck -n`.
 
 Only tar files explicitly passed as sources are expanded. A tar found while
 walking a directory, or a tar member within another tar, is stored as an ordinary
@@ -981,7 +984,7 @@ Explicit command-line flags override configuration. A command's section
 overrides top-level configuration; top-level values override built-in defaults.
 Flag settings apply where the command has a corresponding flag. Recognized
 command sections are `merge`, `merge_repo`, `ls`, `cli`, `mc`, `rm`, `restore`, `verify`, `compare`, `fsck`,
-`stats`, `rebuild`, `hello`, and `recipe`.
+`stats`, `rebuild`, `recover`, `hello`, and `recipe`.
 
 Use the top-level [`repositories` map](#named-repositories) to define names.
 The other settings are `archive-dir`, `storage-backend`, `read-only`, `tar-prefix`,
@@ -1097,13 +1100,13 @@ or target, or an invalid UTF-8 owner or group name.
 | `--change-detection MODE` | `content` | Use `content`, `precise` or `fast`. See [change detection](#change-detection). |
 | `--min-size BYTES` | `0` | Smallest regular file to include. |
 | `--max-size BYTES` | `9223372036854775807` | Largest regular file to include. |
-| `--dry-run` | `false` | Process without writing archive objects or the index. |
+| `--dry-run` | `false` | Preview changes without creating a directory, taking the writer lock or writing archive data. |
 | `--single_pass` | `false` | Read each tar once. Excluded blocks may be stored temporarily. |
 | `--sb-write-threshold BYTES` | `1000000000` | Flush the index after this many uncompressed object bytes. Checkpoints are deferred during a single-pass tar import. |
 
-A final index write occurs when the command reports changes, including completed
-work before a later source error. The threshold is
-not a compressed disk-space limit. See [merge tasks](#create-an-archive-and-add-files)
+Each source saves its completed changes before the next source starts.
+An interruption can leave earlier checkpoints and completed files in the
+archive. The threshold counts uncompressed object bytes. See [merge tasks](#create-an-archive-and-add-files)
 and [exclusion rules](#preview-or-limit-a-merge).
 
 ### `merge_repo SOURCE`
@@ -1240,8 +1243,8 @@ link acts on the link itself and preserves its target text when moved. Other
 links pointing to an old name may stop resolving after a move.
 
 Tar repositories and repositories opened with `--read-only` support Info
-and View. As with other writers, keep the repository exclusive to this session
-while making changes. The `mc` configuration section accepts the usual archive
+and View. Each move or deletion acquires the writer lock. If the index
+changes during a session, reopen `mc` before making more changes. The `mc` configuration section accepts the usual archive
 and storage settings.
 
 ### `restore -o DIRECTORY PATTERN...`
@@ -1382,6 +1385,44 @@ unindexed or misplaced objects; only current objects under the selected prefix
 are compared. Memory grows with the number of file paths on both sides, not
 their contents. Large repositories can take substantial time even in shallow
 mode because all directory entries, tar headers, and S3 listings must be visited.
+
+### `recover`
+
+Use this command when erwtensoep reports an unfinished transaction after
+a crash, failed cleanup or uncertain index update. First confirm that the
+previous writer has stopped and storage is accessible. Then run
+
+```sh
+erwtensoep -a /path/to/archive recover
+erwtensoep -a /path/to/archive fsck -n
+```
+
+The active index determines the outcome. If publication never happened,
+recovery removes only the new objects recorded for that transaction. If
+publication succeeded, it finishes the pending deletions. It never replaces
+the active index. A second run after success is harmless. If the index
+matches neither recorded state, recovery stops and retains the journal and
+objects for inspection. Keep a copy before attempting manual repairs.
+
+A local writer lock disappears when its process exits. An S3 claim remains
+until released. When the error lists an S3 claim, **confirm that the owner
+has stopped on every machine**. A slow or disconnected client may still be
+writing. Only then use the exact claim from the error in place of `CLAIM`.
+
+```sh
+erwtensoep -a s3://bucket/archive recover --release-lock CLAIM
+erwtensoep -a s3://bucket/archive fsck -n
+```
+
+Claims never expire automatically. Releasing a live writer's claim can
+cause data loss. Recovery requires a writable repository. It can take time
+to inspect S3 object metadata after a crash during staging. Use `fsck -n`
+afterward to identify any remaining problems, including incomplete repairs
+of a previously damaged index.
+
+Ordinary writes save the previous index as `superblock.json.gz.bak`.
+Repairs use `superblock.json.gz.fsck.bak`. These files contain metadata
+only. Restoring an old index cannot bring back deleted blocks.
 
 ### `fsck`
 

@@ -24,10 +24,11 @@ import (
 // S3Backend stores the same relative object layout as LocalBackend under a
 // bucket prefix. S3 keys have no real directories to create or prune.
 type S3Backend struct {
-	client   *s3.Client
-	endpoint string // Server-side copies require the same S3 service.
-	bucket   string
-	prefix   string // Empty at bucket root, otherwise ends in exactly one slash.
+	transactionID string
+	client        *s3.Client
+	endpoint      string // Server-side copies require the same S3 service.
+	bucket        string
+	prefix        string // Empty at bucket root, otherwise ends in exactly one slash.
 }
 
 // ParseS3Archive rejects ambiguous locations instead of silently cleaning them
@@ -268,7 +269,7 @@ func (b *S3Backend) GetBlob(key string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, s3ObjectError("get", key, err)
 	}
-	return result.Body, nil
+	return &versionedReader{result.Body, aws.ToString(result.ETag)}, nil
 }
 
 func (b *S3Backend) PutBlob(key string, data []byte) error {
@@ -277,7 +278,7 @@ func (b *S3Backend) PutBlob(key string, data []byte) error {
 		return err
 	}
 	_, err = b.client.PutObject(context.Background(), &s3.PutObjectInput{
-		Bucket: &b.bucket, Key: &object, Body: bytes.NewReader(data), ContentLength: aws.Int64(int64(len(data))),
+		Bucket: &b.bucket, Key: &object, Body: bytes.NewReader(data), Metadata: b.metadataFor(key), ContentLength: aws.Int64(int64(len(data))),
 	})
 	return s3ObjectError("put", key, err)
 }

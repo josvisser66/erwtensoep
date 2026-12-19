@@ -167,7 +167,7 @@ container must be uncompressed; its stored objects retain their normal gzip
 compression. A `tar:///` URL or `--storage-backend tar` selects tar storage for
 any filename. Use `--tar-prefix` to specify the enclosing directory.
 
-On any read-only destination, `merge`, `merge_repo`, `rm`, `rebuild`, and `fsck -y` fail before
+On any read-only destination, `merge`, `merge_repo`, `rm`, `rebuild`, `recover`, and `fsck -y` fail before
 opening the repository or prompting. The shell blocks `rm`, and the file manager blocks Move and Delete. `fsck`
 automatically checks without offering repairs; restore still writes its output
 to the requested destination. The storage API independently rejects writes,
@@ -243,6 +243,24 @@ a warning. Only explicitly named tar sources are expanded: a tar file inside
 a source directory, or inside another tar, is stored as a regular file. Both
 local and S3 archive destinations support tar imports. See the
 [tar import task](docs/user-manual.md#import-files-from-tar-archives) for details.
+
+## Recovering an interrupted write
+
+Erwtensoep allows one writer at a time per repository. A competing writer
+stops immediately. If a command reports an unfinished transaction, confirm
+the previous writer has stopped, then run
+
+```sh
+erwtensoep -a /path/to/archive recover
+erwtensoep -a /path/to/archive fsck -n
+```
+
+Recovery keeps the active index. It removes staged additions if the index
+was never published, or finishes pending deletions if publication succeeded.
+If an S3 writer stopped without releasing its claim, see the
+[recovery instructions](docs/user-manual.md#recover) before releasing it.
+Use this version for all writers. Readers do not take locks, so keep the
+repository idle during comparisons, restores and consistency checks.
 
 ## Checking and repairing an archive
 

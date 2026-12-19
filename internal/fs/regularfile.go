@@ -70,7 +70,7 @@ func (rf *RegularFile) blobifyReader(sb *Superblock, source io.Reader) (*Blob, e
 	if known := sb.Blobs[blob.ID]; known != nil {
 		return known, nil
 	}
-	if err := sb.jsonWrite(sb.blobsDir, blob.ID, blob); err != nil {
+	if err := (&mergeStage{dst: sb}).stageDescriptor(sb.blobsDir, blob.ID, blob); err != nil {
 		return nil, err
 	}
 	sb.Blobs[blob.ID] = blob
@@ -82,9 +82,9 @@ func (sb *Superblock) storeBlock(id string, data []byte) error {
 		return nil
 	}
 	block := &Block{ID: id, Size: uint32(len(data))}
-	if exists, err := sb.blockExists(block); err != nil {
+	if add, err := (&mergeStage{dst: sb}).needsObject(sb.blocksDir, id, block); err != nil {
 		return err
-	} else if !exists {
+	} else if add {
 		if err := sb.dataWrite(sb.blocksDir, id, data); err != nil {
 			return err
 		}
@@ -202,7 +202,7 @@ func (sb *Superblock) mergeRegularEntry(rf *RegularFile, readBlob func() (*Blob,
 	if versions[ID] != nil {
 		return 0, fmt.Errorf("conflicting version ID %s for %q", ID, rf.Path)
 	}
-	if err := sb.jsonWrite(sb.entriesDir, ID, rf); err != nil {
+	if err := (&mergeStage{dst: sb}).stageDescriptor(sb.entriesDir, ID, rf); err != nil {
 		return 0, err
 	}
 	sb.addEntry(ID, rf)

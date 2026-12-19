@@ -1,6 +1,7 @@
 package fs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -35,7 +36,7 @@ func (sb *Superblock) PathEntries(name string, directory bool) []string {
 // MovePath renames all versions of a file, symlink or inferred directory.
 // Entry IDs include the path, so persist new descriptors before switching the
 // index, then retire the old descriptors. Blobs and blocks are shared as before.
-func (sb *Superblock) MovePath(source, dest string, directory bool) error {
+func (sb *Superblock) MovePath(source, dest string, directory bool) (result error) {
 	if err := sb.requireWritable(); err != nil {
 		return err
 	}
@@ -103,45 +104,28 @@ func (sb *Superblock) MovePath(source, dest string, directory bool) error {
 		return nil
 	}
 
-	removeRecords := func(ids []string) error {
-		var failures []error
-		for _, id := range ids {
-			if err := sb.storage.DeleteBlob(blobKey(sb.entriesDir, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				failures = append(failures, fmt.Errorf("cleaning up entry %s: %w", id, err))
-			}
-		}
-		return errors.Join(failures...)
+	tx, err := sb.beginTransaction(context.Background())
+	if err != nil {
+		return err
 	}
-	var staged []string
+	defer func() { result = tx.finish(result) }()
 	for id, entry := range newRecords {
-		// An orphan or a hash collision must never be overwritten or removed
-		// during rollback. Like other archive writers, this requires exclusive use.
-		_, err := storage.BlobSize(sb.storage, blobKey(sb.entriesDir, id))
+		// Do not overwrite an unindexed object or take ownership of it.
+		key := blobKey(sb.entriesDir, id)
+		_, err := storage.BlobSize(sb.storage, key)
 		if err == nil {
-			err = fmt.Errorf("destination entry object %s already exists", id)
+			return fmt.Errorf("destination entry object %s already exists", id)
 		}
 		if !errors.Is(err, os.ErrNotExist) {
-			return errors.Join(err, removeRecords(staged))
+			return err
 		}
-		staged = append(staged, id)
-		if err := sb.jsonWrite(sb.entriesDir, id, entry); err != nil {
-			return errors.Join(err, removeRecords(staged))
+		if err := tx.work.jsonWrite(sb.entriesDir, id, entry); err != nil {
+			return err
 		}
 	}
-	previous, generation, updated := sb.Entries, sb.Generation, sb.LastUpdate
-	sb.Entries = next
-	if err := sb.Write(); err != nil {
-		sb.Entries, sb.Generation, sb.LastUpdate = previous, generation, updated
-		// A remote PUT can succeed even if its response is lost. Discard staged
-		// descriptors only after confirming the previous index is still active.
-		current, readErr := GetSuperblock(sb.options)
-		if readErr == nil && current.Generation == generation && current.LastUpdate.Equal(updated) {
-			return errors.Join(err, removeRecords(staged))
-		}
-		return errors.Join(fmt.Errorf("could not confirm move; reopen the archive and run fsck -n: %w", err), readErr)
+	tx.work.Entries = next
+	for _, id := range oldIDs {
+		tx.plan.Retire = append(tx.plan.Retire, blobKey(sb.entriesDir, id))
 	}
-	if err := removeRecords(oldIDs); err != nil {
-		return fmt.Errorf("move saved; old entry cleanup failed: %w", err)
-	}
-	return nil
+	return tx.commit()
 }

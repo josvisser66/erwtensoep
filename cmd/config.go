@@ -73,6 +73,7 @@ type config struct {
 	Fsck            *config `json:"fsck"`
 	Stats           *config `json:"stats"`
 	Rebuild         *config `json:"rebuild"`
+	Recover         *config `json:"recover"`
 	Hello           *config `json:"hello"`
 	Recipe          *config `json:"recipe"`
 
@@ -145,7 +146,7 @@ func (cfg *config) sections() map[string]*config {
 		"merge": cfg.Merge, "merge_repo": cfg.MergeRepo, "ls": cfg.Ls, "cli": cfg.Cli, "mc": cfg.MC,
 		"rm": cfg.Rm, "restore": cfg.Restore, "verify": cfg.Verify,
 		"compare": cfg.Compare, "fsck": cfg.Fsck, "stats": cfg.Stats,
-		"rebuild": cfg.Rebuild, "hello": cfg.Hello, "recipe": cfg.Recipe,
+		"rebuild": cfg.Rebuild, "recover": cfg.Recover, "hello": cfg.Hello, "recipe": cfg.Recipe,
 	}
 }
 
@@ -235,10 +236,10 @@ func ensureArchiveDir(cmd *cobra.Command, dir string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if options.ReadOnly || cmd.Name() == "fsck" {
+	if options.ReadOnly || cmd.Name() == "fsck" || cmd.Name() == "recover" {
 		return fmt.Errorf("archive directory %q does not exist", dir)
 	}
-	if cmd.Name() == "merge_repo" && options.DryRun {
+	if options.DryRun && (cmd.Name() == "merge" || cmd.Name() == "merge_repo") {
 		// Preview a new destination without prompting or creating it.
 		return nil
 	}

@@ -32,7 +32,7 @@ var mergeCmd = &cobra.Command{
 		"With --single_pass, blocks are staged as the tar is read. Excluded data\n" +
 		"may reach the destination, including S3, before cleanup. The index is\n" +
 		"updated only after the stream validates. Directory sources are unchanged.",
-	RunE: func(cmd *cobra.Command, args []string) (resultErr error) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
 			return errors.New("no sources specified")
 		}
@@ -43,15 +43,6 @@ var mergeCmd = &cobra.Command{
 		}
 
 		var totalChanges, totalErrors int
-		defer func() {
-			// Keep completed imports even if a later source fails validation.
-			if totalChanges > 0 {
-				if err := sb.Write(); err != nil {
-					resultErr = errors.Join(resultErr, fmt.Errorf("%w: %w", errSaveFailed, err))
-				}
-			}
-		}()
-
 		for _, arg := range args {
 			fmt.Println(arg)
 			c, e, err := sb.Merge(arg)
@@ -59,6 +50,9 @@ var mergeCmd = &cobra.Command{
 			totalErrors += e
 			fmt.Printf("Result for %s: %d changes, %d errors\n", arg, c, e)
 			if err != nil {
+				if errors.Is(err, fs.ErrCommit) {
+					return fmt.Errorf("%w: %w", errSaveFailed, err)
+				}
 				if totalChanges > 0 && !errors.Is(err, fs.ErrInterrupted) {
 					return fmt.Errorf("%w: %w", errPartial, err)
 				}

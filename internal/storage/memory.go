@@ -13,8 +13,9 @@ import (
 // MemoryBackend stores objects for the lifetime of one backend instance.
 // Opening memory:// creates a fresh store without touching the filesystem.
 type MemoryBackend struct {
-	mu    sync.RWMutex
-	files map[string]*memEntry
+	writer sync.Mutex
+	mu     sync.RWMutex
+	files  map[string]*memEntry
 }
 
 type memEntry struct {

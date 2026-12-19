@@ -1,11 +1,9 @@
 package fs
 
 import (
-	"bytes"
 	"cmp"
-	"errors"
+	"context"
 	"fmt"
-	"os"
 	"slices"
 
 	"josvisser.nl/erwtensoep/internal/storage"
@@ -144,11 +142,13 @@ func (m *repoMerge) stageBlob(blob *Blob, copier *storage.BlockCopier, report *M
 					report.TransferBytes += uint64(stored)
 				}
 			} else {
+				if err := m.dst.tx.track(key); err != nil {
+					return err
+				}
 				method, err = copier.Copy(key)
 				if err != nil {
 					return fmt.Errorf("transfer block %s: %w", id, err)
 				}
-				m.staged = append(m.staged, stagedObject{m.dst.blocksDir, id})
 			}
 			switch method {
 			case storage.BlockLinked:
@@ -175,8 +175,8 @@ func (m *repoMerge) stageBlob(blob *Blob, copier *storage.BlockCopier, report *M
 }
 
 // MergeRepositories saves the destination once, after every referenced block
-// and descriptor is present. The source is always opened read-only. Both
-// repositories must remain idle for the duration of the operation.
+// and descriptor is present. The source is always opened read-only. Keep
+// the source idle. The destination is locked and rechecked after planning.
 func MergeRepositories(destination, source Options, copyBlocks bool, progress func(MergeRepoProgress)) (report MergeRepoReport, err error) {
 	if err := ensureStorage(&destination); err != nil {
 		return report, err
@@ -189,23 +189,24 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 		return report, fmt.Errorf("source: %w", err)
 	}
 	m := &repoMerge{}
-	m.src, _, err = loadSuperblock(&source, false)
+	m.src, err = loadSuperblock(&source)
 	if err != nil {
 		return report, fmt.Errorf("source: %w", err)
 	}
-	var original []byte
-	m.dst, original, err = loadSuperblock(&destination, true)
+	m.dst, err = loadSuperblock(&destination)
 	if err != nil {
 		return report, fmt.Errorf("destination: %w", err)
 	}
 	if err := m.plan(); err != nil || len(m.entries) == 0 {
 		return report, err
 	}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, m.rollback())
-		}
-	}()
+	tx, err := m.dst.beginTransaction(context.Background())
+	if err != nil {
+		return report, err
+	}
+	defer func() { err = tx.finish(err) }()
+	// This private destination was opened solely for the merge.
+	m.dst = tx.work
 	copier := storage.NewBlockCopier(m.dst.storage, m.src.storage, copyBlocks)
 	for _, version := range m.entries {
 		id, entry := version.id, version.entry
@@ -226,20 +227,5 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 		m.dst.addEntry(id, entry)
 		report.Entries++
 	}
-	if destination.DryRun {
-		return report, nil
-	}
-	if err := m.dst.writeWithBackup(original); err != nil {
-		// A remote write can succeed despite a lost acknowledgement. Only
-		// discard staged objects if the old index is still active.
-		current, readErr := readRawObject(m.dst.storage, m.dst.sbFile)
-		unchanged := original == nil && errors.Is(readErr, os.ErrNotExist) ||
-			readErr == nil && bytes.Equal(current, original)
-		if !unchanged {
-			m.staged = nil
-			return report, fmt.Errorf("could not confirm merge, run fsck -n: %w", err)
-		}
-		return report, err
-	}
-	return report, nil
+	return report, tx.commit()
 }

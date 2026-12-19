@@ -1,0 +1,348 @@
+package fs
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"time"
+
+	"josvisser.nl/erwtensoep/internal/archiveformat"
+	"josvisser.nl/erwtensoep/internal/storage"
+	"josvisser.nl/erwtensoep/internal/utils"
+)
+
+var (
+	ErrChanged  = errors.New("repository index changed; reopen the repository and retry")
+	ErrRecovery = errors.New("unfinished repository transaction; run recover before writing")
+	ErrCommit   = errors.New("repository commit failed")
+)
+
+// Each writer gets a private working index. Unchanged maps may be shared;
+// mutations replace those maps or explicitly detach them first. Only confirmed
+// publication advances the live generation, including after a lost response.
+type transaction struct {
+	live, work                    *Superblock
+	lock                          *storage.WriterLock
+	ctx                           context.Context
+	plan                          journal
+	started, published, uncertain bool
+	backup                        string
+	dirty                         bool
+	checkpointErr                 error
+	copiedVersions                map[string]bool
+}
+
+func (sb *Superblock) beginTransaction(ctx context.Context) (*transaction, error) {
+	if err := sb.requireWritable(); err != nil {
+		return nil, err
+	}
+	if err := archiveformat.CheckVersion(sb.Version); err != nil {
+		return nil, err
+	}
+	tx := &transaction{live: sb, ctx: ctx, backup: sb.sbFile + ".bak"}
+	if !sb.options.DryRun {
+		lock, err := sb.storage.LockWriter(ctx)
+		if err != nil {
+			return nil, err
+		}
+		tx.lock = lock
+		if err := checkPending(sb.storage); err != nil {
+			return nil, errors.Join(err, lock.Release())
+		}
+		if _, err := tx.current(false); err != nil {
+			return nil, errors.Join(err, lock.Release())
+		}
+	}
+	w := newSuperblock(sb.options)
+	w.storage, w.sbFile, w.tx = sb.storage, sb.sbFile, tx
+	w.Entries, w.Blobs, w.Blocks = sb.Entries, sb.Blobs, sb.Blocks
+	w.Generation, w.LastUpdate, w.readFromDisk, w.indexID = sb.Generation, sb.LastUpdate, sb.readFromDisk, sb.indexID
+	w.bytesWritten, w.totalBytesWritten = sb.bytesWritten, sb.totalBytesWritten
+	w.sigReceived = sb.sigReceived
+	tx.work = w
+	if err := tx.reset(); err != nil {
+		return nil, tx.finish(err)
+	}
+	return tx, nil
+}
+
+func (tx *transaction) reset() error {
+	tx.plan = journal{Base: tx.live.indexID}
+	tx.dirty = false
+	tx.started, tx.published, tx.uncertain = false, false, false
+	if tx.lock == nil {
+		return nil
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	tx.plan.ID = hex.EncodeToString(nonce[:])
+	if b, ok := tx.live.storage.(*storage.S3Backend); ok {
+		tx.work.storage = b.ForTransaction(tx.plan.ID)
+	}
+	return nil
+}
+
+// Merges add versions and immutable objects. Detach these maps at the start
+// and after each committed checkpoint so later failures cannot alter it.
+func (tx *transaction) detach() {
+	sb := tx.work
+	sb.Entries = maps.Clone(sb.Entries)
+	// Individual version maps are cloned on their first modification.
+	tx.copiedVersions = make(map[string]bool)
+	sb.Blocks = maps.Clone(sb.Blocks)
+	sb.Blobs = maps.Clone(sb.Blobs)
+}
+
+type indexState struct {
+	data     []byte
+	id, etag string
+}
+
+func indexDigest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
+
+func readIndexState(b storage.Backend, keepBytes bool) (indexState, error) {
+	r, _, err := openStoredSuperblock(b)
+	if errors.Is(err, os.ErrNotExist) {
+		return indexState{}, nil
+	}
+	if err != nil {
+		return indexState{}, err
+	}
+	// Only the backup needs a second in-memory copy of a large index.
+	h := sha256.New()
+	var buf bytes.Buffer
+	var dst io.Writer = h
+	if keepBytes {
+		dst = io.MultiWriter(h, &buf)
+	}
+	etag := storage.ETag(r)
+	_, err = io.Copy(dst, r)
+	if err = errors.Join(err, r.Close()); err != nil {
+		return indexState{}, err
+	}
+	return indexState{buf.Bytes(), hex.EncodeToString(h.Sum(nil)), etag}, nil
+}
+
+func (tx *transaction) current(keepBytes bool) (indexState, error) {
+	if err := tx.lock.Check(); err != nil {
+		return indexState{}, err
+	}
+	state, err := readIndexState(tx.live.storage, keepBytes)
+	if err != nil {
+		return state, err
+	}
+	if state.id != tx.live.indexID {
+		return state, ErrChanged
+	}
+	return state, nil
+}
+
+// track is called only after determining that a key does not already exist.
+// Record intent before the write, since a failed PUT may have reached storage.
+func (tx *transaction) track(key string) error {
+	if tx == nil || tx.lock == nil {
+		return nil
+	}
+	if err := tx.ctx.Err(); err != nil {
+		return err
+	}
+	if err := tx.startJournal(); err != nil {
+		tx.checkpointErr = fmt.Errorf("%w: start journal: %w", ErrCommit, err)
+		return tx.checkpointErr
+	}
+	if b, ok := tx.live.storage.(*storage.LocalBackend); ok {
+		if err := b.AppendIntent(key); err != nil {
+			tx.checkpointErr = fmt.Errorf("%w: record intent: %w", ErrCommit, err)
+			return tx.checkpointErr
+		}
+	}
+	tx.plan.Created = append(tx.plan.Created, key)
+	return nil
+}
+
+func (sb *Superblock) encodeIndex() ([]byte, error) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	err := json.NewEncoder(gz).Encode(sb)
+	if err = errors.Join(err, gz.Close()); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func (tx *transaction) publish(previous indexState, data []byte) error {
+	b := tx.live.storage
+	s3, remote := b.(*storage.S3Backend)
+	// A conditional PUT closes the race between the backup and publication.
+	// Otherwise recheck the exact bytes under the writer lock at the last moment.
+	if remote && (previous.id == "" || previous.etag != "") {
+		if err := tx.lock.Check(); err != nil {
+			return err
+		}
+		err := s3.PublishIndex(tx.live.sbFile, data, previous.id != "", previous.etag)
+		if !errors.Is(err, storage.ErrConditionsUnsupported) {
+			return err
+		}
+		// A provider without conditional PUT still participates in the
+		// exclusive claim protocol. Revalidate after the unsupported request.
+	}
+	if _, err := tx.current(false); err != nil {
+		return err
+	}
+	return b.PutBlob(tx.live.sbFile, data)
+}
+
+func (tx *transaction) commit() error {
+	if tx.lock == nil {
+		return nil
+	}
+	if err := tx.ctx.Err(); err != nil {
+		return err
+	}
+	w, sb := tx.work, tx.live
+	if !w.options.QuietIndex {
+		defer utils.NewStopwatch("Writing the super block").Stop()
+	}
+	w.Generation++
+	w.LastUpdate = time.Now()
+	data, err := w.encodeIndex()
+	if err != nil {
+		return err
+	}
+	previous, err := tx.current(true)
+	if err != nil {
+		return err
+	}
+	if previous.id != "" {
+		if err := sb.storage.PutBlob(tx.backup, previous.data); err != nil {
+			return fmt.Errorf("backing up superblock: %w", err)
+		}
+	}
+	tx.plan.Target = indexDigest(data)
+	if err := tx.prepareJournal(); err != nil {
+		return err
+	}
+	if err := tx.ctx.Err(); err != nil {
+		return err
+	}
+	if err := tx.publish(previous, data); err != nil {
+		current, readErr := readIndexState(sb.storage, false)
+		switch {
+		case readErr != nil || (current.id != previous.id && current.id != tx.plan.Target):
+			tx.uncertain = true
+			return errors.Join(fmt.Errorf("cannot confirm index publication; staged data preserved: %w", err), readErr)
+		case current.id == previous.id:
+			return fmt.Errorf("publishing superblock: %w", err)
+		}
+		// The exact bytes were accepted despite the failed acknowledgement.
+	}
+	tx.published = true
+	sb.Entries, sb.Blobs, sb.Blocks = w.Entries, w.Blobs, w.Blocks
+	sb.Generation, sb.LastUpdate = w.Generation, w.LastUpdate
+	sb.indexID, w.indexID = tx.plan.Target, tx.plan.Target
+	sb.readFromDisk, w.readFromDisk = true, true
+	sb.bytesWritten, w.bytesWritten = 0, 0
+	sb.totalBytesWritten = w.totalBytesWritten
+	sb.preview = nil
+	if len(tx.plan.Retire) > 0 {
+		if _, err := tx.current(false); err != nil {
+			return fmt.Errorf("index committed, cleanup deferred: %w", err)
+		}
+		if err := deleteObjects(sb.storage, tx.plan.Retire); err != nil {
+			return fmt.Errorf("index committed, cleanup failed: %w", err)
+		}
+	}
+	return tx.clearJournal()
+}
+
+func deleteObjects(b storage.Backend, keys []string) error {
+	var failures []error
+	for _, key := range keys {
+		if err := b.DeleteBlob(key); err != nil && !errors.Is(err, os.ErrNotExist) {
+			failures = append(failures, fmt.Errorf("delete %s: %w", key, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// finish never rolls back a confirmed or ambiguous publication. If either
+// ownership or the original index has changed, preserve all objects for review.
+func (tx *transaction) finish(result error) error {
+	if tx.lock == nil {
+		return result
+	}
+	if !tx.published && !tx.uncertain && tx.started {
+		_, err := tx.current(false)
+		if err == nil {
+			err = deleteObjects(tx.live.storage, tx.plan.Created)
+		}
+		if err == nil {
+			err = tx.clearJournal()
+		}
+		if err != nil {
+			result = errors.Join(result, fmt.Errorf("rollback incomplete: %w", err))
+		}
+	}
+	if tx.started && tx.durable() {
+		result = errors.Join(result, ErrRecovery)
+	}
+	return errors.Join(result, tx.lock.Release())
+}
+
+// A partial source may have installed blocks before a read or descriptor
+// failed. Preserve prior orphans and any data shared with a completed file.
+func (tx *transaction) discardIncomplete() error {
+	w := tx.work
+	used := make(map[string]bool)
+	for _, versions := range w.Entries {
+		for id, e := range versions {
+			used["entries/"+id] = true
+			if f, ok := e.(*RegularFile); ok {
+				used["blobs/"+f.BlobID] = true
+			}
+		}
+	}
+	for id, blob := range w.Blobs {
+		if !used["blobs/"+id] && tx.live.Blobs[id] == nil {
+			delete(w.Blobs, id)
+			continue
+		}
+		for _, block := range blob.Blocks {
+			used["blocks/"+block] = true
+		}
+	}
+	for id := range w.Blocks {
+		if !used["blocks/"+id] && tx.live.Blocks[id] == nil {
+			delete(w.Blocks, id)
+		}
+	}
+	var unused, kept []string
+	for _, key := range tx.plan.Created {
+		if used[key] {
+			kept = append(kept, key)
+		} else {
+			unused = append(unused, key)
+		}
+	}
+	if len(unused) > 0 {
+		if _, err := tx.current(false); err != nil {
+			return err
+		}
+		if err := deleteObjects(w.storage, unused); err != nil {
+			return err
+		}
+	}
+	tx.plan.Created = kept
+	return nil
+}

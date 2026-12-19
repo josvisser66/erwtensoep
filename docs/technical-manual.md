@@ -12,6 +12,7 @@ For command syntax and everyday workflows, use the user manual.
 - [Program initialization](#program-initialization)
 - [Archive model and format](#archive-model-and-format)
 - [Storage abstraction](#storage-abstraction)
+- [Repository transactions and recovery](#repository-transactions-and-recovery)
 - [Merge pipeline](#merge-pipeline)
 - [Reading, browsing, and restoring](#reading-browsing-and-restoring)
 - [Removal and reference tracking](#removal-and-reference-tracking)
@@ -92,7 +93,7 @@ Package `main` registers commands through `init` functions. Cobra's root
 3. Check the effective read-only setting and the resolved tar backend before
    opening storage. Reject write commands and force check-only mode for fsck.
    Only a local directory backend can prompt to create a missing directory.
-   Read-only mode and fsck require an existing repository. `hello` and
+   Read-only mode, fsck and recovery require an existing repository. `hello` and
    `recipe` skip repository initialization.
 4. Open the selected backend with `RepositoryLocation.Open`. S3 resolves the
    bucket's server, signing region and credential source before constructing
@@ -317,9 +318,10 @@ erwtensoep's CRC64 object names. The data is compressed, not encrypted.
 
 ## Storage abstraction
 
-[`storage.Backend`](../internal/storage/backend.go) defines four operations:
+[`storage.Backend`](../internal/storage/backend.go) defines five operations:
 
 ```go
+LockWriter(context.Context) (*WriterLock, error)
 GetBlob(key string) (io.ReadCloser, error)
 PutBlob(key string, data []byte) error
 DeleteBlob(key string) error
@@ -334,12 +336,12 @@ readers. Keys are backend-relative; storage handles physical fan-out.
 and writes objects using a temporary file in the destination directory. It
 writes, syncs, and closes that file, then renames it into place. Temporary files
 use mode `0600`. This avoids truncating an old index on a failed replacement.
-The parent directory is not explicitly synced, and multiple object writes do
-not form one transaction.
+Root-level replacements, including journal and index writes, also sync
+the repository directory.
 
-`DeleteBlob` removes the object and calls `pruneParents` for block, blob, and
-entry paths. The latter uses `rmdir` from the leaf toward the archive root,
-stopping at a nonempty directory. Empty category roots can disappear; the
+`DeleteBlob` resolves each fan-out directory with `openat` and `O_NOFOLLOW`.
+It uses `unlinkat` to remove the object and prune empty directories from the
+leaf toward the archive root, stopping at a nonempty directory. Empty category roots can disappear; the
 archive root remains. Later writes recreate needed directories.
 
 `ListBlobs` maps recognized fan-out paths back to canonical keys and sorts
@@ -491,8 +493,49 @@ objects, not noncurrent versions retained by a provider.
 The implementation targets general-purpose S3 buckets and compatible providers
 with path-style access and the operations above. S3 Express directory buckets,
 access-point routing, and provider-specific authentication modes are not part
-of this backend. It retains the existing single-writer archive model: individual
-object replacement does not make index and data updates transactional.
+of this backend.
+
+## Repository transactions and recovery
+
+[`transaction.go`](../internal/fs/transaction.go) coordinates index writers.
+Local writers take a nonblocking exclusive `flock` on the repository directory
+inode. Memory stores use a separate writer mutex. Read-only stores refuse the
+lock. A preview can simulate changes without acquiring a lock or writing data.
+
+Each S3 writer creates a random claim below `.erwtensoep-writers/` and
+requires a strongly consistent prefix listing showing only its own claim.
+Contenders may both back off. Each removes only its own claim. A writer
+checks its claim again before publication and cleanup. There is no timeout
+that could evict a slow writer. After verifying the owner has stopped,
+`recover --release-lock CLAIM` can remove that exact claim.
+
+1. Acquire the writer lock, reject pending recovery and compare the SHA-256
+   digest of the stored index with the bytes originally opened. A missing
+   index is a distinct state. Work against a private index until publication.
+2. Before installing new objects, write a `.erwtensoep.transaction` header.
+   Local writers append and sync each key before installation. S3 writers
+   set transaction metadata on PUT and CopyObject. A crash while staging on
+   S3 can require listing objects and reading their ownership metadata.
+3. Recheck the original index and back it up if present. Backup failure
+   aborts publication. Record the intended index digest and the sets of new
+   and retired objects before publishing a change that needs cleanup.
+4. Replace the index atomically. S3 uses `If-None-Match: *` for creation and
+   `If-Match` with the original GET's ETag for replacement. If a provider
+   lacks ETags or explicitly rejects conditional writes as unimplemented,
+   the claim and another index comparison guard the write. A failed
+   precondition never triggers an unconditional retry.
+5. On a failed acknowledgement, read back the exact index. A matching new
+   digest confirms success. An unchanged original allows rollback. Preserve
+   all objects when the outcome is uncertain. After confirmation, update the
+   live generation, delete retired objects, clear the journal and release
+   the lock. A cleanup failure leaves a pending journal on persistent stores.
+
+[`recover`](../internal/fs/recovery.go) verifies the journal against the
+active index under the same lock. It refuses unexpected index changes,
+invalid object IDs and any replay that could delete an indexed object.
+If an interrupted repair left its original damaged index active, recovery
+preserves all objects for a new fsck inspection. The index and object
+formats remain at version 0.
 
 ## Merge pipeline
 
@@ -503,8 +546,8 @@ Other standalone files are rejected. An explicit tar source prints a `WARNING`
 on stderr explaining that its members, rather than the container, will be
 archived. Detection occurs only at the source boundary: the directory walker
 and tar importer do not recursively expand tar files they encounter. The
-command defers its final index write when there are reported changes, preserving
-completed entries even when a later source returns an error. The recursive walker:
+command publishes each source separately, preserving completed entries
+when a later source returns an error. The recursive walker:
 
 1. Resolves the source root to an absolute host path and checks for archive
    directories to skip.
@@ -566,10 +609,9 @@ available, as regular entries using the link header's metadata and target's
 logical size and blob ID. The backend requires no tar-specific changes.
 Directories are implicit; unsupported special members are skipped with a warning.
 
-Preflight validation avoids importing a tar already damaged at the start, but
-does not make the operation transactional or snapshot a changing source. Backend
-errors, interruption, or source changes during import can leave partial results
-and unreferenced objects, just as a directory merge can. Headers, exclusion-file
+Preflight validation detects damage present before import. A changing source,
+an interruption or a later error can still leave completed files published.
+Headers, exclusion-file
 contents, and hard-link relationships consume memory proportional to the input
 metadata. By default tar payloads are read twice and gzip inputs are decompressed twice.
 The reader tracks the current member and counts bytes after decompression,
@@ -586,33 +628,29 @@ After the stream validates, the importer selects versions using the final
 rules, processes hard links after regular members and writes only the retained
 blob and entry descriptors. It deletes unused new blocks and merges the
 selected metadata into the working index. Until then, the destination index
-maps stay unchanged. On a handled failure, `mergeStage` attempts to delete
-the objects created for that source. It preserves pre-existing objects,
-including unindexed ones, and reports cleanup failures.
+maps stay unchanged. On failure, the transaction rolls back new objects for the
+current source, preserving pre-existing data including unindexed objects.
 
 ### Checkpoints and interruption
 
-The buffer pool has a mutex, but the archive maps themselves are not protected
-for simultaneous merge operations. On-disk block existence checks do not
-rehash existing contents. `fsck` is the path for full content validation.
+Imports trust indexed blocks and validate existing unindexed objects before
+reuse. `fsck` validates all stored content.
 
 `dataWrite` tracks uncompressed bytes written for objects, including descriptor
 JSON. `maybeWrite` checks the threshold after directory-source regular files and
-two-pass tar members, including completed hard links. A single-pass tar skips
-these checkpoints and relies on the enclosing command to save the index. The
-default CLI threshold is 1,000,000,000 bytes, not 1 GiB. `Write` increments the
-generation, sets the time, gzip-encodes the index, and resets the threshold
-counter after success. If the index was loaded from disk, it attempts a
-best-effort backup to `<index-name>.bak`; backup errors on this normal path
-are not propagated.
+two-pass tar members. A staged payload needed only by a later hard link
+delays checkpoints until the aliases are resolved. A single-pass tar skips
+these checkpoints until the stream validates. The default CLI threshold is
+1,000,000,000 bytes. Each checkpoint publishes a new generation, resets the
+byte counter and starts a fresh rollback plan under the same writer lock.
+Each source commits any outstanding completed work before returning.
 
 Dry-run mode changes in-memory working state but suppresses object/index
 writes. SIGINT/SIGTERM sets an atomic cancellation flag checked by directory,
 file, and tar-read loops. Each `Merge` unregisters its signal channel and stops
 its signal-waiting goroutine on return. A single-pass tar attempts to roll
 back its current source on cancellation. Other imports can retain partial results.
-Objects written before an interruption or index-write failure can be absent
-from the saved index, which fsck can detect.
+A failed checkpoint stops the import. Earlier committed checkpoints remain.
 
 ### Repository merges
 
@@ -658,7 +696,7 @@ in dependency order. It backs up the original compressed index and publishes
 the merged index once. An unchanged merge skips all writes. On a handled
 failure, cleanup targets only objects added by this run. If publishing
 fails, cleanup requires confirmation that the previous index is still active.
-After an interruption or an ambiguous remote write, inspect with `fsck -n`.
+After an interruption or an ambiguous remote write, run `recover` and then `fsck -n`.
 
 ## Reading, browsing, and restoring
 
@@ -813,16 +851,14 @@ recomputes reachability from all surviving entry versions:
 3. Collect referenced block IDs from those blobs, rejecting missing metadata.
 4. Build new blob/block maps and a garbage list of removed entry records and
    unreferenced indexed data objects.
-5. Save the new superblock before deleting garbage. If saving fails, restore
-   the previous in-memory maps, generation, and timestamp.
-6. Rebuild the block-to-blob back pointers, then delete garbage. Report cleanup
-   errors even though the new index has already been saved.
+5. Publish the replacement index in a transaction. The previous live maps,
+   generation and timestamp remain intact until publication is confirmed.
+6. Retire garbage after publication and rebuild the block-to-blob back
+   pointers. Report cleanup errors even when the new index is already active.
 
-This ordering keeps still-indexed data intact when the index write fails.
-A later cleanup failure can leave orphaned physical objects; it is not a
-rollback of deletion. Fsck detects those objects. Because fsck recovers usable
-orphan blobs, leftovers from an interrupted cleanup may appear in `lost+found`.
-Storage pruning removes empty physical parent directories after each deletion.
+A failed cleanup leaves a journal on local and S3 repositories. Run `recover`
+before fsck to finish the pending deletions. Local storage prunes empty
+physical parent directories after each deletion.
 
 ## Statistics
 
@@ -953,22 +989,14 @@ reconciliation and repair do not currently have separate percentage callbacks.
 
 `CheckReport.Repair` applies the plan after command-layer confirmation or `-y`:
 
-1. Refuse blocked plans and dry-run mode. Re-read the active index and compare
-   it byte-for-byte with the snapshot, including its prior absence.
-2. Save the original index to `superblock.json.gz.fsck.bak`, if present. Unlike
-   the ordinary backup path, a backup failure aborts repair.
-3. Remove invalid physical objects through the inspector, checking parent paths
-   and avoiding symlink traversal. Write recovered/recreated entry records.
-4. Atomically replace the active superblock through the storage backend.
-5. Delete scheduled entry, blob, and block objects, in that order, and prune
-   empty directories. Return aggregated cleanup errors.
-
-The index is rewritten before valid-layout corrupt/unusable objects are
-deleted, but invalid-layout cleanup and new entry writes occur before that
-rewrite. Repair is a sequence of operations, not a transaction with rollback.
-An index byte comparison detects some concurrent changes; it is not a lock or
-a snapshot of all object files. Keep the archive idle and rerun the check after
-repair, especially after a failure.
+1. Refuse blocked plans and dry runs. Acquire the writer lock, compare the
+   original index digest and recheck the inventory against the inspected plan.
+2. Stage missing recovery entries. Back up the original index to
+   `superblock.json.gz.fsck.bak` if present and publish the repaired index.
+3. Delete scheduled objects only after confirmed publication. Then remove
+   reviewed invalid physical paths and prune empty directories. Arbitrary
+   physical paths are never replayed from the journal. Repeat fsck if this
+   final cleanup fails.
 
 ### Rebuild
 
@@ -979,7 +1007,7 @@ referenced block header once and checks the four-byte original length, block
 size limits and blob and entry size totals. A validation failure leaves both
 the active index and any previous rebuild output untouched.
 
-After validation, `Write` stores the candidate as gzip-compressed
+Under the writer lock, rebuild stores the validated candidate as gzip-compressed
 `rebuilt_superblock.json`. Use `fsck` for block payload hashes, orphan
 recovery and storage layout repairs.
 
@@ -987,10 +1015,10 @@ recovery and storage layout repairs.
 
 - The full superblock, CLI tree, and fsck inventory/repair state live in memory.
   File reads stream blocks, but metadata memory usage grows with archive size.
-- Object replacement is at one local filename or S3 object, not across the archive.
-  There is no write-ahead log, archive-wide lock, or transactional snapshot.
-  Independent writers can overwrite one another's indexes. The history-file
-  lock does not coordinate archive access.
+- Coordination covers cooperating writers. Readers do not take snapshots.
+  Keep sources idle during reads and avoid older writers and external edits.
+  The history-file lock is independent. The journal supports process
+  interruption recovery. It cannot compensate for storage losing durable data.
 - Checksums detect accidental changes within their limits; they do not
   authenticate a hostile archive. Gzip is not encryption.
 - Source files can change during ingestion; metadata and block reads are not
@@ -1051,6 +1079,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | `internal/archiveformat/index_test.go`, `internal/fs/metadata_test.go`, `cmd/metadata_test.go` | Damaged indexes, unsupported versions, typed entry round trips, safe refusal, rebuild validation and recovery. |
 | `internal/fs/backup_test.go`, `restore_test.go`, `rebuild_test.go` | Versions, sharing, restoration patterns, independent index reconstruction. |
 | `internal/fs/merge_tar_test.go`, `internal/fs/merge_tar_single_test.go`, `cmd/merge_tar_test.go` | Both tar import modes, forward-only reads, rollback, metadata, hard links, exclusion order, size limits, dry runs, damaged/unsafe sources, fixed block boundaries, warnings, mixed sources and local/S3 round trips. |
+| `internal/fs/transaction_test.go`, `cmd/recover_test.go` | Competing writers, interrupted staging, conditional publication, lost responses, cleanup and recovery. |
 | `internal/fs/merge_repo_test.go`, `cmd/merge_repo_test.go` | Version union, dry-run counts and transfer estimates, block reuse, conflicts, rollback, inode identity, source protection, tar import, S3 copy requests and cross-backend fallback. |
 | `internal/storage/tar_test.go`, `readonly_test.go`, `internal/fs/readonly_test.go`, `cmd/tar_backend_test.go` | Tar offset reads, bounds, hard links, malformed/replaced inputs, modern/legacy indexes, read-only API enforcement, early command rejection, configuration overrides, and S3 reads without write requests. |
 | `internal/fs/read_test.go` | Streaming across blocks, early close, missing/corrupt content. |

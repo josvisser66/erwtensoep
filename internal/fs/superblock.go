@@ -3,11 +3,11 @@ package fs
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"sync/atomic"
 	"time"
 
@@ -35,6 +35,9 @@ type Superblock struct {
 	srcDir       string
 	sbFile       string
 	readFromDisk bool
+	indexID      string       // SHA-256 of the exact stored index, empty if absent.
+	tx           *transaction // set only on a private working copy
+	preview      *Superblock  // isolated, cumulative dry-run view
 	storage      storage.Backend
 
 	blocksDir  string
@@ -44,83 +47,53 @@ type Superblock struct {
 	bytesWritten      uint64
 	totalBytesWritten uint64
 
-	sigReceived atomic.Bool
+	sigReceived *atomic.Bool
 }
 
 func (sb *Superblock) Write() error {
-	return sb.writeWithBackup(nil)
-}
-
-// A caller that already holds the compressed index can avoid fetching it
-// again from storage solely to create the backup.
-func (sb *Superblock) writeWithBackup(previous []byte) error {
-	if err := sb.requireWritable(); err != nil {
+	tx, err := sb.beginTransaction(context.Background())
+	if err != nil {
 		return err
 	}
-	if err := archiveformat.CheckVersion(sb.Version); err != nil {
-		return err
-	}
-	if !sb.options.QuietIndex {
-		defer utils.NewStopwatch("Writing the super block").Stop()
-	}
-
-	if sb.options.DryRun {
-		return nil
-	}
-	if previous != nil {
-		if err := sb.storage.PutBlob(sb.sbFile+".bak", previous); err != nil {
-			return fmt.Errorf("backing up superblock: %w", err)
-		}
-	} else if sb.readFromDisk {
-		// Keep a backup of the previous superblock for manual recovery.
-		if fin, err := sb.storage.GetBlob(sb.sbFile); err == nil {
-			defer fin.Close()
-			if data, err := io.ReadAll(fin); err == nil {
-				_ = sb.storage.PutBlob(fmt.Sprintf("%s.bak", sb.sbFile), data)
-			}
-		}
-	}
-	sb.Generation++
-	sb.LastUpdate = time.Now()
-	var buf bytes.Buffer
-	wr := gzip.NewWriter(&buf)
-	encoder := json.NewEncoder(wr)
-	if err := encoder.Encode(sb); err != nil {
-		_ = wr.Close()
-		return err
-	}
-	if err := wr.Close(); err != nil {
-		return err
-	}
-	if err := sb.storage.PutBlob(sb.sbFile, buf.Bytes()); err != nil {
-		return err
-	}
-	sb.bytesWritten = 0
-	return nil
+	return tx.finish(tx.commit())
 }
 
 func (sb *Superblock) maybeWrite() error {
-	// Periodically persist the superblock based on accumulated bytes written.
-	if sb.bytesWritten >= uint64(sb.options.SuperblockWriteThreshold) {
+	if sb.options.DryRun || sb.bytesWritten < uint64(sb.options.SuperblockWriteThreshold) {
+		return nil
+	}
+	if sb.tx == nil {
 		return sb.Write()
 	}
-	return nil
+	if !sb.tx.dirty {
+		return nil
+	}
+	if err := sb.tx.commit(); err != nil {
+		sb.tx.checkpointErr = fmt.Errorf("%w: %w", ErrCommit, err)
+		return sb.tx.checkpointErr
+	}
+	sb.tx.detach()
+	if err := sb.tx.reset(); err != nil {
+		sb.tx.checkpointErr = fmt.Errorf("%w: %w", ErrCommit, err)
+	}
+	return sb.tx.checkpointErr
 }
 
 func newSuperblock(options *Options) *Superblock {
 	return &Superblock{
-		options:    options,
-		Version:    archiveformat.Version,
-		Generation: 0,
-		Entries:    make(map[string]Versions),
-		Blobs:      make(map[string]*Blob),
-		Blocks:     make(map[string]*Block),
-		LastUpdate: time.Time{},
-		storage:    options.Storage,
-		sbFile:     "superblock.json.gz",
-		blocksDir:  "blocks",
-		entriesDir: "entries",
-		blobsDir:   "blobs",
+		options:     options,
+		sigReceived: new(atomic.Bool),
+		Version:     archiveformat.Version,
+		Generation:  0,
+		Entries:     make(map[string]Versions),
+		Blobs:       make(map[string]*Blob),
+		Blocks:      make(map[string]*Block),
+		LastUpdate:  time.Time{},
+		storage:     options.Storage,
+		sbFile:      "superblock.json.gz",
+		blocksDir:   "blocks",
+		entriesDir:  "entries",
+		blobsDir:    "blobs",
 	}
 }
 
@@ -136,7 +109,7 @@ func GetSuperblock(options *Options) (*Superblock, error) {
 	if err := ensureStorage(options); err != nil {
 		return nil, err
 	}
-	sb, _, err := loadSuperblock(options, false)
+	sb, err := loadSuperblock(options)
 	if err != nil {
 		return nil, err
 	}
@@ -175,6 +148,9 @@ func (sb *Superblock) dataWrite(baseDir, hash string, data []byte) error {
 		return fmt.Errorf("unexpected number of bytes written: %d, expected %d", n, len(data))
 	}
 	if err := gzipWriter.Close(); err != nil {
+		return err
+	}
+	if err := sb.tx.track(key); err != nil {
 		return err
 	}
 	if err := sb.storage.PutBlob(key, buf.Bytes()); err != nil {

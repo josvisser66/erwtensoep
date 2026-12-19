@@ -2,6 +2,7 @@
 package s3test
 
 import (
+	"crypto/sha256"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ const SecretKey = "erwtensoep-test-secret"
 
 type Request struct {
 	Method, Path, Query, Authorization, Token, Encoding, CopySource string
+	IfMatch, IfNoneMatch                                            string
 }
 
 type Server struct {
@@ -27,6 +29,7 @@ type Server struct {
 	bucket, accessKey string
 	mu                sync.Mutex
 	objects           map[string][]byte
+	owners            map[string]string
 	requests          []Request
 	faults            map[string]fault
 }
@@ -43,7 +46,7 @@ func New(t *testing.T) *Server {
 
 func NewForBucket(t *testing.T, bucket, accessKey string) *Server {
 	t.Helper()
-	s := &Server{bucket: bucket, accessKey: accessKey, objects: make(map[string][]byte), faults: make(map[string]fault)}
+	s := &Server{owners: make(map[string]string), bucket: bucket, accessKey: accessKey, objects: make(map[string][]byte), faults: make(map[string]fault)}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serveHTTP))
 	t.Cleanup(s.Close)
 	return s
@@ -53,6 +56,7 @@ func (s *Server) Put(key string, data []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.objects[key] = append([]byte(nil), data...)
+	delete(s.owners, key)
 }
 
 func (s *Server) Snapshot() map[string][]byte {
@@ -74,6 +78,10 @@ func (s *Server) Requests() []Request {
 func (s *Server) Fail(method, key, code string, status int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if status == 0 {
+		delete(s.faults, method+" "+key)
+		return
+	}
 	s.faults[method+" "+key] = fault{code, status}
 }
 
@@ -82,7 +90,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, Request{r.Method, r.URL.Path, r.URL.RawQuery,
 		r.Header.Get("Authorization"), r.Header.Get("X-Amz-Security-Token"), r.Header.Get("Content-Encoding"),
-		r.Header.Get("X-Amz-Copy-Source")})
+		r.Header.Get("X-Amz-Copy-Source"), r.Header.Get("If-Match"), r.Header.Get("If-None-Match")})
 	if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential="+s.accessKey+"/") {
 		s3Error(w, "AccessDenied", http.StatusForbidden)
 		return
@@ -135,8 +143,22 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = xml.NewEncoder(w).Encode(result)
 		return
 	}
+	const metadata = "X-Amz-Meta-Erwtensoep-Transaction"
+	etag := func(data []byte) string { return fmt.Sprintf(`"%x"`, sha256.Sum256(data)) }
 	switch r.Method {
 	case http.MethodPut:
+		match, none := r.Header.Get("If-Match"), r.Header.Get("If-None-Match")
+		if match != "" || none != "" {
+			if f, ok := s.faults["CONDITIONAL "+key]; ok {
+				s3Error(w, f.code, f.status)
+				return
+			}
+			previous, exists := s.objects[key]
+			if (none == "*" && exists) || (match != "" && (!exists || match != etag(previous))) {
+				s3Error(w, "PreconditionFailed", http.StatusPreconditionFailed)
+				return
+			}
+		}
 		if header := r.Header.Get("X-Amz-Copy-Source"); header != "" {
 			if f, ok := s.faults["COPY "+key]; ok {
 				s3Error(w, f.code, f.status)
@@ -149,6 +171,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.objects[key] = append([]byte(nil), data...)
+			s.owners[key] = r.Header.Get(metadata)
 			w.Header().Set("Content-Type", "application/xml")
 			fmt.Fprint(w, "<CopyObjectResult><ETag>test-etag</ETag></CopyObjectResult>")
 			return
@@ -159,15 +182,29 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.objects[key] = data
-		w.Header().Set("ETag", `"test-etag"`)
+		s.owners[key] = r.Header.Get(metadata)
+		// Simulate a gateway reporting failure after storage accepted a PUT.
+		if f, ok := s.faults["AFTER "+key]; ok {
+			if unavailable, ok := s.faults["READBACK "+key]; ok {
+				s.faults["GET "+key] = unavailable
+			}
+			s3Error(w, f.code, f.status)
+			return
+		}
+		w.Header().Set("ETag", etag(data))
 	case http.MethodDelete:
 		delete(s.objects, key)
+		delete(s.owners, key)
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodGet, http.MethodHead:
 		data, ok := s.objects[key]
 		if !ok {
 			s3Error(w, "NoSuchKey", http.StatusNotFound)
 			return
+		}
+		w.Header().Set("ETag", etag(data))
+		if owner := s.owners[key]; owner != "" {
+			w.Header().Set(metadata, owner)
 		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		if r.Method == http.MethodGet {

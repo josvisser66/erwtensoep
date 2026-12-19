@@ -2,10 +2,12 @@ package fs
 
 import (
 	"compress/gzip"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"josvisser.nl/erwtensoep/internal/archiveformat"
 	"josvisser.nl/erwtensoep/internal/storage"
@@ -38,13 +40,25 @@ func (sb *Superblock) readBlockHeader(id string) (*Block, error) {
 
 // RebuildSuperblock constructs a separate candidate even when the active
 // index is missing or damaged. Publish it only after every reference checks out.
-func RebuildSuperblock(options *Options) error {
+func RebuildSuperblock(options *Options) (result error) {
 	defer utils.NewStopwatch("Rebuilding the super block").Stop()
 	if err := ensureStorage(options); err != nil {
 		return err
 	}
 	if storage.IsReadOnly(options.Storage) {
 		return storage.ErrReadOnly
+	}
+	var lock *storage.WriterLock
+	if !options.DryRun {
+		var err error
+		lock, err = options.Storage.LockWriter(context.Background())
+		if err != nil {
+			return err
+		}
+		defer func() { result = errors.Join(result, lock.Release()) }()
+	}
+	if err := checkPending(options.Storage); err != nil {
+		return err
 	}
 	sb := newSuperblock(options)
 	sb.sbFile = "rebuilt_superblock.json"
@@ -96,5 +110,17 @@ func RebuildSuperblock(options *Options) error {
 	}
 
 	fmt.Println()
-	return sb.Write()
+	if options.DryRun {
+		return nil
+	}
+	sb.Generation = 1
+	sb.LastUpdate = time.Now()
+	data, err := sb.encodeIndex()
+	if err != nil {
+		return err
+	}
+	if err := lock.Check(); err != nil {
+		return err
+	}
+	return sb.storage.PutBlob(sb.sbFile, data)
 }

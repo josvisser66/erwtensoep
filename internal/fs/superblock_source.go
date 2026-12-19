@@ -1,7 +1,8 @@
 package fs
 
 import (
-	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -36,51 +37,49 @@ func openStoredSuperblock(b storage.Backend) (io.ReadCloser, string, error) {
 	return legacy, "superblock.json", legacyErr
 }
 
-// Only fsck and the destination of merge_repo need the original for a backup.
-// A storage read/close failure must never become a repairable format problem.
-func readStoredIndex(reader io.ReadCloser, key string, keepOriginal bool) (*archiveformat.Index, []byte, error) {
-	var original bytes.Buffer
+// Fingerprint the exact stored bytes, including malformed input that fsck
+// can repair. A storage failure must never become a repairable format problem.
+func (sb *Superblock) readStoredIndex(reader io.ReadCloser, key string) (*archiveformat.Index, error) {
 	source := &checkedReader{Reader: reader}
-	var input io.Reader = source
-	if keepOriginal {
-		input = io.TeeReader(source, &original)
-	}
+	h := sha256.New()
+	input := io.TeeReader(source, h)
 	idx, err := archiveformat.DecodeIndex(input, key == "superblock.json.gz")
-	if keepOriginal && err == nil {
+	if err == nil {
 		// A broken stream can stop the decoder before the end of the object.
 		_, err = io.Copy(io.Discard, input)
 	}
 	if err := errors.Join(err, source.readErr, reader.Close()); err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", key, err)
+		return nil, fmt.Errorf("%s: %w", key, err)
 	}
-	return idx, original.Bytes(), nil
+	sb.indexID = hex.EncodeToString(h.Sum(nil))
+	return idx, nil
 }
 
 // loadSuperblock is the strict path shared by ordinary commands and both
 // sides of a repository merge. Only writable repositories can start empty.
-func loadSuperblock(options *Options, keepOriginal bool) (*Superblock, []byte, error) {
+func loadSuperblock(options *Options) (*Superblock, error) {
 	sb := newSuperblock(options)
 	reader, key, err := openStoredSuperblock(sb.storage)
 	if errors.Is(err, os.ErrNotExist) {
 		if sb.ReadOnly() {
-			return nil, nil, fmt.Errorf("read-only repository has no superblock; use fsck -n to inspect stored objects: %w", err)
+			return nil, fmt.Errorf("read-only repository has no superblock; use fsck -n to inspect stored objects: %w", err)
 		}
-		return sb, nil, nil
+		return sb, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	idx, original, err := readStoredIndex(reader, key, keepOriginal)
+	idx, err := sb.readStoredIndex(reader, key)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if len(idx.Problems) != 0 {
 		p := idx.Problems[0]
-		return nil, nil, fmt.Errorf("%s: %s", path.Join(key, p.Field), p.Detail)
+		return nil, fmt.Errorf("%s: %s", path.Join(key, p.Field), p.Detail)
 	}
 	if err := sb.loadRecords(idx); err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", key, err)
+		return nil, fmt.Errorf("%s: %w", key, err)
 	}
 	sb.readFromDisk = true
-	return sb, original, nil
+	return sb, nil
 }

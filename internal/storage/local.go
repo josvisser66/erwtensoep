@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 type LocalBackend struct {
@@ -24,6 +26,9 @@ func (b *LocalBackend) GetBlob(key string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
+	if key == JournalKey {
+		return os.OpenFile(full, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	}
 	return os.Open(full)
 }
 
@@ -32,7 +37,11 @@ func (b *LocalBackend) BlobSize(key string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	info, err := os.Stat(full)
+	stat := os.Stat
+	if key == JournalKey {
+		stat = os.Lstat
+	}
+	info, err := stat(full)
 	if err != nil {
 		return 0, err
 	}
@@ -64,7 +73,22 @@ func (b *LocalBackend) PutBlob(key string, data []byte) error {
 	if err := errors.Join(writeErr, f.Close()); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), full)
+	if err := os.Rename(f.Name(), full); err != nil {
+		return err
+	}
+	// Persist control-file replacements before the next transaction phase.
+	if filepath.Dir(full) == b.root {
+		return b.syncRoot()
+	}
+	return nil
+}
+
+func (b *LocalBackend) syncRoot() error {
+	dir, err := os.Open(b.root)
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }
 
 func (b *LocalBackend) DeleteBlob(key string) error {
@@ -72,10 +96,50 @@ func (b *LocalBackend) DeleteBlob(key string) error {
 	if err != nil {
 		return err
 	}
+	if prefix, id, ok := splitFanoutKey(key); ok {
+		return b.deleteObject(fanoutPath(prefix, id))
+	}
 	if err := os.Remove(full); err != nil {
 		return err
 	}
+	if key == JournalKey {
+		return b.syncRoot()
+	}
 	return b.pruneParents(full)
+}
+
+// Transaction recovery can be replaying names from an untrusted archive.
+// Resolve each component relative to a pinned directory and never follow a
+// symlink into another tree, even when pruning newly empty fanout directories.
+func (b *LocalBackend) deleteObject(rel string) error {
+	root, err := os.Open(b.root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dirs := []int{int(root.Fd())}
+	parts := strings.Split(rel, string(filepath.Separator))
+	for _, name := range parts[:len(parts)-1] {
+		fd, err := unix.Openat(dirs[len(dirs)-1], name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_DIRECTORY, 0)
+		if err != nil {
+			return &os.PathError{Op: "openat", Path: rel, Err: err}
+		}
+		defer unix.Close(fd)
+		dirs = append(dirs, fd)
+	}
+	for i := len(parts) - 1; i >= 0; i-- {
+		flags := 0
+		if i < len(parts)-1 {
+			flags = unix.AT_REMOVEDIR
+		}
+		if err := unix.Unlinkat(dirs[i], parts[i], flags); err != nil {
+			if flags != 0 && (errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EEXIST)) {
+				break
+			}
+			return &os.PathError{Op: "unlinkat", Path: rel, Err: err}
+		}
+	}
+	return nil
 }
 
 func (b *LocalBackend) pruneParents(full string) error {

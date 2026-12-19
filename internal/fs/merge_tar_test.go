@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -209,10 +210,16 @@ func testMergeTarExclusionsLimitsAndDryRun(t *testing.T, single bool) {
 	if err := opts.Storage.ListBlobs("", func(key string) error { t.Errorf("dry run wrote %s", key); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	// Use a fresh superblock after a dry run, whose working maps are ephemeral.
-	previewBytes := sb.totalBytesWritten
+	// Multiple previews share simulated data, but a real merge on the same
+	// handle must still install every object.
+	previewBytes := sb.preview.totalBytesWritten
+	if len(sb.Entries)+len(sb.Blobs)+len(sb.Blocks) != 0 {
+		t.Fatal("dry run changed live index")
+	}
+	if n, failures, err := sb.Merge(file); err != nil || failures != 0 || n != 0 {
+		t.Fatalf("repeat preview: %d %d %v", n, failures, err)
+	}
 	opts.DryRun = false
-	sb, _ = GetSuperblock(opts)
 	if n, failures, err := sb.Merge(file); err != nil || failures != 0 || n != 4 {
 		t.Fatalf("merge: %d, %d, %v", n, failures, err)
 	}
@@ -366,4 +373,31 @@ func TestMergeTarRejectsMetadataThatCannotRoundTripAsJSON(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestMergeTarCheckpointExcludesUnresolvedLinkPayload(t *testing.T) {
+	sb, opts := newTarArchive(t)
+	opts.SuperblockWriteThreshold = 1
+	source := writeTestTar(t, ".tar", []tarTestEntry{
+		tarFile("first", "first content"), tarFile("hidden", "needed only for alias"), tarFile("second", "second content"),
+		tarLink("alias", "hidden", tar.TypeLink), tarFile(".erwtensoep", "hidden\n.erwtensoep\n"),
+	})
+	writes := 0
+	failure := errors.New("alias write failed")
+	sb.storage = &tarWriteBackend{Backend: opts.Storage, beforeWrite: func(key string) error {
+		if strings.HasPrefix(key, "entries/") {
+			writes++
+			if writes == 3 {
+				return failure
+			}
+		}
+		return nil
+	}}
+	if _, _, err := sb.Merge(source); !errors.Is(err, failure) {
+		t.Fatalf("merge: %v", err)
+	}
+	if len(sb.Entries) != 2 || len(sb.Blobs) != 2 || len(sb.Blocks) != 2 {
+		t.Fatal("incomplete hard-link target in published index")
+	}
+	checkMergedRepo(t, *opts)
 }

@@ -158,6 +158,9 @@ func (sb *Superblock) mergeTar(filename string) (changes, failures int, resultEr
 	if _, err := source.Seek(0, io.SeekStart); err != nil {
 		return 0, 0, err
 	}
+	// An excluded payload can belong to a later hard link. Once it has
+	// been staged, defer checkpoints until the aliases have been resolved.
+	pendingAliases := false
 	index := 0
 	err = sb.readTar(source, compressed, "Reading", func(h *tar.Header, data *tar.Reader) error {
 		if index >= len(members) || !reflect.DeepEqual(h, members[index].header) {
@@ -173,6 +176,7 @@ func (sb *Superblock) mergeTar(filename string) (changes, failures int, resultEr
 				n, err = sb.mergeRegularEntry(member.file, func() (*Blob, error) { return member.file.blobifyReader(sb, data) })
 			} else if member.needed {
 				// An included hard link may refer to a file excluded by name.
+				pendingAliases = true
 				var blob *Blob
 				blob, err = member.file.blobifyReader(sb, data)
 				if err == nil {
@@ -188,6 +192,9 @@ func (sb *Superblock) mergeTar(filename string) (changes, failures int, resultEr
 		changes += n
 		if err != nil {
 			return fmt.Errorf("%s: %w", member.name, err)
+		}
+		if pendingAliases {
+			return nil
 		}
 		return sb.maybeWrite()
 	})
@@ -215,8 +222,10 @@ func (sb *Superblock) mergeTar(filename string) (changes, failures int, resultEr
 		if err != nil {
 			return changes, 0, err
 		}
-		if err := sb.maybeWrite(); err != nil {
-			return changes, 0, err
+		if !pendingAliases {
+			if err := sb.maybeWrite(); err != nil {
+				return changes, 0, err
+			}
 		}
 	}
 	return changes, 0, nil

@@ -1,10 +1,10 @@
 package fs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 )
 
 // RemoveTargets returns sorted, unique paths using the same selection rules as
@@ -123,12 +123,18 @@ func (sb *Superblock) removeVersions(selected map[string][]string) (int, int, er
 		}
 	}
 
-	oldEntries, oldBlobs, oldBlocks := sb.Entries, sb.Blobs, sb.Blocks
-	oldGeneration, oldUpdate := sb.Generation, sb.LastUpdate
-	sb.Entries, sb.Blobs, sb.Blocks = entries, blobs, blocks
-	if err := sb.Write(); err != nil {
-		sb.Entries, sb.Blobs, sb.Blocks = oldEntries, oldBlobs, oldBlocks
-		sb.Generation, sb.LastUpdate = oldGeneration, oldUpdate
+	tx, err := sb.beginTransaction(context.Background())
+	if err != nil {
+		return 0, 0, err
+	}
+	tx.work.Entries, tx.work.Blobs, tx.work.Blocks = entries, blobs, blocks
+	for _, key := range garbage {
+		if !entryRefs[key] {
+			tx.plan.Retire = append(tx.plan.Retire, key)
+		}
+	}
+	err = tx.finish(tx.commit())
+	if !tx.published {
 		return 0, 0, err
 	}
 	for _, block := range blocks {
@@ -140,14 +146,5 @@ func (sb *Superblock) removeVersions(selected map[string][]string) (int, int, er
 		}
 	}
 
-	var errs []error
-	for _, key := range garbage {
-		if entryRefs[key] {
-			continue
-		}
-		if err := sb.storage.DeleteBlob(key); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, fmt.Errorf("removed entries, but could not delete unused object %s: %w", key, err))
-		}
-	}
-	return pathsRemoved, versionsRemoved, errors.Join(errs...)
+	return pathsRemoved, versionsRemoved, err
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"strings"
 )
 
 // Candidate blocks are streamed to their normal keys. Blob and entry
@@ -25,14 +26,6 @@ func (sb *Superblock) mergeTarSinglePass(input io.Reader, compressed bool) (chan
 		blobs:      make(map[string]*Blob),
 		added:      newSuperblock(sb.options),
 	}
-	before := sb.bytesWritten
-	defer func() {
-		if err != nil {
-			sb.bytesWritten = before
-			err = errors.Join(err, t.rollback())
-		}
-	}()
-
 	members, err := sb.scanTar(input, compressed, t.readFile)
 	if err != nil {
 		return 0, err
@@ -68,9 +61,6 @@ func (t *tarImport) storeBlock(id string, data []byte) error {
 		if err := t.dst.dataWrite(t.dst.blocksDir, id, data); err != nil {
 			return err
 		}
-		if !t.dst.options.DryRun {
-			t.staged = append(t.staged, stagedObject{t.dst.blocksDir, id})
-		}
 	}
 	t.blocks[id] = block
 	return nil
@@ -103,15 +93,12 @@ func (t *tarImport) finish(members []*tarMember) (int, error) {
 		return 0, ErrInterrupted
 	}
 
-	// Only now can a checkpoint or the command's final index write include
-	// this source. Earlier successful sources remain intact on any failure.
+	// Make this source eligible for publication only after validation.
 	maps.Copy(sb.Blocks, t.added.Blocks)
 	maps.Copy(sb.Blobs, t.added.Blobs)
-	for name, versions := range t.added.Entries {
-		if sb.Entries[name] == nil {
-			sb.Entries[name] = versions
-		} else {
-			maps.Copy(sb.Entries[name], versions)
+	for _, versions := range t.added.Entries {
+		for id, entry := range versions {
+			sb.addEntry(id, entry)
 		}
 	}
 	return changes, nil
@@ -189,21 +176,21 @@ func (t *tarImport) keepBlob(id string) error {
 	return nil
 }
 
-// Delete only blocks we created that no selected version needs. Remove
-// successful deletions from the rollback list in case a later delete fails.
+// The transaction owns precisely the objects introduced by this source.
+// Drop excluded candidates after validation, before publishing the index.
 func (t *tarImport) discardUnusedBlocks() error {
-	for i := len(t.staged) - 1; i >= 0; i-- {
-		object := t.staged[i]
-		if object.section != t.dst.blocksDir || t.added.Blocks[object.id] != nil {
+	tx := t.dst.tx
+	kept := make([]string, 0, len(tx.plan.Created))
+	for _, key := range tx.plan.Created {
+		id, block := strings.CutPrefix(key, "blocks/")
+		if !block || t.added.Blocks[id] != nil {
+			kept = append(kept, key)
 			continue
 		}
-		key := blobKey(object.section, object.id)
 		if err := t.dst.storage.DeleteBlob(key); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("discarding unused block %s: %w", key, err)
 		}
-		last := len(t.staged) - 1
-		t.staged[i] = t.staged[last]
-		t.staged = t.staged[:last]
 	}
+	tx.plan.Created = kept
 	return nil
 }

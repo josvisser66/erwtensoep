@@ -55,7 +55,7 @@ func (sb *Superblock) mergeSymlinkEntry(sl *Symlink) (int, error) {
 	}
 
 	fmt.Printf("%s -> %s\n", sl.Path, sl.Target)
-	if err := sb.jsonWrite(sb.entriesDir, h, sl); err != nil {
+	if err := (&mergeStage{dst: sb}).stageDescriptor(sb.entriesDir, h, sl); err != nil {
 		return 0, err
 	}
 	sb.addEntry(h, sl)

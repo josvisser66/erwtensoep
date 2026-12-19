@@ -3,6 +3,7 @@ package fs
 import (
 	"cmp"
 	"errors"
+	"maps"
 	"math"
 )
 
@@ -85,9 +86,17 @@ func (sb *Superblock) resolveFileVersion(file *RegularFile, pending Versions) (b
 }
 
 func (sb *Superblock) addEntry(id string, entry Entry) {
+	if sb.tx != nil {
+		sb.tx.dirty = true
+	}
 	name := entry.GetPath()
 	if sb.Entries[name] == nil {
 		sb.Entries[name] = make(Versions)
+	} else if sb.tx != nil && sb.tx.copiedVersions != nil && !sb.tx.copiedVersions[name] {
+		sb.Entries[name] = maps.Clone(sb.Entries[name])
+	}
+	if sb.tx != nil && sb.tx.copiedVersions != nil {
+		sb.tx.copiedVersions[name] = true
 	}
 	sb.Entries[name][id] = entry
 }

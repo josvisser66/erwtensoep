@@ -37,6 +37,16 @@ func TestBackupSafetyCLI(t *testing.T) {
 			t.Fatalf("%s: got %q, want %q: %v", path, data, want, err)
 		}
 	}
+	t.Run("preview leaves missing repository absent", func(t *testing.T) {
+		repo, src := filepath.Join(t.TempDir(), "new"), t.TempDir()
+		write(filepath.Join(src, "file"), "preview")
+		if output := run(0, "-a", repo, "merge", "--dry-run", src); !strings.Contains(output, "1 changes, 0 errors") {
+			t.Fatal(output)
+		}
+		if _, err := os.Stat(repo); !os.IsNotExist(err) {
+			t.Fatalf("dry run created repository: %v", err)
+		}
+	})
 	t.Run("unreadable file reports partial success", func(t *testing.T) {
 		repo, src, out := t.TempDir(), t.TempDir(), t.TempDir()
 		bad := filepath.Join(src, "unreadable")
