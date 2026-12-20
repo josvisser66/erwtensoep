@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +40,7 @@ type transaction struct {
 	dirty                         bool
 	checkpointErr                 error
 	copiedVersions                map[string]bool
+	removal                       *removalPlan
 }
 
 func (sb *Superblock) beginTransaction(ctx context.Context) (*transaction, error) {
@@ -184,7 +184,7 @@ func (tx *transaction) track(key string) error {
 func (sb *Superblock) encodeIndex() ([]byte, error) {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
-	err := json.NewEncoder(gz).Encode(sb)
+	err := sb.writeIndex(gz)
 	if err = errors.Join(err, gz.Close()); err != nil {
 		return nil, err
 	}
@@ -269,6 +269,10 @@ func (tx *transaction) commit() error {
 	tx.published = true
 
 	sb.Entries, sb.Blobs, sb.Blocks = w.Entries, w.Blobs, w.Blocks
+	sb.refsValid = false
+	if tx.removal != nil {
+		tx.removal.apply(sb)
+	}
 	sb.Generation, sb.LastUpdate = w.Generation, w.LastUpdate
 	sb.indexID, w.indexID = tx.plan.Target, tx.plan.Target
 	sb.readFromDisk, w.readFromDisk = true, true

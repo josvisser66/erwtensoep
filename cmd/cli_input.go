@@ -186,14 +186,14 @@ func (s *archiveShell) completePath(prefix string, directoriesOnly, followLinks 
 			}
 		}
 	}
-	for _, child := range n.children {
+	for _, child := range n.children() {
 		name := path.Base(child.path)
 		if !strings.HasPrefix(name, base) || (strings.HasPrefix(name, ".") && !strings.HasPrefix(base, ".")) ||
 			strings.IndexFunc(name, unicode.IsControl) >= 0 {
 			continue
 		}
 		isDir := child.isDir()
-		if followLinks && !isDir && s.nodes[directoryKey(child.path)] == nil {
+		if followLinks && !isDir && s.nodes.lookup(directoryKey(child.path)) == nil {
 			if resolved, err := s.resolve(parent+name, true); err == nil {
 				isDir = resolved.isDir()
 			}

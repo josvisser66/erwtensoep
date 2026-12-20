@@ -4,12 +4,13 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path"
-	"reflect"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -25,12 +26,17 @@ func isTarSource(name string) bool {
 }
 
 type tarMember struct {
-	header  *tar.Header
-	name    string
-	target  *tarMember // hard-link target in this tar, never a host path
-	file    *RegularFile
-	include bool
-	needed  bool // regular-file data needed by this member or a hard link
+	// The first pass retains only imported metadata and a digest of the
+	// physical header, including extended records. Never retain PAX maps.
+	headerSum [sha256.Size]byte
+	kind      byte
+	linkname  string
+	symlink   *Symlink
+	name      string
+	target    *tarMember // hard-link target in this tar, never a host path
+	file      *RegularFile
+	include   bool
+	needed    bool // regular-file data needed by this member or a hard link
 }
 
 func tarRegular(h *tar.Header) bool {
@@ -58,10 +64,15 @@ func tarStats(h *tar.Header) FileStats {
 }
 
 func (sb *Superblock) tarIgnored(name string, patterns map[string][]string) bool {
+	if len(patterns) == 0 {
+		return false
+	}
 	var inherited *ignorePatterns
 	dir := "."
 	for _, component := range strings.Split(name, "/") {
-		inherited = &ignorePatterns{patterns: patterns[dir], prev: inherited}
+		if rules := patterns[dir]; len(rules) > 0 {
+			inherited = &ignorePatterns{patterns: rules, prev: inherited}
+		}
 		if inherited.match(component, sb) {
 			return true
 		}
@@ -76,6 +87,7 @@ type mergeSourceReader struct {
 	phase, member string
 	scanned       uint64
 	nextReport    uint64
+	headerHash    hash.Hash
 }
 
 func (r *mergeSourceReader) progress() {
@@ -90,6 +102,9 @@ func (r *mergeSourceReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	n, err := r.Reader.Read(p)
+	if r.headerHash != nil {
+		r.headerHash.Write(p[:n])
+	}
 	r.scanned += uint64(n)
 	if r.scanned >= r.nextReport {
 		r.progress()
@@ -99,7 +114,7 @@ func (r *mergeSourceReader) Read(p []byte) (int, error) {
 
 // Read through all members and the gzip trailer, including ignored data. Tar
 // EOF alone can precede the gzip checksum; Close does not validate that checksum.
-func (sb *Superblock) readTar(input io.Reader, compressed bool, phase string, visit func(*tar.Header, *tar.Reader) error) error {
+func (sb *Superblock) readTar(input io.Reader, compressed bool, phase string, checkHeaders bool, visit func(*tar.Header, *tar.Reader, [sha256.Size]byte) error) error {
 	if compressed {
 		gz, err := gzip.NewReader(input)
 		if err != nil {
@@ -110,8 +125,23 @@ func (sb *Superblock) readTar(input io.Reader, compressed bool, phase string, vi
 	}
 	scan := &mergeSourceReader{Reader: input, sb: sb, phase: phase}
 	reader := tar.NewReader(scan)
+	var digest hash.Hash
+	if checkHeaders {
+		digest = sha256.New()
+	}
+	var sum [sha256.Size]byte
 	for {
+		// Each previous payload was drained. Next consumes the inter-member
+		// padding and all header records, including GNU and PAX extensions.
+		if digest != nil {
+			digest.Reset()
+			scan.headerHash = digest
+		}
 		header, err := reader.Next()
+		scan.headerHash = nil
+		if digest != nil {
+			digest.Sum(sum[:0])
+		}
 		if errors.Is(err, io.EOF) {
 			_, err = io.Copy(io.Discard, scan)
 			return err
@@ -123,7 +153,7 @@ func (sb *Superblock) readTar(input io.Reader, compressed bool, phase string, vi
 			scan.member = header.Name
 			scan.progress()
 		}
-		if err := visit(header, reader); err != nil {
+		if err := visit(header, reader, sum); err != nil {
 			return err
 		}
 		if _, err := io.Copy(io.Discard, reader); err != nil {
@@ -161,8 +191,8 @@ func (sb *Superblock) mergeTar(filename string) (changes, failures int, resultEr
 	// been staged, defer checkpoints until the aliases have been resolved.
 	pendingAliases := false
 	index := 0
-	err = sb.readTar(source, compressed, "Reading", func(h *tar.Header, data *tar.Reader) error {
-		if index >= len(members) || !reflect.DeepEqual(h, members[index].header) {
+	err = sb.readTar(source, compressed, "Reading", true, func(h *tar.Header, data *tar.Reader, sum [sha256.Size]byte) error {
+		if index >= len(members) || sum != members[index].headerSum {
 			return errors.New("tar source changed between validation and import")
 		}
 		member := members[index]
@@ -207,13 +237,13 @@ func (sb *Superblock) mergeTar(filename string) (changes, failures int, resultEr
 		if err := sb.options.ctx().Err(); err != nil {
 			return changes, 0, err
 		}
-		if member.header.Typeflag != tar.TypeLink || !member.include {
+		if member.kind != tar.TypeLink || !member.include {
 			continue
 		}
 		n, err := sb.mergeRegularEntry(member.file, func() (*Blob, error) {
 			blob := sb.Blobs[member.target.file.BlobID]
 			if blob == nil {
-				return nil, fmt.Errorf("missing data for hard-link target %q", member.header.Linkname)
+				return nil, fmt.Errorf("missing data for hard-link target %q", member.linkname)
 			}
 			return blob, nil
 		})
@@ -245,8 +275,8 @@ func (sb *Superblock) scanTar(input io.Reader, compressed bool, stage func(*Regu
 	if stage != nil {
 		phase = "Streaming"
 	}
-	err := sb.readTar(input, compressed, phase, func(h *tar.Header, data *tar.Reader) error {
-		member := &tarMember{header: h}
+	err := sb.readTar(input, compressed, phase, stage == nil, func(h *tar.Header, data *tar.Reader, sum [sha256.Size]byte) error {
+		member := &tarMember{kind: h.Typeflag, headerSum: sum}
 		members = append(members, member)
 		if h.Typeflag == tar.TypeXGlobalHeader {
 			return nil
@@ -264,7 +294,12 @@ func (sb *Superblock) scanTar(input io.Reader, compressed bool, stage func(*Regu
 		if h.Typeflag == tar.TypeSymlink && !archiveformat.ValidTarget(h.Linkname) {
 			return fmt.Errorf("%s: invalid symlink target", name)
 		}
+		if stage != nil && h.Typeflag == tar.TypeSymlink {
+			member.symlink = &Symlink{Path: name, Target: h.Linkname, FileStats: tarStats(h)}
+		}
 		if h.Typeflag == tar.TypeLink {
+			member.linkname = h.Linkname
+			member.file = &RegularFile{Path: name, FileStats: tarStats(h)}
 			target, err := tarPath(h.Linkname, false)
 			if err != nil {
 				return fmt.Errorf("%s: hard link: %w", name, err)
@@ -307,33 +342,31 @@ func (sb *Superblock) scanTar(input io.Reader, compressed bool, stage func(*Regu
 		if err := sb.options.ctx().Err(); err != nil {
 			return nil, err
 		}
-		h := member.header
 		member.include = member.name != "" && !sb.tarIgnored(member.name, patterns)
-		if tarRegular(h) {
-			member.needed = member.include && h.Size >= sb.options.MinSize && h.Size <= sb.options.MaxSize
+		if member.file != nil && member.kind != tar.TypeLink {
+			member.needed = member.include && member.file.size >= sb.options.MinSize && member.file.size <= sb.options.MaxSize
 		}
 	}
 	for _, member := range members {
 		if err := sb.options.ctx().Err(); err != nil {
 			return nil, err
 		}
-		if member.header.Typeflag != tar.TypeLink || !member.include {
+		if member.kind != tar.TypeLink || !member.include {
 			continue
 		}
 		target := member
 		visited := make(map[*tarMember]bool)
-		for target != nil && target.header.Typeflag == tar.TypeLink {
+		for target != nil && target.kind == tar.TypeLink {
 			if visited[target] {
 				return nil, fmt.Errorf("%s: cyclic tar hard link", member.name)
 			}
 			visited[target] = true
 			target = target.target
 		}
-		if target == nil || !tarRegular(target.header) {
-			return nil, fmt.Errorf("%s: hard-link target %q is not a regular file in this tar", member.name, member.header.Linkname)
+		if target == nil || target.file == nil {
+			return nil, fmt.Errorf("%s: hard-link target %q is not a regular file in this tar", member.name, member.linkname)
 		}
 		member.target = target
-		member.file = &RegularFile{Path: member.name, FileStats: tarStats(member.header)}
 		member.file.Mode &^= os.ModeType
 		member.file.Size, member.file.size = target.file.Size, target.file.size
 		alreadySaved, err := sb.resolveFileVersion(member.file, nil)

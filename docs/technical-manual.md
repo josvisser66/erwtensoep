@@ -52,7 +52,7 @@ erwtensoep/
 | [`cmd/config_command.go`](../cmd/config_command.go), [`config_validate.go`](../cmd/config_validate.go) | Effective configuration, strict validation and credential redaction. |
 | [`cmd/config_encrypt.go`](../cmd/config_encrypt.go), [`config_crypto.go`](../cmd/config_crypto.go) | In-place configuration encryption, terminal password entry and deferred credential decryption. |
 | `cmd/merge.go`, `list.go`, `remove.go`, `restore.go`, `verify.go`, `rebuild.go`, `stats.go`, `fsck.go` | Top-level command arguments, output, and confirmation behavior. |
-| [`cmd/cli.go`](../cmd/cli.go), [`cli_fs.go`](../cmd/cli_fs.go) | Shell loop, tokenizer/globbing, virtual directory tree, archive path resolution. |
+| [`cmd/cli.go`](../cmd/cli.go), [`cli_fs.go`](../cmd/cli_fs.go) | Shell loop, tokenizer/globbing, on-demand directory listings, archive path resolution. |
 | `cmd/cli_commands.go`, `cli_versions.go`, `cli_display.go`, `cli_rm.go`, `version_selection.go`, `remove_versions.go` | Navigation/listing/usage, saved-version tables, streaming display/pager, and shared single/multiple version-selection prompts. |
 | [`cmd/cli_input.go`](../cmd/cli_input.go), [`cli_history.go`](../cmd/cli_history.go) | Terminal editor, completion, persistent history. |
 | [`internal/fs/superblock.go`](../internal/fs/superblock.go), `options.go`, `storage.go` | Index lifecycle, serialization, options, default backend. |
@@ -233,7 +233,8 @@ or duplicate top-level field prevents even automatic repair.
 
 The loader checks block IDs and lengths, ordered blob hashes, entry types,
 paths, version IDs, references and size totals. It populates parsed sizes and
-block-to-blob references as it builds the typed index. Opening an index
+reference counts as it builds the typed index. It releases decoded raw
+records and reuses validated IDs and path strings. Opening an index
 requires no separate descriptor or block payload reads. Use `fsck` to compare
 the index with stored objects.
 
@@ -588,6 +589,14 @@ If an interrupted repair left its original damaged index active, recovery
 preserves all objects for a new fsck inspection. The index and object
 formats remain at version 0.
 
+### Index serialization
+
+[`writeIndex`](../internal/fs/index_write.go) emits version 0 JSON one
+record at a time into gzip, sorting the keys of one section at a time.
+The encoder keeps the original field order, escaping and final newline.
+The compressed index remains buffered for publication. A regression test
+compares the JSON bytes with the standard library's whole-index encoding.
+
 ## Merge pipeline
 
 The command loads the superblock and calls `Merge` for each source argument.
@@ -671,7 +680,11 @@ member at a directory determines its rules. Needed payloads include data for
 included hard links whose target path is excluded. Content detection reads the target even for an existing alias so changes
 with preserved timestamps are detected.
 
-The default second pass checks that headers still match the first pass and streams
+Member records retain imported metadata and hard-link relationships. The
+two-pass importer hashes the raw bytes consumed by each `tar.Reader.Next`,
+including padding, PAX records and GNU extension headers. This avoids keeping
+complete headers and extension maps. Single-pass imports skip header hashing.
+The default second pass checks these digests and streams
 needed regular members into the ordinary block/blob pipeline. Tar metadata uses
 header permissions, mtime, and owner/group names (or numeric strings). Symlink
 size is the target-text length. Hard links are written after their payloads are
@@ -781,9 +794,11 @@ releases the current block. This bounds open file descriptors and avoids
 loading a whole archived file in memory. Fully consumed blocks receive gzip
 validation, but this reader does not recompute CRC64 IDs as fsck does.
 
-The CLI builds an `archiveTree` snapshot from the latest entry per path. Equal
-modification times are ordered by revision and then by entry ID. It
-synthesizes parent directories while retaining any file entry at the same path.
+The CLI and `mc` share a sorted slice of archive path strings. Exact file
+lookup selects the latest version by modification time, revision and entry
+ID. Directory lookup uses binary search for a slash-delimited prefix.
+Listing creates immediate children on demand and skips deeper subtrees by
+searching for the end of each prefix. Each `mc` pane holds its current rows.
 Bare lookup keys prefer file entries; slash-suffixed keys select directories,
 and bare directory aliases exist where there is no file. Each parent has both
 children when a collision exists. Traversal and directory-only operations use
@@ -798,7 +813,7 @@ suffix for inferred directories. The suffix does not affect sorting.
 `more`, `du`, explicit-file `ls`, and top-level `restore`. It reuses the numbered
 table with removal. `versionSelector` caches a choice (or skip) by exact index
 path for one command, including repeated operands and symlink aliases. It never
-changes the index or the default browsing tree. `--latest` bypasses prompts;
+changes the index or the default browsing view. `--latest` bypasses prompts;
 otherwise single-version paths are automatic and multiple versions require one
 number. Invalid answers retry. Empty input skips, while `q`, unanswered EOF, or
 an I/O failure aborts collection before any operation output or restoration.
@@ -810,9 +825,9 @@ so older link targets and file-to-link type changes remain accessible. Targets
 stay inside the virtual archive and have independent choices when versioned.
 Selection happens after choosing the file or directory object. An explicit
 trailing slash never selects historical file versions at the directory path.
-Navigation and completion retain the latest-version tree.
-`du` builds a temporary selected tree, recursively including hidden files and
-excluding skipped entries, before printing sizes. Display-depth limits do not
+Navigation and completion use the latest versions. `du` collects choices for
+multi-version paths before printing sizes, then walks one directory at a time.
+It includes hidden files and excludes skipped entries. Display-depth limits do not
 limit selection because deeper files contribute to totals. Directory listings
 stay prompt-free; top-level pattern listings also show newest-version metadata.
 CLI globs expand before command dispatch, so matching files become explicit
@@ -909,26 +924,30 @@ entry IDs. All choices are collected before mutation. Blank input skips a path;
 cancel, unanswered EOF, or an I/O error abandons the pending selection.
 `--all-versions` bypasses the chooser; interactive `-f` also bypasses all prompts.
 Top-level removal retains its final confirmation. Interactive removal rebuilds
-the browsing tree, so removing the newest entry exposes the next saved version.
+the sorted path list, so removing the newest entry exposes the next saved version.
 
 `RemovePaths` still removes all versions and returns a path count for callers
 using the original API. `RemoveVersions` returns a removed-version count;
 empty selections and missing IDs/paths are ignored, never interpreted as all.
 Both delegate to the same index/garbage-collection implementation.
 
-There are no persistent numeric block reference counts to decrement. Removal
-recomputes reachability from all surviving entry versions:
+Reference counts live only in memory. Each regular-file version counts
+once toward its blob. Each occurrence of a block in an indexed blob counts
+once toward that block, including repetitions. Loading the index establishes
+the counts. Other publications invalidate them, so the first removal after
+a merge rebuilds them from the active index.
 
-1. Clone the outer entry map and each selected path's version map, remove only
-   selected IDs, and drop a path when its last version is gone.
-2. Collect referenced blob IDs from surviving regular-file entries.
-3. Collect referenced block IDs from those blobs, rejecting missing metadata.
-4. Build new blob/block maps and a garbage list of removed entry records and
-   unreferenced indexed data objects.
-5. Publish the replacement index in a transaction. The previous live maps,
-   generation and timestamp remain intact until publication is confirmed.
-6. Retire garbage after publication and rebuild the block-to-blob back
-   pointers. Report cleanup errors even when the new index is already active.
+1. Copy just the selected paths' version groups and record which IDs were
+   actually removed. A dry run stops here.
+2. While checking for shared entry IDs, count surviving versions for the
+   affected blobs and any previously unreferenced blobs. This accounts for
+   in-memory edits since loading. When a blob reaches zero, deduct its block
+   occurrences once. Include previously unreferenced indexed data in cleanup.
+3. Stream the replacement index, applying these changes while serializing.
+   The active maps and counts remain unchanged while the write is pending.
+4. Once publication is confirmed, apply the changed groups and counts to
+   the live index. Retire physical objects only after this point. A cleanup
+   failure leaves the new index and its counts active.
 
 A failed cleanup leaves a journal on local and S3 repositories. Run `recover`
 before fsck to finish the pending deletions. Local storage prunes empty
@@ -972,9 +991,11 @@ Other listing failures are reported to the caller.
 
 `Verify` starts with a normally loaded superblock. It builds stored-ID sets for
 blocks, blobs, and entries; full mode decompresses objects into `io.Discard`,
-while shallow mode only enumerates them. It then compares index membership
-against stored IDs, reports missing/unindexed/corrupt objects, and returns an
-error when issues exist. Structured scan, reference and orphan events drive a throttled terminal display. Verification issues remain visible in quiet mode.
+while shallow mode only enumerates them. Verification marks matches directly
+in the stored-ID sets. Only missing or corrupt objects need path diagnostics.
+The verifier traces affected blobs to their saved paths and expands one
+diagnostic at a time, deduplicating names shared by several versions or
+repeated blocks. Missing, unindexed or corrupt objects fail verification. Structured scan, reference and orphan events drive a throttled terminal display. Verification issues remain visible in quiet mode.
 
 This verifier does not perform fsck's schema, CRC64-name, path, or physical
 layout checks. “Unreferenced” here means absent from the corresponding index
@@ -990,14 +1011,24 @@ not follow child symlinks; S3 listing retains exact physical keys and sizes,
 including malformed or misplaced objects that normal `ListBlobs` filters out.
 S3 reads use those literal keys without fan-out remapping.
 
-Each side is scanned once into a map of file fingerprints. Full mode hashes
-every regular file with SHA-256; shallow mode uses metadata only. Tar hard-link
-chains resolve after scanning, allowing forward references. Matching paths are
-removed from the right map; unmatched left paths and remaining right paths
-produce the two directional reports. Every physical file, including backups,
-legacy names and unindexed objects, participates. Payloads stream through a
-bounded buffer; memory scales with file paths on both sides. Directory records
-and filesystem metadata are ignored.
+Each side is scanned once. Full mode hashes regular files with SHA-256
+through a bounded buffer. Shallow mode uses metadata. Both include backups,
+legacy names and unindexed files. Directory records and filesystem metadata
+are ignored.
+
+[`compareIndex`](../internal/fs/compare_index.go) sorts each side by literal
+path. Small inputs stay in memory. At roughly 3 MiB of metadata it writes a
+sorted run to a private, immediately unlinked file in the temporary directory.
+Each record uses a 49-byte header followed by the raw path and link bytes,
+preserving invalid UTF-8 and newlines. One file holds all runs on that side.
+The merge keeps one reader and current record per run. Equal names retain
+input order, so the first member wins and each duplicate is reported.
+
+The first traversal of the sorted metadata detects duplicates and resolves
+tar hard-link chains, including forward references. Only aliases and their
+targets need a separate lookup table. A second traversal merges the two
+sorted streams and reports differences in path order. Neither traversal
+reopens payloads. Cancellation and errors close the scratch files.
 
 Gzip is detected by its magic bytes and read through the checksum trailer.
 Plain tar retains the underlying file's seek capability so shallow checks can
@@ -1091,8 +1122,9 @@ recovery and storage layout repairs.
 
 ## Consistency and implementation limits
 
-- The full superblock, CLI tree, and fsck inventory/repair state live in memory.
-  File reads stream blocks, but metadata memory usage grows with archive size.
+- The full superblock and fsck inventory/repair state live in memory.
+  The browsers also keep a sorted path list. File reads stream blocks, but
+  metadata memory usage grows with archive size.
 - Coordination covers cooperating writers. Readers do not take snapshots.
   Keep sources idle during reads and avoid older writers and external edits.
   The history-file lock is independent. The journal supports process
@@ -1133,6 +1165,19 @@ go build -o bin/erwtensoep ./cmd
 go test ./...
 go vet ./...
 ```
+
+To measure allocations and execution time, run the included benchmarks.
+
+```sh
+go test ./internal/fs ./cmd -run '^$' -bench . -benchmem -count=3
+```
+
+`BenchmarkVerifyShared` uses 10,000 paths referencing one 1,024-block blob.
+`BenchmarkArchiveBrowser` opens an index of 50,000 paths. Other cases cover
+large index reads and writes, removal previews, compression, deduplication,
+tar scanning and disk-backed comparison. `BenchmarkStatsS3` reports requests
+per operation against the local fixture, which returns two keys per page.
+`B/op` measures cumulative bytes allocated per operation. Peak heap usage is a separate metric.
 
 Tests use temporary directories, memory backends, and a local HTTP S3 fixture
 with dummy credentials. No live provider account is required. S3 tests need

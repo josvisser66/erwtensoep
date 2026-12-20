@@ -23,7 +23,8 @@ func init() {
 			"and duplicate or unsupported members. Includes blocks, blobs, entries,\n" +
 			"superblocks, backups and unindexed files, without loading a superblock.\n" +
 			"Ignore directories, timestamps, ownership and permissions. Never extract\n" +
-			"or modify files. Keep both inputs idle throughout the comparison.\n" +
+			"or modify input files. Keep both inputs idle throughout the comparison.\n" +
+			"Large comparisons use temporary disk space for sorted file metadata.\n" +
 			"Use @name, a directory path, file:///dir, tar:///file, or s3://bucket/prefix on either side.\n" +
 			"Bare regular files are also accepted as tar inputs. Compare requires persistent storage.\n" +
 			"Supply LEFT as the first argument or use --archive-dir / -a.\n" +

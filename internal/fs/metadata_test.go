@@ -196,9 +196,8 @@ func TestTypedVersionsRoundTrip(t *testing.T) {
 	if !ok || sl.Target != "note" || sl.SizeBytes() != 4 {
 		t.Fatalf("incorrect symlink: %+v", sl)
 	}
-	refs := sb.Blocks[id].blobs
-	if sb.Blobs[blob].size != 8 || len(refs) != 2 || refs[0] != sb.Blobs[blob] || refs[1] != refs[0] {
-		t.Fatal("lost blob size or repeated block back-pointers")
+	if !sb.refsValid || sb.Blobs[blob].size != 8 || sb.Blobs[blob].refs != 2 || sb.Blocks[id].refs != 2 {
+		t.Fatal("lost blob size, version count or repeated block references")
 	}
 	f.requireClean()
 }

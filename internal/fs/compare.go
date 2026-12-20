@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
 
 	p "josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
@@ -47,6 +46,10 @@ type archiveFingerprint struct {
 // superblocks and storage layout validation. Neither source is ever written or
 // extracted. Directories and filesystem metadata do not participate.
 func CompareArchives(left, right string, options CompareOptions) (*CompareReport, error) {
+	return compareArchives(left, right, options, compareRunBytes)
+}
+
+func compareArchives(left, right string, options CompareOptions, runBytes int) (*CompareReport, error) {
 	ctx := options.Context
 	if ctx == nil {
 		ctx = context.Background()
@@ -79,8 +82,7 @@ func CompareArchives(left, right string, options CompareOptions) (*CompareReport
 		return nil
 	}
 	buf := make([]byte, 256*1024)
-	scan := func(source storage.ArchiveWalker, side string, files *int64) (map[string]archiveFingerprint, string, error) {
-		members := make(map[string]archiveFingerprint)
+	scan := func(source storage.ArchiveWalker, side string, files *int64, members *compareIndex) (string, error) {
 		var count, size int64
 		progress := func() {
 			options.Events.Emit(p.Event{Operation: "compare", Phase: "scan", Section: side, Count: count, Bytes: uint64(size)})
@@ -90,7 +92,7 @@ func CompareArchives(left, right string, options CompareOptions) (*CompareReport
 		}
 		progress()
 		if err := ctx.Err(); err != nil {
-			return nil, "", err
+			return "", err
 		}
 		prefix, err := source.WalkArchive(func(object storage.ArchiveObject) error {
 			count++
@@ -126,92 +128,92 @@ func CompareArchives(left, right string, options CompareOptions) (*CompareReport
 					return err
 				}
 			}
-			if _, exists := members[object.Name]; exists {
-				return issue("duplicate", side, object.Name, "multiple members have this path")
-			}
-			members[object.Name] = member
-			return nil
+			return members.add(object.Name, member)
 		})
 		if err != nil {
-			return nil, "", err
+			return "", err
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, "", err
+			return "", err
 		}
-		if err := resolveCompareLinks(members); err != nil {
-			return nil, "", err
+		if err := members.finish(func(name string) error { return issue("duplicate", side, name, "multiple members have this path") }); err != nil {
+			return "", err
 		}
 		progress()
-		return members, prefix, nil
+		return prefix, nil
 	}
-	leftMembers, prefix, err := scan(leftSource, "left", &r.LeftFiles)
-	if err != nil {
+	leftMembers := &compareIndex{ctx: ctx, limit: runBytes}
+	rightMembers := &compareIndex{ctx: ctx, limit: runBytes}
+	defer leftMembers.close()
+	defer rightMembers.close()
+	if r.LeftPrefix, err = scan(leftSource, "left", &r.LeftFiles, leftMembers); err != nil {
 		return nil, fmt.Errorf("left archive: %w", err)
 	}
-	r.LeftPrefix = prefix
-	rightMembers, prefix, err := scan(rightSource, "right", &r.RightFiles)
-	if err != nil {
+	if r.RightPrefix, err = scan(rightSource, "right", &r.RightFiles, rightMembers); err != nil {
 		return nil, fmt.Errorf("right archive: %w", err)
 	}
-	r.RightPrefix = prefix
-	keys := make([]string, 0, len(leftMembers))
-	for key := range leftMembers {
-		keys = append(keys, key)
+	l, err := leftMembers.cursor(nil)
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		a := leftMembers[key]
-		b, exists := rightMembers[key]
-		if !exists {
-			if err := issue("left only", "", key, "absent from right archive"); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		delete(rightMembers, key)
-		var detail string
+	rightCursor, err := rightMembers.cursor(nil)
+	if err != nil {
+		return nil, err
+	}
+	a, haveA, err := l.next()
+	if err != nil {
+		return nil, err
+	}
+	b, haveB, err := rightCursor.next()
+	for err == nil && (haveA || haveB) {
 		switch {
-		case a.kind != b.kind:
-			detail = fmt.Sprintf("file type: left %s, right %s", compareType(a.kind), compareType(b.kind))
-		case a.kind == storage.ArchiveUnsupported:
-			detail = "unsupported file type"
-		case a.kind == storage.ArchiveSymlink:
-			if a.link != b.link {
-				detail = fmt.Sprintf("symlink target: left %q, right %q", a.link, b.link)
+		case !haveB || haveA && a.name < b.name:
+			if err = issue("left only", "", a.name, "absent from right archive"); err == nil {
+				a, haveA, err = l.next()
 			}
-		case a.size != b.size:
-			detail = fmt.Sprintf("size: left %d bytes, right %d bytes", a.size, b.size)
-		case !options.Shallow && a.sum != b.sum:
-			detail = "contents differ (SHA-256)"
-		}
-		if detail != "" {
-			if err := issue("different", "", key, detail); err != nil {
-				return nil, err
+		case !haveA || b.name < a.name:
+			if err = issue("right only", "", b.name, "absent from left archive"); err == nil {
+				b, haveB, err = rightCursor.next()
 			}
-		} else {
-			r.Matched++
+		default:
+			if detail := compareDetail(a.archiveFingerprint, b.archiveFingerprint, options.Shallow); detail != "" {
+				if err = issue("different", "", a.name, detail); err != nil {
+					return nil, err
+				}
+			} else {
+				r.Matched++
+			}
+			a, haveA, err = l.next()
+			if err == nil {
+				b, haveB, err = rightCursor.next()
+			}
 		}
 	}
-	keys = keys[:0]
-	for key := range rightMembers {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if err := issue("right only", "", key, "absent from left archive"); err != nil {
-			return nil, err
-		}
+	if err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return r, nil
+}
+
+func compareDetail(a, b archiveFingerprint, shallow bool) string {
+	switch {
+	case a.kind != b.kind:
+		return fmt.Sprintf("file type: left %s, right %s", compareType(a.kind), compareType(b.kind))
+	case a.kind == storage.ArchiveUnsupported:
+		return "unsupported file type"
+	case a.kind == storage.ArchiveSymlink:
+		if a.link != b.link {
+			return fmt.Sprintf("symlink target: left %q, right %q", a.link, b.link)
+		}
+	case a.size != b.size:
+		return fmt.Sprintf("size: left %d bytes, right %d bytes", a.size, b.size)
+	case !shallow && a.sum != b.sum:
+		return "contents differ (SHA-256)"
+	}
+	return ""
 }
 
 func compareType(kind storage.ArchiveObjectType) string {
@@ -225,8 +227,11 @@ func compareType(kind storage.ArchiveObjectType) string {
 	}
 }
 
-func resolveCompareLinks(members map[string]archiveFingerprint) error {
+func resolveCompareLinks(ctx context.Context, members map[string]archiveFingerprint) error {
 	for name, member := range members {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if member.kind != storage.ArchiveHardlink {
 			continue
 		}

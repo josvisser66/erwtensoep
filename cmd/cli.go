@@ -38,7 +38,7 @@ var cliCmd = &cobra.Command{
 
 type archiveShell struct {
 	sb          *fs.Superblock
-	nodes       map[string]*archiveNode
+	nodes       *archiveIndex
 	cwd         string
 	previous    string
 	in          *bufio.Reader
@@ -338,7 +338,7 @@ func (s *archiveShell) expand(word shellWord) []string {
 				add(join(candidate, part))
 				continue
 			}
-			for _, child := range n.children {
+			for _, child := range n.children() {
 				base := path.Base(child.path)
 				if strings.HasPrefix(base, ".") && !strings.HasPrefix(part, ".") {
 					continue
@@ -347,7 +347,7 @@ func (s *archiveShell) expand(word shellWord) []string {
 					// Keep .. in the result: cleaning it here would change paths
 					// that traverse symbolic links before expanding the next part.
 					name := join(candidate, base)
-					if child.isDir() && !s.nodes[child.path].isDir() {
+					if child.isDir() && !s.nodes.lookup(child.path).isDir() {
 						name = directoryKey(name)
 					}
 					add(name)

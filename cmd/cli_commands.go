@@ -10,6 +10,7 @@ import (
 
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/pflag"
+
 	"josvisser.nl/erwtensoep/internal/fs"
 )
 
@@ -188,7 +189,7 @@ type listingRow struct {
 }
 
 func (s *archiveShell) listDirectory(n *archiveNode, name string, o listingOptions, header bool) {
-	if !s.nodes[n.path].isDir() {
+	if !s.nodes.lookup(n.path).isDir() {
 		name = directoryKey(name)
 	}
 	if header {
@@ -196,9 +197,9 @@ func (s *archiveShell) listDirectory(n *archiveNode, name string, o listingOptio
 	}
 	var rows []listingRow
 	if o.all {
-		rows = append(rows, listingRow{n, "."}, listingRow{s.nodes[directoryKey(path.Dir(n.path))], ".."})
+		rows = append(rows, listingRow{n, "."}, listingRow{s.nodes.lookup(directoryKey(path.Dir(n.path))), ".."})
 	}
-	for _, child := range n.children {
+	for _, child := range n.children() {
 		base := path.Base(child.path)
 		if !o.all && !o.almostAll && strings.HasPrefix(base, ".") {
 			continue
@@ -241,7 +242,7 @@ func (s *archiveShell) printNode(n *archiveNode, name string, o listingOptions) 
 	if !n.isDir() {
 		versionSuffix = versionCountSuffix(len(s.sb.Entries[n.entry.GetPath()]))
 	}
-	if n.isDir() && (o.classify || !s.nodes[n.path].isDir()) {
+	if n.isDir() && (o.classify || !s.nodes.lookup(n.path).isDir()) {
 		name = directoryKey(name)
 	} else if o.classify {
 		switch {
@@ -314,14 +315,23 @@ func (s *archiveShell) du(args []string) error {
 		}
 		fmt.Fprintf(s.out, "%s\t%s\n", value, name)
 	}
+	v := newVersionSelector(s.sb, s.in, s.out, *latest)
 	var walk func(*archiveNode, string, int) int64
 	walk = func(n *archiveNode, name string, level int) int64 {
+		if !n.isDir() {
+			if choice, ok := v.choices[n.entry.GetPath()]; ok {
+				if choice == nil {
+					return 0
+				}
+				n = &archiveNode{path: n.path, entry: choice.entry}
+			}
+		}
 		size := nodeSize(n)
-		for _, child := range n.children {
+		for _, child := range n.children() {
 			size += walk(child, path.Join(name, path.Base(child.path)), level+1)
 		}
 		if (*depth < 0 || level <= *depth) && (n.isDir() || *all || level == 0) {
-			if n.isDir() && !s.nodes[n.path].isDir() {
+			if n.isDir() && !s.nodes.lookup(n.path).isDir() {
 				name = directoryKey(name)
 			}
 			printSize(size, name)
@@ -332,31 +342,30 @@ func (s *archiveShell) du(args []string) error {
 	if len(names) == 0 {
 		names = []string{"."}
 	}
-	v := newVersionSelector(s.sb, s.in, s.out, *latest)
-	var selectTree func(*archiveNode) (*archiveNode, error)
-	selectTree = func(n *archiveNode) (*archiveNode, error) {
+	// Collect just the interactive decisions before printing any totals.
+	// The walk below can then release each directory as it returns.
+	var selectTree func(*archiveNode) error
+	selectTree = func(n *archiveNode) error {
 		if !n.isDir() {
-			return v.node(n)
-		}
-		copy := &archiveNode{path: n.path}
-		for _, child := range n.children {
-			selected, err := selectTree(child)
-			if errors.Is(err, errVersionSkipped) {
-				continue
+			if len(s.sb.Entries[n.entry.GetPath()]) > 1 {
+				_, err := v.choose(n.entry.GetPath())
+				return err
 			}
-			if err != nil {
-				return nil, err
-			}
-			copy.children = append(copy.children, selected)
+			return nil
 		}
-		return copy, nil
+		for _, child := range n.children() {
+			if err := selectTree(child); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	var errs []error
 	var rows []listingRow
 	for _, name := range names {
 		n, err := v.resolve(s, name, false)
-		if err == nil {
-			n, err = selectTree(n)
+		if err == nil && !*latest {
+			err = selectTree(n)
 		}
 		if v.err != nil {
 			return v.err

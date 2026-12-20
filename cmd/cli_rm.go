@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/spf13/pflag"
+
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
@@ -85,7 +86,7 @@ func (s *archiveShell) rm(args []string) error {
 			continue
 		}
 		if strings.HasSuffix(name, "/") {
-			if dir := s.nodes[directoryKey(n.path)]; dir != nil {
+			if dir := s.nodes.lookup(directoryKey(n.path)); dir != nil {
 				n = dir
 			}
 		}

@@ -49,107 +49,189 @@ func (sb *Superblock) RemoveVersions(selected map[string][]string) (int, error) 
 	return versionsRemoved, err
 }
 
+// A removal records only changed paths and reference deltas. Zero-count
+// objects also include previously unreferenced indexed data. An empty version
+// group means the path has no surviving versions.
+type removalPlan struct {
+	paths         map[string]Versions
+	blobs, blocks map[string]int // final counts for affected IDs
+}
+
+// Loaded indexes already carry these counts. After a merge, rebuild once
+// before the next removal. A failed pass leaves the cache invalid.
+func (sb *Superblock) countReferences() error {
+	if sb.refsValid {
+		return nil
+	}
+	for _, block := range sb.Blocks {
+		block.refs = 0
+	}
+	for id, blob := range sb.Blobs {
+		if err := sb.options.ctx().Err(); err != nil {
+			return err
+		}
+		blob.refs = 0
+		for _, key := range blob.Blocks {
+			block := sb.Blocks[key]
+			if block == nil {
+				return fmt.Errorf("cannot remove: blob %s references missing block %s", id, key)
+			}
+			block.refs++
+		}
+	}
+	for _, versions := range sb.Entries {
+		if err := sb.options.ctx().Err(); err != nil {
+			return err
+		}
+		for _, entry := range versions {
+			if f, ok := entry.(*RegularFile); ok {
+				blob := sb.Blobs[f.BlobID]
+				if blob == nil {
+					return fmt.Errorf("cannot remove: entry references missing blob %s", f.BlobID)
+				}
+				blob.refs++
+			}
+		}
+	}
+	sb.refsValid = true
+	return nil
+}
+
 func (sb *Superblock) removeVersions(selected map[string][]string) (int, int, error) {
 	if err := sb.requireWritable(); err != nil {
 		return 0, 0, err
 	}
-	entries := maps.Clone(sb.Entries)
-	var garbage []string
-	pathsRemoved, versionsRemoved := 0, 0
+	plan := &removalPlan{paths: make(map[string]Versions), blobs: make(map[string]int), blocks: make(map[string]int)}
+	removed := make(map[string]bool)
+	var count int
 	for name, ids := range selected {
 		if err := sb.options.ctx().Err(); err != nil {
 			return 0, 0, err
 		}
-		// Clone the nested map too: a failed index write must leave every
-		// version in the live index intact, not just restore the outer map.
-		versions := maps.Clone(entries[name])
-		removed := 0
+		versions := sb.Entries[name]
+		var changed bool
 		for _, id := range ids {
-			if _, exists := versions[id]; !exists {
+			entry, ok := versions[id]
+			if !ok {
 				continue
 			}
+			if !changed {
+				versions = maps.Clone(versions)
+				changed = true
+			}
 			delete(versions, id)
-			garbage = append(garbage, blobKey(sb.entriesDir, id))
-			removed++
+			removed[id] = true
+			count++
+			if file, ok := entry.(*RegularFile); ok {
+				plan.blobs[file.BlobID] = 0
+			}
 		}
-		if removed == 0 {
-			continue
+		if changed {
+			plan.paths[name] = versions
 		}
-		if len(versions) == 0 {
-			delete(entries, name)
-		} else {
-			entries[name] = versions
-		}
-		pathsRemoved++
-		versionsRemoved += removed
 	}
-	if versionsRemoved == 0 || sb.options.DryRun {
-		return pathsRemoved, versionsRemoved, nil
+	if count == 0 || sb.options.DryRun {
+		return len(plan.paths), count, nil
+	}
+	if err := sb.countReferences(); err != nil {
+		return 0, 0, err
 	}
 
-	blobRefs := make(map[string]bool)
-	blockRefs := make(map[string]bool)
-	entryRefs := make(map[string]bool)
-	for _, versions := range entries {
+	for id, blob := range sb.Blobs {
+		if blob.refs == 0 {
+			plan.blobs[id] = 0
+		}
+	}
+	// Protect shared physical entry IDs. Entries is also editable in memory,
+	// so confirm the surviving references to each candidate blob during the
+	// same pass. Never retire a blob based solely on a cached count.
+	for path, versions := range sb.Entries {
 		if err := sb.options.ctx().Err(); err != nil {
 			return 0, 0, err
 		}
-		for id, v := range versions {
-			entryRefs[blobKey(sb.entriesDir, id)] = true
-			if rf, ok := v.(*RegularFile); ok {
-				blobRefs[rf.BlobID] = true
+		if replacement, ok := plan.paths[path]; ok {
+			versions = replacement
+		}
+		for id, entry := range versions {
+			delete(removed, id)
+			if file, ok := entry.(*RegularFile); ok {
+				if _, candidate := plan.blobs[file.BlobID]; candidate {
+					plan.blobs[file.BlobID]++
+				}
 			}
 		}
 	}
-	for blobID := range blobRefs {
-		blob := sb.Blobs[blobID]
+	var retire []string
+	for id := range removed {
+		retire = append(retire, blobKey(sb.entriesDir, id))
+	}
+	for id, n := range plan.blobs {
+		if err := sb.options.ctx().Err(); err != nil {
+			return 0, 0, err
+		}
+		blob := sb.Blobs[id]
 		if blob == nil {
-			return 0, 0, fmt.Errorf("cannot remove: remaining entry references missing blob %s", blobID)
+			return 0, 0, fmt.Errorf("cannot remove: entry references missing blob %s", id)
 		}
-		for _, blockID := range blob.Blocks {
-			if sb.Blocks[blockID] == nil {
-				return 0, 0, fmt.Errorf("cannot remove: remaining blob references missing block %s", blockID)
+		if n == 0 {
+			retire = append(retire, blobKey(sb.blobsDir, id))
+			for _, blockID := range blob.Blocks {
+				plan.blocks[blockID]++
 			}
-			blockRefs[blockID] = true
 		}
 	}
-	blobs := maps.Clone(sb.Blobs)
-	blocks := maps.Clone(sb.Blocks)
-	for id := range blobs {
-		if !blobRefs[id] {
-			garbage = append(garbage, blobKey(sb.blobsDir, id))
-			delete(blobs, id)
+	for id, block := range sb.Blocks {
+		if err := sb.options.ctx().Err(); err != nil {
+			return 0, 0, err
+		}
+		n := block.refs - plan.blocks[id]
+		if n == block.refs && n != 0 {
+			continue
+		}
+		if n < 0 {
+			return 0, 0, fmt.Errorf("inconsistent reference count for block %s", id)
+		}
+		plan.blocks[id] = n
+		if n == 0 {
+			retire = append(retire, blobKey(sb.blocksDir, id))
 		}
 	}
-	for id := range blocks {
-		if !blockRefs[id] {
-			garbage = append(garbage, blobKey(sb.blocksDir, id))
-			delete(blocks, id)
-		}
-	}
-
 	tx, err := sb.beginTransaction(sb.options.ctx())
 	if err != nil {
 		return 0, 0, err
 	}
-	tx.work.Entries, tx.work.Blobs, tx.work.Blocks = entries, blobs, blocks
-	for _, key := range garbage {
-		if !entryRefs[key] {
-			tx.plan.Retire = append(tx.plan.Retire, key)
-		}
-	}
+	tx.removal = plan
+	tx.plan.Retire = retire
 	err = tx.finish(tx.commit())
 	if !tx.published {
 		return 0, 0, err
 	}
-	for _, block := range blocks {
-		block.blobs = nil
-	}
-	for _, blob := range blobs {
-		for _, blockID := range blob.Blocks {
-			blocks[blockID].blobs = append(blocks[blockID].blobs, blob)
+	return len(plan.paths), count, err
+}
+
+// Apply the sparse changes only after the new index is confirmed. A cleanup
+// failure still leaves both the reference counts and the index committed.
+func (p *removalPlan) apply(sb *Superblock) {
+	for path, versions := range p.paths {
+		if len(versions) == 0 {
+			delete(sb.Entries, path)
+		} else {
+			sb.Entries[path] = versions
 		}
 	}
-
-	return pathsRemoved, versionsRemoved, err
+	for id, n := range p.blobs {
+		if n == 0 {
+			delete(sb.Blobs, id)
+		} else {
+			sb.Blobs[id].refs = n
+		}
+	}
+	for id, n := range p.blocks {
+		if n == 0 {
+			delete(sb.Blocks, id)
+		} else {
+			sb.Blocks[id].refs = n
+		}
+	}
+	sb.refsValid = true
 }

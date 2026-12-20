@@ -10,5 +10,5 @@ type Block struct {
 	// Also: This is the original size of the block before compression.
 	Size uint32 `json:"size"`
 
-	blobs []*Blob // back pointers to the blobs that contain this block.
+	refs int // Occurrences across indexed blobs, including repeated IDs.
 }

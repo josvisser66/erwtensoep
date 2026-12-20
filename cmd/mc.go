@@ -73,25 +73,26 @@ func mcName(name string) string {
 
 type mcListing struct {
 	tview.TableContentReadOnly
-	dir *archiveNode
+	dir  *archiveNode
+	rows []*archiveNode
 }
 
 func (l mcListing) GetColumnCount() int { return 2 }
 func (l mcListing) GetRowCount() int {
 	if l.dir.path == "/" {
-		return len(l.dir.children)
+		return len(l.rows)
 	}
-	return len(l.dir.children) + 1
+	return len(l.rows) + 1
 }
 
 func (l mcListing) node(row int) *archiveNode {
 	if l.dir.path != "/" {
 		row--
 	}
-	if row < 0 || row >= len(l.dir.children) {
+	if row < 0 || row >= len(l.rows) {
 		return nil
 	}
-	return l.dir.children[row]
+	return l.rows[row]
 }
 
 func (l mcListing) GetCell(row, col int) *tview.TableCell {
@@ -125,6 +126,7 @@ type mcPane struct {
 
 func (p *mcPane) open(dir *archiveNode, row int) {
 	p.listing.dir = dir
+	p.listing.rows = dir.children()
 	p.table.SetContent(&p.listing).SetOffset(0, 0).Select(max(0, min(row, p.listing.GetRowCount()-1)), 0)
 	p.table.SetTitle(" " + tview.Escape(mcName(dir.path)) + " ")
 }
@@ -134,7 +136,7 @@ type mcBrowser struct {
 	app          *tview.Application
 	sb           *fs.Superblock
 	options      *fs.Options
-	nodes        map[string]*archiveNode
+	nodes        *archiveIndex
 	browser      *tview.Flex
 	status       *tview.TextView
 	panes        [2]mcPane
@@ -151,7 +153,7 @@ func newMC(sb *fs.Superblock, opts *fs.Options) *mcBrowser {
 		p.table = tview.NewTable().SetSelectable(true, false)
 		p.table.SetBorder(true)
 		p.table.SetInputCapture(m.browserKey)
-		p.open(m.nodes["/"], 0)
+		p.open(m.nodes.lookup("/"), 0)
 		row.AddItem(p.table, 0, 1, i == 0)
 	}
 	keys := " F1 Help  F2 Info  F3 View  F6 Move  F8 Delete  F10 Quit"
@@ -245,10 +247,10 @@ func (m *mcBrowser) parent() {
 	if dir.path == "/" {
 		return
 	}
-	parent := m.nodes[directoryKey(path.Dir(dir.path))]
+	parent := m.nodes.lookup(directoryKey(path.Dir(dir.path)))
 	p.open(parent, 0)
 	for row := 0; row < p.listing.GetRowCount(); row++ {
-		if p.listing.node(row) == dir {
+		if n := p.listing.node(row); n != nil && n.isDir() && n.path == dir.path {
 			p.table.Select(row, 0)
 			break
 		}
@@ -298,7 +300,7 @@ func (m *mcBrowser) info(n *archiveNode) {
 	var info strings.Builder
 	fmt.Fprintf(&info, "Path      %s\n", mcName(n.path))
 	if n.isDir() {
-		fmt.Fprintf(&info, "Type      Directory\nChildren  %s\n", humanize.Comma(int64(len(n.children))))
+		fmt.Fprintf(&info, "Type      Directory\nChildren  %s\n", humanize.Comma(int64(len(n.children()))))
 	} else {
 		switch e := n.entry.(type) {
 		case *fs.RegularFile:

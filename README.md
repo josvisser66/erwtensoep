@@ -321,7 +321,9 @@ use `--tar-prefix=.` for unwrapped contents, or `--left-tar-prefix` and
 `--right-tar-prefix` for different enclosing directories. Directory records,
 permissions, ownership, and timestamps are ignored. The comparison is always
 read-only; use `fsck` separately for internal integrity checks. Keep both inputs
-idle. Differences and incomplete checks exit nonzero. See the
+idle. For large inventories, `compare` uses temporary disk space for sorted
+paths, link targets, sizes and fingerprints. File contents stay out of the
+temporary files. Differences and incomplete checks exit nonzero. See the
 [`compare` reference](docs/user-manual.md#compare-left-right).
 
 ```sh

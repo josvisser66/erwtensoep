@@ -324,7 +324,30 @@ func TestArchiveTreeLatestAndConflictingDirectories(t *testing.T) {
 	// time.Time{} predates Unix(-100), so use a clearly older archive version.
 	old.MTime = time.Time{}.Add(-time.Hour)
 	nodes := archiveTree(sb)
-	if nodes["/file"].entry != tie || nodes["/dir"].entry != old || !nodes["/dir/"].isDir() || len(nodes["/dir/"].children) != 1 {
+	if nodes.lookup("/file").entry != tie || nodes.lookup("/dir").entry != old || !nodes.lookup("/dir/").isDir() || len(nodes.lookup("/dir/").children()) != 1 {
 		t.Fatalf("unexpected archive tree: %#v", nodes)
+	}
+}
+
+func TestArchiveIndexLoadsImmediateChildren(t *testing.T) {
+	sb := &fs.Superblock{Entries: make(map[string]fs.Versions)}
+	for _, name := range []string{"dir/a", "dir/a!", "dir/a/b/c", "dir/a0", "dir/b/c", "dir0/other", "elsewhere/file"} {
+		sb.Entries[name] = fs.Versions{"v": &fs.RegularFile{Path: name}}
+	}
+	index := archiveTree(sb)
+	var got []string
+	for _, node := range index.lookup("/dir/").children() {
+		name := node.path
+		if node.isDir() {
+			name += "/"
+		}
+		got = append(got, name)
+	}
+	want := []string{"/dir/a", "/dir/a/", "/dir/a!", "/dir/a0", "/dir/b/"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("children: %q, expected %q", got, want)
+	}
+	if index.lookup("/dir/a!/") != nil || index.lookup("/dir/a/b/") == nil || index.lookup("/dir/a/b/c").isDir() {
+		t.Fatal("wrong directory prefix lookup")
 	}
 }

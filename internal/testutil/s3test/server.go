@@ -39,12 +39,12 @@ type fault struct {
 	status int
 }
 
-func New(t *testing.T) *Server {
+func New(t testing.TB) *Server {
 	t.Helper()
 	return NewForBucket(t, "bucket", AccessKey)
 }
 
-func NewForBucket(t *testing.T, bucket, accessKey string) *Server {
+func NewForBucket(t testing.TB, bucket, accessKey string) *Server {
 	t.Helper()
 	s := &Server{owners: make(map[string]string), bucket: bucket, accessKey: accessKey, objects: make(map[string][]byte), faults: make(map[string]fault)}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serveHTTP))

@@ -33,6 +33,7 @@ type Superblock struct {
 	srcDir       string
 	sbFile       string
 	readFromDisk bool
+	refsValid    bool         // Derived counts are invalidated by non-removal publications.
 	indexID      string       // SHA-256 of the exact stored index, empty if absent.
 	tx           *transaction // set only on a private working copy
 	preview      *Superblock  // isolated, cumulative dry-run view

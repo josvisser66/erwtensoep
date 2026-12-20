@@ -8,4 +8,5 @@ type Blob struct {
 
 	// size caches the parsed integer form of Size for repeated arithmetic.
 	size int64
+	refs int // Saved versions referencing this blob. Never serialized.
 }

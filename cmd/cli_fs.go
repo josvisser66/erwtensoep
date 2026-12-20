@@ -16,9 +16,9 @@ import (
 var errArchiveNotExist = errors.New("no such file or directory")
 
 type archiveNode struct {
-	path     string
-	entry    fs.Entry // nil for inferred directories
-	children []*archiveNode
+	path  string
+	entry fs.Entry      // nil for inferred directories
+	index *archiveIndex // directories load children on demand
 }
 
 func (n *archiveNode) isDir() bool { return n.entry == nil }
@@ -30,53 +30,79 @@ func (n *archiveNode) stats() *fs.FileStats {
 	return n.entry.GetFileStats()
 }
 
-// A snapshot of the latest versions. Directories are implicit in archive paths;
-// empty directories and their original metadata are not stored in the archive.
-func archiveTree(sb *fs.Superblock) map[string]*archiveNode {
-	nodes := make(map[string]*archiveNode)
-	dirs := map[string]*archiveNode{"/": {path: "/"}}
+// The sorted slice shares path strings with the index. A prefix search
+// finds a directory without allocating nodes for its descendants.
+type archiveIndex struct {
+	sb    *fs.Superblock
+	names []string
+}
+
+func archiveTree(sb *fs.Superblock) *archiveIndex {
+	index := &archiveIndex{sb: sb, names: make([]string, 0, len(sb.Entries))}
 	for name, versions := range sb.Entries {
-		_, newest := versions.Latest()
-		if newest != nil {
-			p := path.Join("/", filepath.ToSlash(name))
-			if p != "/" {
-				nodes[p] = &archiveNode{path: p, entry: newest}
+		if len(versions) != 0 {
+			index.names = append(index.names, filepath.ToSlash(name))
+		}
+	}
+	sort.Strings(index.names)
+	return index
+}
+
+// A bare name prefers the exact file. A trailing slash requests only
+// the inferred directory, including where both exist at one path.
+func (index *archiveIndex) lookup(key string) *archiveNode {
+	if key == "/" {
+		return &archiveNode{path: key, index: index}
+	}
+	name := strings.TrimPrefix(key, "/")
+	if !strings.HasSuffix(name, "/") {
+		if _, entry := index.sb.Entries[filepath.FromSlash(name)].Latest(); entry != nil {
+			return &archiveNode{path: key, entry: entry}
+		}
+		name += "/"
+	}
+	i := sort.SearchStrings(index.names, name)
+	if i < len(index.names) && strings.HasPrefix(index.names[i], name) {
+		return &archiveNode{path: strings.TrimSuffix(key, "/"), index: index}
+	}
+	return nil
+}
+
+func (n *archiveNode) children() []*archiveNode {
+	if !n.isDir() {
+		return nil
+	}
+	index := n.index
+	prefix := strings.TrimPrefix(directoryKey(n.path), "/")
+	var children []*archiveNode
+	for i := sort.SearchStrings(index.names, prefix); i < len(index.names); {
+		name := index.names[i]
+		rest, ok := strings.CutPrefix(name, prefix)
+		if !ok {
+			break
+		}
+		base, _, dir := strings.Cut(rest, "/")
+		if dir {
+			child := prefix + base
+			children = append(children, &archiveNode{path: "/" + child, index: index})
+			// Jump over the entire subtree. '0' immediately follows '/' in byte order.
+			i += sort.SearchStrings(index.names[i:], child+"0")
+		} else {
+			if _, entry := index.sb.Entries[filepath.FromSlash(name)].Latest(); entry != nil {
+				children = append(children, &archiveNode{path: "/" + name, entry: entry})
 			}
+			i++
 		}
 	}
-	// Files and inferred directories can coexist at the same path. Keep both
-	// nodes: bare keys prefer files, while slash-suffixed keys name directories.
-	for p := range nodes {
-		for p = path.Dir(p); p != "/"; p = path.Dir(p) {
-			if dirs[p] == nil {
-				dirs[p] = &archiveNode{path: p}
-			}
+	// A directory's slash may sort after punctuation in a sibling's name.
+	sort.Slice(children, func(i, j int) bool {
+		a, b := children[i], children[j]
+		if a.path == b.path {
+			return !a.isDir() && b.isDir()
 		}
-	}
-	for p, n := range nodes {
-		parent := dirs[path.Dir(p)]
-		parent.children = append(parent.children, n)
-	}
-	for p, n := range dirs {
-		if p != "/" {
-			parent := dirs[path.Dir(p)]
-			parent.children = append(parent.children, n)
-		}
-		nodes[directoryKey(p)] = n
-		if nodes[p] == nil {
-			nodes[p] = n
-		}
-	}
-	for _, n := range dirs {
-		sort.Slice(n.children, func(i, j int) bool {
-			a, b := n.children[i], n.children[j]
-			if a.path == b.path {
-				return !a.isDir() && b.isDir()
-			}
-			return a.path < b.path
-		})
-	}
-	return nodes
+		return a.path < b.path
+	})
+	return children
 }
 
 func directoryKey(p string) string { return strings.TrimRight(p, "/") + "/" }
@@ -111,7 +137,7 @@ func (s *archiveShell) resolvePath(name string, followFinal, directoryOnly bool,
 		pending = s.cwd + "/" + pending
 	}
 	parts := strings.Split(pending, "/")
-	current := s.nodes["/"]
+	current := s.nodes.lookup("/")
 	links := 0
 	for len(parts) > 0 {
 		part := parts[0]
@@ -123,14 +149,14 @@ func (s *archiveShell) resolvePath(name string, followFinal, directoryOnly bool,
 			continue
 		}
 		if part == ".." {
-			current = s.nodes[directoryKey(path.Dir(current.path))]
+			current = s.nodes.lookup(directoryKey(path.Dir(current.path)))
 			continue
 		}
-		n := s.nodes[path.Join(current.path, part)]
+		n := s.nodes.lookup(path.Join(current.path, part))
 		if len(parts) > 0 || directoryOnly {
 			// A slash or another component explicitly requests traversal of
 			// the directory, even when a file occupies its bare name.
-			if dir := s.nodes[directoryKey(path.Join(current.path, part))]; dir != nil {
+			if dir := s.nodes.lookup(directoryKey(path.Join(current.path, part))); dir != nil {
 				n = dir
 			}
 		}
@@ -153,7 +179,7 @@ func (s *archiveShell) resolvePath(name string, followFinal, directoryOnly bool,
 				return nil, fmt.Errorf("%s: empty symbolic link target", name)
 			}
 			if path.IsAbs(link.Target) {
-				current = s.nodes["/"]
+				current = s.nodes.lookup("/")
 			}
 			parts = append(strings.Split(link.Target, "/"), parts...)
 			continue

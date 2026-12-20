@@ -60,7 +60,7 @@ func (t *tarImport) finish(members []*tarMember) (int, error) {
 			if err := sb.options.ctx().Err(); err != nil {
 				return 0, err
 			}
-			if !member.include || (member.header.Typeflag == tar.TypeLink) != links {
+			if !member.include || (member.kind == tar.TypeLink) != links {
 				continue
 			}
 			n, err := t.addMember(member)
@@ -89,7 +89,7 @@ func (t *tarImport) finish(members []*tarMember) (int, error) {
 }
 
 func (t *tarImport) addMember(member *tarMember) (int, error) {
-	h, name := member.header, member.name
+	name := member.name
 	var entry Entry
 	switch {
 	case member.file != nil:
@@ -104,12 +104,12 @@ func (t *tarImport) addMember(member *tarMember) (int, error) {
 			return 0, err
 		}
 		entry = file
-	case h.Typeflag == tar.TypeSymlink:
-		entry = &Symlink{Path: name, Target: h.Linkname, FileStats: tarStats(h)}
-	case h.Typeflag == tar.TypeDir:
+	case member.symlink != nil:
+		entry = member.symlink
+	case member.kind == tar.TypeDir:
 		return 0, nil
 	default:
-		t.dst.mergeEvent(progress.Event{Phase: "unsupported_member", Level: "warning", Path: h.Name, Detail: string(h.Typeflag)})
+		t.dst.mergeEvent(progress.Event{Phase: "unsupported_member", Level: "warning", Path: name, Detail: string(member.kind)})
 		return 0, nil
 	}
 
@@ -131,7 +131,7 @@ func (t *tarImport) addMember(member *tarMember) (int, error) {
 			t.dst.mergeEvent(progress.Event{Phase: "add", Path: name, Version: id})
 		}
 	} else {
-		t.dst.mergeEvent(progress.Event{Phase: "symlink", Path: name, Target: h.Linkname})
+		t.dst.mergeEvent(progress.Event{Phase: "symlink", Path: name, Target: member.symlink.Target})
 	}
 	if err := t.stageDescriptor(t.dst.entriesDir, id, entry); err != nil {
 		return 0, err

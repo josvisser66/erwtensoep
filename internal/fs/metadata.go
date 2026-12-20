@@ -128,7 +128,10 @@ func (sb *Superblock) checkEntryReference(entry Entry) error {
 	return nil
 }
 
+// loadRecords consumes the validated raw index. Release records as they
+// become typed entries and share already-validated path and ID strings.
 func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
+	sb.Blocks = make(map[string]*Block, len(index.Blocks))
 	sb.Generation, sb.LastUpdate = index.Generation, index.LastUpdate
 	for id, raw := range index.Blocks {
 		if err := sb.options.ctx().Err(); err != nil {
@@ -138,8 +141,12 @@ func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
 		if err != nil {
 			return fmt.Errorf("block %q: %w", id, err)
 		}
+		block.ID = id
 		sb.Blocks[id] = block
+		delete(index.Blocks, id)
 	}
+	index.Blocks = nil
+	sb.Blobs = make(map[string]*Blob, len(index.Blobs))
 	for id, raw := range index.Blobs {
 		if err := sb.options.ctx().Err(); err != nil {
 			return err
@@ -151,12 +158,17 @@ func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
 		if err := sb.checkBlobReferences(blob); err != nil {
 			return fmt.Errorf("blob %s: %w", id, err)
 		}
+		blob.ID = id
 		sb.Blobs[id] = blob
-		for _, blockID := range blob.Blocks {
+		for i, blockID := range blob.Blocks {
 			block := sb.Blocks[blockID]
-			block.blobs = append(block.blobs, blob)
+			blob.Blocks[i] = block.ID
+			block.refs++
 		}
+		delete(index.Blobs, id)
 	}
+	index.Blobs = nil
+	sb.Entries = make(map[string]Versions, len(index.Entries))
 	for name, versions := range index.Entries {
 		if err := sb.options.ctx().Err(); err != nil {
 			return err
@@ -173,9 +185,19 @@ func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
 			if err := sb.checkEntryReference(entry); err != nil {
 				return fmt.Errorf("entry %q (%s): %w", name, id, err)
 			}
+			switch v := entry.(type) {
+			case *RegularFile:
+				blob := sb.Blobs[v.BlobID]
+				v.Path, v.BlobID = name, blob.ID
+				blob.refs++
+			case *Symlink:
+				v.Path = name
+			}
 			saved[id] = entry
 		}
 		sb.Entries[name] = saved
+		delete(index.Entries, name)
 	}
+	sb.refsValid = true
 	return nil
 }

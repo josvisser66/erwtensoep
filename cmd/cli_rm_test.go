@@ -133,7 +133,7 @@ func TestShellRemoveRecursiveVersionSelection(t *testing.T) {
 	s.in = bufio.NewReader(strings.NewReader("1\n"))
 	shellOutput(t, s, out, "cd dir/sub")
 	shellOutput(t, s, out, "rm -r /dir")
-	if s.cwd != "/dir" || len(s.sb.Entries["dir/note.txt"]) != 1 || s.nodes["/dir/sub"] != nil {
+	if s.cwd != "/dir" || len(s.sb.Entries["dir/note.txt"]) != 1 || s.nodes.lookup("/dir/sub") != nil {
 		t.Fatalf("recursive selection did not preserve selected history: cwd=%s", s.cwd)
 	}
 	if got := shellOutput(t, s, out, "cat note.txt"); got != noteContents {
@@ -151,22 +151,22 @@ func TestShellRemoveGlobsAndLiteralNames(t *testing.T) {
 	s.nodes = archiveTree(s.sb)
 	shellOutput(t, s, out, `rm 'literal*.txt' literal\[1\].txt -- -dash`)
 	for _, name := range []string{"literal*.txt", "literal[1].txt", "-dash"} {
-		if s.nodes["/"+name] != nil {
+		if s.nodes.lookup("/"+name) != nil {
 			t.Errorf("%s was not removed", name)
 		}
 	}
 	for _, name := range []string{"literal-other.txt", "literal1.txt"} {
-		if s.nodes["/"+name] == nil {
+		if s.nodes.lookup("/"+name) == nil {
 			t.Errorf("literal operand accidentally matched %s", name)
 		}
 	}
 	shellOutput(t, s, out, "cd dir")
 	shellOutput(t, s, out, "rm *.txt")
-	if s.nodes["/dir/note.txt"] != nil || s.nodes["/dir/.secret"] == nil || s.nodes["/dir/sub/long.txt"] == nil {
+	if s.nodes.lookup("/dir/note.txt") != nil || s.nodes.lookup("/dir/.secret") == nil || s.nodes.lookup("/dir/sub/long.txt") == nil {
 		t.Fatal("glob did not stay in the current directory")
 	}
 	shellOutput(t, s, out, `rm "/space dir/a b.txt"`)
-	if s.nodes["/space dir"] != nil {
+	if s.nodes.lookup("/space dir") != nil {
 		t.Fatal("empty inferred directory remains")
 	}
 }
@@ -187,7 +187,7 @@ func TestShellRemoveDirectoriesAndSymlinks(t *testing.T) {
 		}
 	}
 	shellOutput(t, s, out, "rm -r link broken loop1")
-	if s.nodes["/link"] != nil || s.nodes["/broken"] != nil || s.nodes["/loop1"] != nil || s.nodes["/dir/note.txt"] == nil {
+	if s.nodes.lookup("/link") != nil || s.nodes.lookup("/broken") != nil || s.nodes.lookup("/loop1") != nil || s.nodes.lookup("/dir/note.txt") == nil {
 		t.Fatal("removing symlinks changed their targets")
 	}
 	shellOutput(t, s, out, "cd dir")
@@ -214,10 +214,10 @@ func TestShellRemoveThroughSymlinkAndRefreshCwd(t *testing.T) {
 	s, out := testArchiveShell(t)
 	shellOutput(t, s, out, "cd deep-link")
 	shellOutput(t, s, out, "rm long.txt")
-	if s.nodes["/dir/sub"] != nil || s.nodes["/deep-link"] == nil || s.cwd != "/" {
+	if s.nodes.lookup("/dir/sub") != nil || s.nodes.lookup("/deep-link") == nil || s.cwd != "/" {
 		t.Fatalf("unexpected tree or cwd after last file removed: cwd=%s", s.cwd)
 	}
-	if s.nodes["/dir/note.txt"] == nil {
+	if s.nodes.lookup("/dir/note.txt") == nil {
 		t.Fatal("deleted unrelated sibling")
 	}
 }
@@ -232,7 +232,7 @@ func TestShellRemoveForceAndPartialErrors(t *testing.T) {
 	for _, command := range []string{"rm -f", "rm -f missing", "rm -f absent/*"} {
 		shellOutput(t, s, out, command)
 	}
-	if err := s.execute("rm missing alpha.txt"); err == nil || s.nodes["/alpha.txt"] != nil {
+	if err := s.execute("rm missing alpha.txt"); err == nil || s.nodes.lookup("/alpha.txt") != nil {
 		t.Fatalf("valid operand was not removed with missing operand: %v", err)
 	}
 }
@@ -254,8 +254,8 @@ func TestShellRemoveInteractive(t *testing.T) {
 			s, out := testArchiveShell(t)
 			s.in = bufio.NewReader(strings.NewReader(tc.answer))
 			shellOutput(t, s, out, tc.command)
-			if (s.nodes["/alpha.txt"] == nil) != tc.removed || strings.Contains(out.String(), "[y/N]") != tc.prompted {
-				t.Fatalf("removed=%t output=%q", s.nodes["/alpha.txt"] == nil, out.String())
+			if (s.nodes.lookup("/alpha.txt") == nil) != tc.removed || strings.Contains(out.String(), "[y/N]") != tc.prompted {
+				t.Fatalf("removed=%t output=%q", s.nodes.lookup("/alpha.txt") == nil, out.String())
 			}
 		})
 	}
@@ -270,7 +270,7 @@ func TestShellRemoveConfirmationKeepsFollowingCommands(t *testing.T) {
 	if err := s.run(); err != nil {
 		t.Fatal(err)
 	}
-	if errs.Len() != 0 || !strings.Contains(out.String(), noteContents) || s.nodes["/alpha.txt"] != nil || s.history.Len() != 0 {
+	if errs.Len() != 0 || !strings.Contains(out.String(), noteContents) || s.nodes.lookup("/alpha.txt") != nil || s.history.Len() != 0 {
 		t.Fatalf("output=%q errors=%q history=%v", out.String(), errs.String(), s.history.entries)
 	}
 }

@@ -1466,9 +1466,17 @@ Plain tar payloads can be skipped by seeking in shallow mode; gzip inputs still
 require decompression. Shallow S3 comparison uses listed sizes without
 downloading objects. S3 keys retain their exact physical layout, including
 unindexed or misplaced objects; only current objects under the selected prefix
-are compared. Memory grows with the number of file paths on both sides, not
-their contents. Large repositories can take substantial time even in shallow
+are compared. Large repositories can take substantial time even in shallow
 mode because all directory entries, tar headers, and S3 listings must be visited.
+
+Small comparisons keep file metadata in memory. Larger comparisons sort
+batches in private temporary files. Allow about 49 bytes per file plus
+the length in bytes of its path and link target, for each side that spills
+to disk. Set `TMPDIR` to a trusted directory with sufficient free space
+if necessary. The temporary files contain metadata and fingerprints only.
+They are unlinked immediately after opening and released when the command
+closes them. Tar hard links also require memory for aliases and targets.
+A temporary storage error fails the check.
 
 ### `recover`
 

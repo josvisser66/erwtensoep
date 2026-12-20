@@ -60,7 +60,7 @@ func (m *mcBrowser) edit(n *archiveNode, move bool) {
 				feedback.SetText(" Enter an absolute archive path including the new name, e.g. /dir/file.")
 				return
 			}
-			if m.nodes[dest] != nil {
+			if m.nodes.lookup(dest) != nil {
 				feedback.SetText(" That name already exists. Choose an unused name.")
 				return
 			}
@@ -68,7 +68,7 @@ func (m *mcBrowser) edit(n *archiveNode, move bool) {
 				feedback.SetText(" Choose a destination outside the selected directory.")
 				return
 			}
-			if m.nodes[directoryKey(path.Dir(dest))] == nil {
+			if m.nodes.lookup(directoryKey(path.Dir(dest))) == nil {
 				feedback.SetText(" The destination directory must already exist.")
 				return
 			}
@@ -106,11 +106,11 @@ func (m *mcBrowser) confirm(action, message string, apply func() error) {
 		for i := range m.panes {
 			p := &m.panes[i]
 			name := p.listing.dir.path
-			for m.nodes[directoryKey(name)] == nil {
+			for m.nodes.lookup(directoryKey(name)) == nil {
 				name = path.Dir(name)
 			}
 			row, _ := p.table.GetSelection()
-			p.open(m.nodes[directoryKey(name)], row)
+			p.open(m.nodes.lookup(directoryKey(name)), row)
 		}
 		if result != nil {
 			m.showText(action+" error", mcName(result.Error()))

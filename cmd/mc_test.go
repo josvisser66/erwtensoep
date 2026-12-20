@@ -7,6 +7,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
+
 	"josvisser.nl/erwtensoep/internal/fs"
 )
 
@@ -30,7 +31,7 @@ func TestMCBrowseInfoAndView(t *testing.T) {
 	key := mcTestScreen(t, m)
 	p := &m.panes[0]
 	for r := 0; r < p.listing.GetRowCount(); r++ {
-		if n := p.listing.node(r); n == m.nodes["/a"] {
+		if n := p.listing.node(r); n != nil && n.path == "/a" && !n.isDir() {
 			p.table.Select(r, 0)
 			break
 		}
@@ -61,7 +62,7 @@ func TestMCBrowseInfoAndView(t *testing.T) {
 	key(tcell.KeyTab, 0)
 	key(tcell.KeyBackspace2, 0)
 	row, _ := p.table.GetSelection()
-	if p.listing.node(row) != m.nodes["/a/"] {
+	if n := p.listing.node(row); n == nil || n.path != "/a" || !n.isDir() {
 		t.Fatal("parent selection was lost")
 	}
 }

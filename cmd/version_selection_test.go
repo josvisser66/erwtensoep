@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
 	"josvisser.nl/erwtensoep/internal/fs"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
@@ -52,7 +53,7 @@ func TestShellFileVersionSelection(t *testing.T) {
 				t.Fatalf("wrong number of version lists: %q", got)
 			}
 			after, _ := json.Marshal(s.sb)
-			if !bytes.Equal(before, after) || s.nodes["/alpha.txt"].entry != s.sb.Entries["alpha.txt"]["v2"] {
+			if !bytes.Equal(before, after) || s.nodes.lookup("/alpha.txt").entry != s.sb.Entries["alpha.txt"]["v2"] {
 				t.Fatal("selection changed the index or browsing tree")
 			}
 		})

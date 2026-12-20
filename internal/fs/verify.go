@@ -5,12 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
 var ErrVerification = errors.New("verify failed")
+
+type verifyIssue struct {
+	prefix, id, detail string
+}
 
 // Verify checks that referenced blobs exist and that stored blobs are referenced.
 // It runs in two phases: scan stored blobs (optional decompression) and then
@@ -24,91 +29,40 @@ func (sb *Superblock) Verify(shallow bool) error {
 		sb.options.Progress.Emit(progress.Event{Operation: "verify", Phase: phase, Section: section, Count: count, Total: total})
 		return ctx.Err()
 	}
-	type verifyIssue struct {
-		key     string
-		prefix  string
-		detail  string
-		matches []string
-	}
-
-	var (
-		missing []verifyIssue
-		orphans []string
-		corrupt []verifyIssue
-	)
-
-	// Build maps from IDs to entry paths for tracing.
-	blockRefs := make(map[string][]string)
-	blobRefs := make(map[string][]string)
-	for path, versions := range sb.Entries {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		for _, v := range versions {
-			if rf, ok := v.(*RegularFile); ok {
-				blobRefs[rf.BlobID] = append(blobRefs[rf.BlobID], path)
-			}
-		}
-	}
-	for blobID, blob := range sb.Blobs {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		for _, blockID := range blob.Blocks {
-			blockRefs[blockID] = append(blockRefs[blockID], blobRefs[blobID]...)
-		}
-	}
-
-	addIssue := func(dst *[]verifyIssue, prefix, id string, detail string) {
-		key := blobKey(prefix, id)
-		var matches []string
-		switch prefix {
-		case "blocks":
-			matches = append(matches, blockRefs[id]...)
-		case "blobs":
-			matches = append(matches, blobRefs[id]...)
-		case "entries":
-			matches = append(matches, id)
-		}
-		*dst = append(*dst, verifyIssue{
-			key:     key,
-			prefix:  prefix,
-			detail:  detail,
-			matches: matches,
-		})
-	}
+	var missing, corrupt []verifyIssue
+	var orphans []string
 
 	// verifyStored scans stored blobs under a prefix and records their IDs.
 	// When shallow is false, it also fully decompresses each blob to detect corruption.
-	verifyStored := func(prefix string, stored map[string]struct{}) error {
+	verifyStored := func(prefix string, stored map[string]bool) error {
 		var scanned int64
 		if err := report("verify_scan", prefix, 0, -1); err != nil {
 			return err
 		}
 		queue := newWorkQueue(sb.options)
 		defer queue.wait()
+		record := func(id string, problem error) error {
+			stored[id] = false
+			if problem != nil {
+				corrupt = append(corrupt, verifyIssue{prefix, id, problem.Error()})
+			}
+			scanned++
+			return report("verify_scan", prefix, scanned, -1)
+		}
 		err := sb.storage.ListBlobs(prefix+"/", func(key string) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			id := key[len(prefix)+1:]
-			var problem error
-			record := func() error {
-				stored[id] = struct{}{}
-				if problem != nil {
-					addIssue(&corrupt, prefix, id, problem.Error())
-				}
-				scanned++
-				return report("verify_scan", prefix, scanned, -1)
-			}
 			if shallow {
-				return record()
+				return record(id, nil)
 			}
+			var problem error
 			return queue.submit(func() error {
 				problem = sb.verifyObject(key)
 				// Collect all corrupt objects. Only cancellation stops the scan.
 				return ctx.Err()
-			}, record)
+			}, func() error { return record(id, problem) })
 		})
 		if err != nil {
 			return err
@@ -119,65 +73,54 @@ func (sb *Superblock) Verify(shallow bool) error {
 		return report("verify_scan", prefix, scanned, scanned)
 	}
 
-	storedBlocks := make(map[string]struct{})
+	storedBlocks := make(map[string]bool, len(sb.Blocks))
 	if err := verifyStored("blocks", storedBlocks); err != nil {
 		return err
 	}
-	storedBlobs := make(map[string]struct{})
+	storedBlobs := make(map[string]bool, len(sb.Blobs))
 	if err := verifyStored("blobs", storedBlobs); err != nil {
 		return err
 	}
-	storedEntries := make(map[string]struct{})
+	storedEntries := make(map[string]bool, len(sb.Entries))
 	if err := verifyStored("entries", storedEntries); err != nil {
 		return err
 	}
 
-	blockIDs := make([]string, 0, len(sb.Blocks))
-	for id := range sb.Blocks {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		blockIDs = append(blockIDs, id)
-	}
-	blobIDs := make([]string, 0, len(sb.Blobs))
-	for id := range sb.Blobs {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		blobIDs = append(blobIDs, id)
-	}
-	entryIDs := make([]string, 0, len(sb.Entries))
+	// Mark matches in the inventory itself. There is no need for a second
+	// collection of IDs or for a reverse index of every referenced path.
+	total := int64(len(sb.Blocks) + len(sb.Blobs))
 	for _, versions := range sb.Entries {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		for id := range versions {
-			entryIDs = append(entryIDs, id)
-		}
+		total += int64(len(versions))
 	}
-	total := int64(len(blockIDs) + len(blobIDs) + len(entryIDs))
 	var checked int64
 	if err := report("references", "", 0, total); err != nil {
 		return err
 	}
-	entries := make(map[string]struct{}, len(entryIDs))
-	for _, id := range entryIDs {
-		entries[id] = struct{}{}
+	check := func(prefix, id string, stored map[string]bool) error {
+		if _, ok := stored[id]; ok {
+			stored[id] = true
+		} else {
+			missing = append(missing, verifyIssue{prefix, id, "missing"})
+		}
+		checked++
+		return report("references", prefix, checked, total)
 	}
-	sections := []struct {
-		prefix string
-		ids    []string
-		stored map[string]struct{}
-	}{
-		{"blocks", blockIDs, storedBlocks}, {"blobs", blobIDs, storedBlobs}, {"entries", entryIDs, storedEntries},
+	for id := range sb.Blocks {
+		if err := check("blocks", id, storedBlocks); err != nil {
+			return err
+		}
 	}
-	for _, section := range sections {
-		for _, id := range section.ids {
-			if _, ok := section.stored[id]; !ok {
-				addIssue(&missing, section.prefix, id, "missing")
-			}
-			checked++
-			if err := report("references", section.prefix, checked, total); err != nil {
+	for id := range sb.Blobs {
+		if err := check("blobs", id, storedBlobs); err != nil {
+			return err
+		}
+	}
+	for _, versions := range sb.Entries {
+		for id := range versions {
+			if err := check("entries", id, storedEntries); err != nil {
 				return err
 			}
 		}
@@ -187,18 +130,12 @@ func (sb *Superblock) Verify(shallow bool) error {
 	if err := report("orphans", "", 0, total); err != nil {
 		return err
 	}
-	for _, section := range sections {
-		for id := range section.stored {
-			var indexed bool
-			switch section.prefix {
-			case "blocks":
-				_, indexed = sb.Blocks[id]
-			case "blobs":
-				_, indexed = sb.Blobs[id]
-			case "entries":
-				_, indexed = entries[id]
-			}
-			if !indexed {
+	for _, section := range []struct {
+		prefix string
+		stored map[string]bool
+	}{{"blocks", storedBlocks}, {"blobs", storedBlobs}, {"entries", storedEntries}} {
+		for id, matched := range section.stored {
+			if !matched {
 				orphans = append(orphans, blobKey(section.prefix, id))
 			}
 			checked++
@@ -221,18 +158,32 @@ func (sb *Superblock) Verify(shallow bool) error {
 	if len(corrupt) > 0 {
 		msg += fmt.Sprintf(": %d corrupt", len(corrupt))
 	}
+	result := fmt.Errorf("%w%s", ErrVerification, msg)
+	if sb.options.Progress == nil {
+		return result
+	}
+	related, err := sb.verifyReferences(missing, corrupt)
+	if err != nil {
+		return err
+	}
 	for _, group := range []struct {
 		phase  string
 		issues []verifyIssue
 	}{{"missing", missing}, {"corrupt", corrupt}} {
 		for _, issue := range group.issues {
-			sb.options.Progress.Emit(progress.Event{Operation: "verify", Phase: group.phase, Level: "error", Section: issue.prefix, Path: issue.key, Detail: issue.detail, Related: issue.matches})
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			sb.options.Progress.Emit(progress.Event{Operation: "verify", Phase: group.phase, Level: "error", Section: issue.prefix, Path: blobKey(issue.prefix, issue.id), Detail: issue.detail, Related: related(issue)})
 		}
 	}
 	for _, key := range orphans {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		sb.options.Progress.Emit(progress.Event{Operation: "verify", Phase: "unreferenced", Level: "error", Path: key})
 	}
-	return fmt.Errorf("%w%s", ErrVerification, msg)
+	return result
 }
 
 func (sb *Superblock) verifyObject(key string) (err error) {
@@ -247,4 +198,69 @@ func (sb *Superblock) verifyObject(key string) (err error) {
 	}
 	_, err = io.Copy(io.Discard, storage.ContextReader{Context: sb.options.ctx(), Reader: gz})
 	return errors.Join(err, gz.Close())
+}
+
+// Trace only damaged IDs. Keep paths once per affected blob even if many
+// of its blocks failed. Expand and deduplicate one diagnostic at a time.
+func (sb *Superblock) verifyReferences(groups ...[]verifyIssue) (func(verifyIssue) []string, error) {
+	blocks := make(map[string][]string)
+	blobs := make(map[string][]string)
+	entries := make(map[string][]string)
+	for _, group := range groups {
+		for _, issue := range group {
+			switch issue.prefix {
+			case "blocks":
+				blocks[issue.id] = nil
+			case "blobs":
+				blobs[issue.id] = nil
+			case "entries":
+				entries[issue.id] = nil
+			}
+		}
+	}
+	if len(blocks) > 0 {
+		for id, blob := range sb.Blobs {
+			if err := sb.options.ctx().Err(); err != nil {
+				return nil, err
+			}
+			for _, block := range blob.Blocks {
+				if ids, wanted := blocks[block]; wanted && (len(ids) == 0 || ids[len(ids)-1] != id) {
+					blocks[block] = append(ids, id)
+					blobs[id] = nil
+				}
+			}
+		}
+	}
+	if len(blobs)+len(entries) > 0 {
+		for name, versions := range sb.Entries {
+			if err := sb.options.ctx().Err(); err != nil {
+				return nil, err
+			}
+			for id, entry := range versions {
+				if _, wanted := entries[id]; wanted {
+					entries[id] = append(entries[id], name)
+				}
+				if file, ok := entry.(*RegularFile); ok {
+					if names, wanted := blobs[file.BlobID]; wanted && (len(names) == 0 || names[len(names)-1] != name) {
+						blobs[file.BlobID] = append(names, name)
+					}
+				}
+			}
+		}
+	}
+	return func(issue verifyIssue) []string {
+		var paths []string
+		switch issue.prefix {
+		case "entries":
+			paths = entries[issue.id]
+		case "blobs":
+			paths = slices.Clone(blobs[issue.id])
+		case "blocks":
+			for _, id := range blocks[issue.id] {
+				paths = append(paths, blobs[id]...)
+			}
+		}
+		slices.Sort(paths)
+		return slices.Compact(paths)
+	}, nil
 }
