@@ -113,7 +113,7 @@ func (t *tarImport) addMember(member *tarMember) (int, error) {
 		return 0, nil
 	}
 
-	id := entry.hash()
+	id := entryID(t.dst.Version, entry)
 	if t.dst.Entries[name][id] != nil || t.added.Entries[name][id] != nil {
 		if member.file != nil {
 			return 0, fmt.Errorf("conflicting version ID %s", id)

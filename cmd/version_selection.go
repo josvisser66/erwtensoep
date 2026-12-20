@@ -18,7 +18,7 @@ var errVersionSkipped = errors.New("file skipped")
 // A selection lasts for one command. Repeated operands and symlink aliases use
 // the same choice, without changing the shell's latest-version browsing tree.
 type versionSelector struct {
-	sb      *fs.Superblock
+	entries map[string]fs.Versions
 	in      *bufio.Reader
 	out     io.Writer
 	latest  bool
@@ -26,8 +26,8 @@ type versionSelector struct {
 	err     error                      // prompt failure or cancellation stops the whole command
 }
 
-func newVersionSelector(sb *fs.Superblock, in *bufio.Reader, out io.Writer, latest bool) *versionSelector {
-	return &versionSelector{sb: sb, in: in, out: out, latest: latest, choices: make(map[string]*archiveVersion)}
+func newVersionSelector(entries map[string]fs.Versions, in *bufio.Reader, out io.Writer, latest bool) *versionSelector {
+	return &versionSelector{entries: entries, in: in, out: out, latest: latest, choices: make(map[string]*archiveVersion)}
 }
 
 func (v *versionSelector) choose(name string) (*archiveVersion, error) {
@@ -37,7 +37,7 @@ func (v *versionSelector) choose(name string) (*archiveVersion, error) {
 	if choice, ok := v.choices[name]; ok {
 		return choice, nil
 	}
-	rows, err := sortedArchiveVersions(v.sb.Entries[name])
+	rows, err := sortedArchiveVersions(v.entries[name])
 	if err != nil {
 		v.err = fmt.Errorf("%s: %w", name, err)
 		return nil, v.err
@@ -126,7 +126,7 @@ func (v *versionSelector) resolve(s *archiveShell, name string, followFinal bool
 // Collect choices before streaming any file, so cancellation cannot print a
 // partial set of contents. Regular path errors still allow other operands.
 func (s *archiveShell) selectContentOperands(names []string, latest bool) ([]listingRow, []error, error) {
-	v := newVersionSelector(s.sb, s.in, s.out, latest)
+	v := newVersionSelector(s.sb.Entries, s.in, s.out, latest)
 	var rows []listingRow
 	var errs []error
 	for _, name := range names {

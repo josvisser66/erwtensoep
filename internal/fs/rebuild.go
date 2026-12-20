@@ -61,6 +61,7 @@ func RebuildSuperblock(options *Options) (result error) {
 	}
 	sb := newSuperblock(options)
 	sb.sbFile = "rebuilt_superblock.json"
+	var haveVersion bool
 
 	options.Progress.Emit(progress.Event{Operation: "rebuild", Phase: "blobs"})
 	if err := sb.storage.ListBlobs("blobs/", func(key string) error {
@@ -68,6 +69,9 @@ func RebuildSuperblock(options *Options) (result error) {
 			return err
 		}
 		id := strings.TrimPrefix(key, "blobs/")
+		if err := sb.observeObjectVersion(id, &haveVersion); err != nil {
+			return err
+		}
 		blob, err := readDescriptor(sb.storage, key, id, parseCheckedBlob)
 		if err != nil {
 			return err
@@ -102,6 +106,9 @@ func RebuildSuperblock(options *Options) (result error) {
 			return err
 		}
 		id := strings.TrimPrefix(key, "entries/")
+		if err := sb.observeObjectVersion(id, &haveVersion); err != nil {
+			return err
+		}
 		entry, err := readDescriptor(sb.storage, key, id, parseCheckedEntry)
 		if err != nil {
 			return err

@@ -14,11 +14,18 @@ import (
 	"time"
 )
 
-const Version = 0
+const (
+	// Version remains the default for newly created, unmigrated repositories.
+	Version          = 0
+	SegmentedVersion = 1
+)
 
 // Index keeps individual records raw so that one corrupt entry does not
 // prevent fsck from recovering the others.
 type Index struct {
+	HasVersion    bool
+	Version       int
+	Segments      map[string]string
 	Generation    int
 	LastUpdate    time.Time
 	Entries       map[string]map[string]json.RawMessage
@@ -53,7 +60,7 @@ func checkEOF(decoder *json.Decoder) error {
 }
 
 func CheckVersion(version int) error {
-	if version != Version {
+	if version != Version && version != SegmentedVersion {
 		return fmt.Errorf("unsupported archive version %d", version)
 	}
 	return nil
@@ -112,10 +119,19 @@ func DecodeIndex(r io.Reader, compressed bool) (*Index, error) {
 			}
 			valid[name] = err == nil
 			if err == nil {
+				idx.Version, idx.HasVersion = version, true
 				if err := CheckVersion(version); err != nil {
 					return nil, err
 				}
 			}
+			continue
+		}
+		if name == "segments" {
+			idx.Segments, err = decodeSegments(d)
+			if err != nil {
+				return nil, fmt.Errorf("invalid version 1 manifest: %w", err)
+			}
+			valid[name] = true
 			continue
 		}
 		valid[name], err = idx.decodeField(d, name)
@@ -126,10 +142,26 @@ func DecodeIndex(r io.Reader, compressed bool) (*Index, error) {
 	if _, err := d.Token(); err != nil {
 		return unreadable(err)
 	}
+	fields := []string{"version", "generation", "last_update"}
+	if idx.Version == SegmentedVersion {
+		if !valid["segments"] {
+			return nil, fmt.Errorf("unsupported archive version 1 layout: missing segment manifest")
+		}
+		for _, name := range []string{"entries", "blobs", "blocks"} {
+			if _, seen := valid[name]; seen {
+				return nil, fmt.Errorf("archive version 1 mixes inline records and segments")
+			}
+		}
+	} else {
+		if _, seen := valid["segments"]; seen {
+			return nil, fmt.Errorf("unexpected segments for archive version %d", idx.Version)
+		}
+		fields = append(fields, "entries", "blobs", "blocks")
+	}
 	if err := checkEOF(d); err != nil {
 		return unreadable(err)
 	}
-	for _, field := range []string{"version", "generation", "last_update", "entries", "blobs", "blocks"} {
+	for _, field := range fields {
 		if !valid[field] {
 			idx.Problems = append(idx.Problems, Problem{field, "invalid or missing index field"})
 		}
@@ -176,4 +208,40 @@ func (idx *Index) decodeField(d *json.Decoder, name string) (bool, error) {
 		return false, nil
 	}
 	return present, err
+}
+
+// Encoding/json normally accepts duplicate map keys. In a manifest that
+// could hide part of a generation, so require each slot exactly once at most.
+func decodeSegments(d *json.Decoder) (map[string]string, error) {
+	start, err := d.Token()
+	if err != nil {
+		return nil, err
+	}
+	if start != json.Delim('{') {
+		return nil, errors.New("expected a segments object")
+	}
+	ids := make(map[string]string)
+	for d.More() {
+		token, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		slot, ok := token.(string)
+		if !ok {
+			return nil, errors.New("invalid segment key")
+		}
+		if _, exists := ids[slot]; exists {
+			return nil, fmt.Errorf("duplicate segment %q", slot)
+		}
+		var id string
+		if err := d.Decode(&id); err != nil {
+			return nil, err
+		}
+		if !ValidIDFor(SegmentedVersion, id) {
+			return nil, fmt.Errorf("invalid segment digest for %q", slot)
+		}
+		ids[slot] = id
+	}
+	_, err = d.Token()
+	return ids, err
 }

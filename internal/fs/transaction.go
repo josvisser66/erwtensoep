@@ -66,9 +66,20 @@ func (sb *Superblock) beginTransaction(ctx context.Context) (*transaction, error
 		if _, err := tx.current(false); err != nil {
 			return nil, errors.Join(err, lock.Release())
 		}
+		// A lost version 1 root must never cause an implicit version 0
+		// initialization over existing segments. Recovery reads the journal
+		// independently, so it can still roll back a stopped first publication.
+		if sb.Version == archiveformat.Version && sb.indexID == "" {
+			if err := sb.storage.ListBlobs("index/", func(string) error {
+				return errors.New("found index segments without a superblock; run recover or fsck before writing")
+			}); err != nil {
+				return nil, errors.Join(err, lock.Release())
+			}
+		}
 	}
 	w := newSuperblock(sb.options)
 	w.storage, w.sbFile, w.tx = sb.storage, sb.sbFile, tx
+	w.Version, w.segments = sb.Version, sb.segments
 	w.Entries, w.Blobs, w.Blocks = sb.Entries, sb.Blobs, sb.Blocks
 	w.Generation, w.LastUpdate, w.readFromDisk, w.indexID = sb.Generation, sb.LastUpdate, sb.readFromDisk, sb.indexID
 	w.bytesWritten, w.totalBytesWritten = sb.bytesWritten, sb.totalBytesWritten
@@ -182,6 +193,12 @@ func (tx *transaction) track(key string) error {
 }
 
 func (sb *Superblock) encodeIndex() ([]byte, error) {
+	if err := archiveformat.CheckVersion(sb.Version); err != nil {
+		return nil, err
+	}
+	if sb.Version == archiveformat.SegmentedVersion {
+		return sb.encodeManifest()
+	}
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	err := sb.writeIndex(gz)
@@ -268,6 +285,7 @@ func (tx *transaction) commit() error {
 	}
 	tx.published = true
 
+	sb.Version, sb.segments = w.Version, w.segments
 	sb.Entries, sb.Blobs, sb.Blocks = w.Entries, w.Blobs, w.Blocks
 	sb.refsValid = false
 	if tx.removal != nil {

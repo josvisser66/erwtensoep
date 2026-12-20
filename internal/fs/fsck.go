@@ -68,6 +68,9 @@ func (r *CheckReport) readIndex() (*archiveformat.Index, error) {
 		return nil, err
 	}
 
+	if err := r.sb.expandSegments(index, true); err != nil {
+		return nil, err
+	}
 	r.sb.Generation, r.sb.LastUpdate = index.Generation, index.LastUpdate
 	for _, problem := range index.Problems {
 		r.add("corrupt", path.Join(key, problem.Field), problem.Detail, "rebuild index from valid stored objects")
@@ -112,6 +115,15 @@ func CheckArchive(options *Options, onCount func(phase string, count, total int)
 	if err != nil {
 		return nil, err
 	}
+	// A lost root can be recovered from self-describing object names.
+	// Never combine two formats into a single repaired repository.
+	haveVersion := index.HasVersion
+	for _, key := range inventory.Objects {
+		_, id, _ := strings.Cut(key, "/")
+		if err := r.sb.observeObjectVersion(id, &haveVersion); err != nil {
+			return nil, err
+		}
+	}
 	r.inventory = inventory
 	totals := make(map[string]int)
 	if onCount != nil || opts.Progress != nil {
@@ -133,7 +145,7 @@ func CheckArchive(options *Options, onCount func(phase string, count, total int)
 		r.invalidPaths = append(r.invalidPaths, physical)
 		r.add("invalid layout", physical, "not a regular object at a valid storage location", "remove object without following symlinks")
 		parts := strings.Split(physical, "/")
-		if len(parts) == 5 && len(parts[1]) == 4 && len(parts[2]) == 4 && len(parts[3]) == 4 && len(parts[4]) == 4 {
+		if len(parts) == 5 && len(parts[1]) == 4 && len(parts[2]) == 4 && len(parts[3]) == 4 && (len(parts[4]) == 4 || len(parts[4]) == 52) {
 			seen[parts[0]+"/"+strings.Join(parts[1:], "")] = true
 		}
 	}
@@ -212,6 +224,9 @@ func CheckArchive(options *Options, onCount func(phase string, count, total int)
 			r.add("index mismatch", r.indexKey+"/entries/"+name, "empty version group", "remove empty group")
 		}
 		for id, raw := range versions {
+			if err := r.sb.observeObjectVersion(id, &haveVersion); err != nil {
+				return nil, err
+			}
 			entry, err := parseIndexedEntry(name, id, raw)
 			if err != nil {
 				r.add("index mismatch", "entries/"+id, "invalid entry metadata in superblock: "+err.Error(), "use valid disk metadata or remove index record")
@@ -352,14 +367,14 @@ func (r *CheckReport) recoverBlobs(entries map[string]Entry) error {
 		entry := &RegularFile{Path: name, BlobID: id, FileStats: FileStats{
 			Owner: "-", Group: "-", Size: blob.Size, size: blob.size, Mode: 0600, MTime: time.Now().UTC().Truncate(time.Second),
 		}}
-		for entries[entry.hash()] != nil {
+		for entries[entryID(r.sb.Version, entry)] != nil {
 			entry.MTime = entry.MTime.Add(time.Second)
 		}
-		entryID := entry.hash()
-		entries[entryID] = entry
-		r.newEntries[entryID] = entry
-		delete(r.remove, "entries/"+entryID)
-		r.sb.addEntry(entryID, entry)
+		savedID := entryID(r.sb.Version, entry)
+		entries[savedID] = entry
+		r.newEntries[savedID] = entry
+		delete(r.remove, "entries/"+savedID)
+		r.sb.addEntry(savedID, entry)
 		occupied[name] = true
 		r.Recovered = append(r.Recovered, name)
 		r.add("orphan blob", "blobs/"+id, "no valid entry refers to this blob", "recover as "+name)

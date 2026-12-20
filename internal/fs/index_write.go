@@ -13,33 +13,19 @@ import (
 // escaping, sorted keys and final newline as encoding/json's version 0
 // encoding. A pending removal can omit records without copying live maps.
 func (sb *Superblock) writeIndex(dst io.Writer) error {
-	var plan removalPlan
-	if sb.tx != nil && sb.tx.removal != nil {
-		plan = *sb.tx.removal
-	}
+	plan := sb.pendingRemoval()
 	w := bufio.NewWriter(dst)
 	ctx := sb.options.ctx()
 	fmt.Fprintf(w, `{"version":%d,"generation":%d,"entries":`, sb.Version, sb.Generation)
-	if err := writeRecords(ctx, w, sb.Entries, func(path string, v Versions) (Versions, bool) {
-		if changed, ok := plan.paths[path]; ok {
-			return changed, len(changed) != 0
-		}
-		return v, true
-	}); err != nil {
+	if err := writeRecords(ctx, w, sb.Entries, plan.entryRecord); err != nil {
 		return err
 	}
 	w.WriteString(`,"blocks":`)
-	if err := writeRecords(ctx, w, sb.Blocks, func(id string, b *Block) (*Block, bool) {
-		n, changed := plan.blocks[id]
-		return b, !changed || n != 0
-	}); err != nil {
+	if err := writeRecords(ctx, w, sb.Blocks, plan.blockRecord); err != nil {
 		return err
 	}
 	w.WriteString(`,"blobs":`)
-	if err := writeRecords(ctx, w, sb.Blobs, func(id string, b *Blob) (*Blob, bool) {
-		n, changed := plan.blobs[id]
-		return b, !changed || n != 0
-	}); err != nil {
+	if err := writeRecords(ctx, w, sb.Blobs, plan.blobRecord); err != nil {
 		return err
 	}
 	stamp, err := json.Marshal(sb.LastUpdate)
@@ -57,6 +43,10 @@ func writeRecords[T any](ctx context.Context, w *bufio.Writer, records map[strin
 	for key := range records {
 		keys = append(keys, key)
 	}
+	return writeRecordKeys(ctx, w, records, keys, selectRecord)
+}
+
+func writeRecordKeys[T any](ctx context.Context, w *bufio.Writer, records map[string]T, keys []string, selectRecord func(string, T) (T, bool)) error {
 	slices.Sort(keys)
 	w.WriteByte('{')
 	first := true
@@ -87,4 +77,26 @@ func writeRecords[T any](ctx context.Context, w *bufio.Writer, records map[strin
 		}
 	}
 	return w.WriteByte('}')
+}
+
+func (sb *Superblock) pendingRemoval() *removalPlan {
+	if sb.tx != nil && sb.tx.removal != nil {
+		return sb.tx.removal
+	}
+	return &removalPlan{}
+}
+
+func (p *removalPlan) entryRecord(path string, v Versions) (Versions, bool) {
+	if changed, ok := p.paths[path]; ok {
+		return changed, len(changed) != 0
+	}
+	return v, true
+}
+func (p *removalPlan) blockRecord(id string, b *Block) (*Block, bool) {
+	n, changed := p.blocks[id]
+	return b, !changed || n != 0
+}
+func (p *removalPlan) blobRecord(id string, b *Blob) (*Blob, bool) {
+	n, changed := p.blobs[id]
+	return b, !changed || n != 0
 }

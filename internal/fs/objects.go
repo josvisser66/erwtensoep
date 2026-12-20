@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/crc64"
 	"io"
 
 	"josvisser.nl/erwtensoep/internal/archiveformat"
@@ -69,7 +68,7 @@ func readCheckedBlock(backend storage.Backend, key, id string) (*Block, error) {
 func copyCheckedBlock(backend storage.Backend, key, id string, dst io.Writer) (*Block, error) {
 	block := &Block{ID: id}
 	err := readCheckedObject(backend, key, func(r io.Reader) error {
-		h := crc64.New(crc64.MakeTable(crc64.ECMA))
+		h := archiveformat.NewHash(archiveformat.IDVersion(id))
 		n, err := io.Copy(io.MultiWriter(h, dst), io.LimitReader(r, BlockSize+1))
 		if err != nil {
 			return err
@@ -80,7 +79,7 @@ func copyCheckedBlock(backend storage.Backend, key, id string, dst io.Writer) (*
 		if n > BlockSize {
 			return fmt.Errorf("block exceeds %d bytes", BlockSize)
 		}
-		if actual := fmt.Sprintf("%016x", h.Sum64()); actual != id {
+		if actual := archiveformat.Digest(h); actual != id {
 			return fmt.Errorf("content hash is %s, expected %s", actual, id)
 		}
 		block.Size = uint32(n)

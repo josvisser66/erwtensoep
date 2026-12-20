@@ -48,7 +48,7 @@ func (sb *Superblock) mergeSymlink(fullPath string, info os.FileInfo, relativePa
 }
 
 func (sb *Superblock) mergeSymlinkEntry(sl *Symlink) (int, error) {
-	h := sl.hash()
+	h := entryID(sb.Version, sl)
 	entries := sb.Entries[sl.Path]
 
 	if _, ok := entries[h]; ok {

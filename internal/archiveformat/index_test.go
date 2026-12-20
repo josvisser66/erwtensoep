@@ -47,3 +47,24 @@ func TestDecodeIndexRequiresCompleteHeader(t *testing.T) {
 		}
 	}
 }
+
+func TestSegmentManifestFormat(t *testing.T) {
+	const header = `{"version":1,"generation":2,"last_update":"2026-01-02T00:00:00Z",`
+	record := `"entries/a":"` + strings.Repeat("a", 64) + `"`
+	valid := header + `"segments":{` + record + `}}`
+	idx, err := DecodeIndex(strings.NewReader(valid), false)
+	if err != nil || idx.Version != 1 || len(idx.Problems) != 0 || len(idx.Segments) != 1 {
+		t.Fatalf("%+v %v", idx, err)
+	}
+	for _, bad := range []string{
+		header + `"segments":null}`,
+		header + `"segments":{},"blobs":{}}`,
+		header + `"segments":{` + record + "," + record + `}}`,
+		header + `"segments":{"entries/a":"../unexpected"}}`,
+		strings.Replace(valid, `"version":1`, `"version":0`, 1),
+	} {
+		if _, err := DecodeIndex(strings.NewReader(bad), false); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}

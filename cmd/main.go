@@ -122,7 +122,7 @@ func checkRepositoryAccess(cmd *cobra.Command, loc storage.RepositoryLocation) e
 		return nil
 	}
 	switch cmd.Name() {
-	case "merge", "merge_repo", "rm", "rebuild", "recover":
+	case "merge", "merge_repo", "migrate", "rm", "rebuild", "recover":
 		return fmt.Errorf("%s requires write access: %w", cmd.Name(), storage.ErrReadOnly)
 	case "fsck":
 		yes, _ := cmd.Flags().GetBool("yes")

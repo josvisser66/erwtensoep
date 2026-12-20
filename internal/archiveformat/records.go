@@ -1,8 +1,11 @@
 package archiveformat
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
 	"hash/crc64"
 	"io"
 	"io/fs"
@@ -70,8 +73,30 @@ func ClassifyEntry(raw json.RawMessage) (EntryKind, error) {
 	return Symlink, nil
 }
 
+// Object names are self-describing when scanning a repository without an
+// index. Normal reads additionally require the enclosing index's version.
+func IDVersion(id string) int {
+	if len(id) == sha256.Size*2 {
+		return SegmentedVersion
+	}
+	return Version
+}
+
 func ValidID(id string) bool {
-	if len(id) != 16 {
+	return ValidIDFor(IDVersion(id), id)
+}
+
+func ValidIDFor(version int, id string) bool {
+	switch version {
+	case Version:
+		if len(id) != 16 {
+			return false
+		}
+	case SegmentedVersion:
+		if len(id) != sha256.Size*2 {
+			return false
+		}
+	default:
 		return false
 	}
 	for _, r := range id {
@@ -82,16 +107,34 @@ func ValidID(id string) bool {
 	return true
 }
 
+func NewHash(version int) hash.Hash {
+	if version == SegmentedVersion {
+		return sha256.New()
+	}
+	return crc64.New(crc64.MakeTable(crc64.ECMA))
+}
+
+func Digest(h hash.Hash) string { return hex.EncodeToString(h.Sum(nil)) }
+
+func BlockID(version int, data []byte) string {
+	if version == SegmentedVersion {
+		sum := sha256.Sum256(data)
+		return hex.EncodeToString(sum[:])
+	}
+	return fmt.Sprintf("%016x", crc64.Checksum(data, crc64.MakeTable(crc64.ECMA)))
+}
+
 // Check the identity and order of the blocks before reading their payloads.
 func CheckBlockList(id string, blocks []string) error {
-	h := crc64.New(crc64.MakeTable(crc64.ECMA))
+	version := IDVersion(id)
+	h := NewHash(version)
 	for _, blockID := range blocks {
-		if !ValidID(blockID) {
+		if !ValidIDFor(version, blockID) {
 			return fmt.Errorf("invalid block ID %q", blockID)
 		}
 		_, _ = io.WriteString(h, blockID)
 	}
-	if actual := fmt.Sprintf("%016x", h.Sum64()); actual != id {
+	if actual := Digest(h); actual != id {
 		return fmt.Errorf("block-list hash is %s, expected %s", actual, id)
 	}
 	return nil

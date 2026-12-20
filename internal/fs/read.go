@@ -1,11 +1,14 @@
 package fs
 
 import (
+	"bytes"
 	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+
+	"josvisser.nl/erwtensoep/internal/archiveformat"
 )
 
 // OpenRegularFile streams an archived version without extracting it to disk.
@@ -51,11 +54,12 @@ func (sb *Superblock) OpenRegularFileAt(file *RegularFile, offset int64) (io.Rea
 }
 
 type fileReader struct {
-	sb     *Superblock
-	blocks []string
-	source io.ReadCloser
-	gzip   *gzip.Reader
-	closed bool
+	sb      *Superblock
+	blocks  []string
+	checked bytes.Buffer // One verified version 1 block at a time.
+	source  io.ReadCloser
+	gzip    *gzip.Reader
+	closed  bool
 }
 
 func (r *fileReader) Read(p []byte) (int, error) {
@@ -67,6 +71,9 @@ func (r *fileReader) Read(p []byte) (int, error) {
 	}
 	if len(p) == 0 {
 		return 0, nil
+	}
+	if r.sb.Version == archiveformat.SegmentedVersion {
+		return r.readVerified(p)
 	}
 	for {
 		if r.gzip == nil {
@@ -111,4 +118,23 @@ func (r *fileReader) closeBlock() error {
 func (r *fileReader) Close() error {
 	r.closed = true
 	return r.closeBlock()
+}
+
+// Do not expose corrupt contents to an interactive viewer. A partial read
+// checks the entire containing block, without fetching subsequent blocks.
+func (r *fileReader) readVerified(p []byte) (int, error) {
+	if r.checked.Len() == 0 && len(r.blocks) > 0 {
+		id := r.blocks[0]
+		got, err := copyCheckedBlock(r.sb.storage, blobKey(r.sb.blocksDir, id), id, &r.checked)
+		if err != nil {
+			r.checked.Reset()
+			return 0, fmt.Errorf("block %s: %w", id, err)
+		}
+		if expected := r.sb.Blocks[id]; expected == nil || expected.Size != got.Size {
+			r.checked.Reset()
+			return 0, fmt.Errorf("block %s: size differs from index", id)
+		}
+		r.blocks = r.blocks[1:]
+	}
+	return r.checked.Read(p)
 }

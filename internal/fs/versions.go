@@ -47,7 +47,7 @@ func (sb *Superblock) checkContent() bool {
 
 // resolveFileVersion reuses a matching version or reserves a revision for a
 // new one. Include earlier members of this tar before publishing its index.
-// A first version keeps the original repository's metadata-only ID.
+// Only version 0 uses a metadata-only ID for an initial file version.
 func (sb *Superblock) resolveFileVersion(file *RegularFile, pending Versions) (bool, error) {
 	if sb.checkContent() && file.BlobID == "" {
 		return false, nil // Requires the payload first.

@@ -20,6 +20,8 @@ func init() {
 		Long: "Import all missing file and symlink versions from SOURCE into the destination\n" +
 			"selected by -a or archive-dir. Use a directory, repository URL or @name.\n" +
 			"SOURCE is opened read-only and may be an uncompressed tar repository.\n" +
+			"A new destination adopts the source format. Existing versions must match.\n" +
+			"Use migrate to convert version 0 to version 1 before combining formats.\n" +
 			"Show each new file or symlink version on stderr as it is processed.\n" +
 			"Reuse existing blocks, hard-link missing local blocks when possible, and\n" +
 			"prefer server-side copies on the same S3 endpoint. Keep both repositories\n" +
@@ -28,22 +30,8 @@ func init() {
 		Example: "  erwtensoep -a /backup/main merge_repo --dry-run /backup/old\n" +
 			"  erwtensoep -a /backup/main merge_repo /backup/old\n" +
 			"  erwtensoep -a @independent merge_repo --copy_blocks @main",
-		Args: cobra.ExactArgs(1),
-		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			aliases, err := applyConfig(cmd)
-			if err != nil {
-				return err
-			}
-			repo, err := aliases.resolve(args[0])
-			if err != nil {
-				return fmt.Errorf("source: %w", err)
-			}
-			source, err = storage.ParseRepositoryLocation(repo.URL, "auto")
-			if err != nil {
-				return fmt.Errorf("source: %w", err)
-			}
-			return configureSelectedRepository(cmd, aliases)
-		},
+		Args:              cobra.ExactArgs(1),
+		PersistentPreRunE: repositorySource(&source),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			backend, err := source.Open(options.S3, tarOptions(cmd))
 			if err != nil {
@@ -100,4 +88,24 @@ func mergeCount(n int, kind string) string {
 		}
 	}
 	return humanize.Comma(int64(n)) + " " + kind
+}
+
+// Resolve the source independently of -a, including aliases, tar options and
+// per-bucket credentials. A source is always opened read-only.
+func repositorySource(source *storage.RepositoryLocation) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		aliases, err := applyConfig(cmd)
+		if err != nil {
+			return err
+		}
+		repo, err := aliases.resolve(args[0])
+		if err != nil {
+			return fmt.Errorf("source: %w", err)
+		}
+		*source, err = storage.ParseRepositoryLocation(repo.URL, "auto")
+		if err != nil {
+			return fmt.Errorf("source: %w", err)
+		}
+		return configureSelectedRepository(cmd, aliases)
+	}
 }

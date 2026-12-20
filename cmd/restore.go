@@ -42,7 +42,7 @@ var restoreCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		v := newVersionSelector(sb, bufio.NewReader(commandInput(cmd)), cmd.OutOrStdout(), latest)
+		v := newVersionSelector(sb.Entries, bufio.NewReader(commandInput(cmd)), cmd.OutOrStdout(), latest)
 		selected := make(map[string]string)
 		for _, name := range targets {
 			choice, err := v.choose(name)

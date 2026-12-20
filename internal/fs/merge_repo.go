@@ -297,6 +297,14 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 	if err != nil {
 		return report, fmt.Errorf("destination: %w", err)
 	}
+	if !m.dst.readFromDisk {
+		if err := m.dst.SelectVersion(m.src.Version); err != nil {
+			return report, err
+		}
+	}
+	if m.src.Version != m.dst.Version {
+		return report, fmt.Errorf("cannot merge archive version %d into version %d: use migrate to convert the version 0 repository first", m.src.Version, m.dst.Version)
+	}
 	if err := m.plan(); err != nil {
 		return report, err
 	}

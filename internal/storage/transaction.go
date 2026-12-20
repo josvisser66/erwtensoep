@@ -46,7 +46,7 @@ func (b *S3Backend) ForTransaction(id string) *S3Backend {
 
 func (b *S3Backend) CreatedBy(id string) ([]string, error) {
 	var keys []string
-	for _, prefix := range []string{"blocks/", "blobs/", "entries/"} {
+	for _, prefix := range []string{"blocks/", "blobs/", "entries/", "index/"} {
 		err := b.ListBlobs(prefix, func(key string) error {
 			object, err := b.objectKey(key)
 			if err != nil {

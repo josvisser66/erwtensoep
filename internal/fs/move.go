@@ -89,10 +89,10 @@ func (sb *Superblock) MovePath(source, dest string, directory bool) (result erro
 			default:
 				return fmt.Errorf("%q: unknown entry type", name)
 			}
-			if original.GetPath() != name || original.hash() != id {
+			if original.GetPath() != name || entryID(sb.Version, original) != id {
 				return fmt.Errorf("inconsistent entry at %q; run fsck -n before moving it", name)
 			}
-			newID := moved.hash()
+			newID := entryID(sb.Version, moved)
 			if _, exists := newRecords[newID]; exists {
 				return fmt.Errorf("conflicting destination entry ID %s", newID)
 			}

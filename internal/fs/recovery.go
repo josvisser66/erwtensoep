@@ -205,6 +205,16 @@ func Recover(options *Options, abandoned string) (count int, err error) {
 		}
 		removable = append(removable, key)
 		switch section {
+		case "index":
+			if !archiveformat.ValidIDFor(archiveformat.SegmentedVersion, id) || sb.indexID != plan.Base {
+				return 0, fmt.Errorf("invalid journal segment %q", key)
+			}
+			for _, active := range sb.segments {
+				if id == active {
+					return 0, fmt.Errorf("refusing to delete indexed object %q", key)
+				}
+			}
+			continue
 		case "entries":
 			if !entries[id] {
 				continue

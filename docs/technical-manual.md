@@ -63,7 +63,9 @@ erwtensoep/
 | `cmd/merge_repo.go`, `internal/fs/merge_repo.go`, `internal/storage/transfer.go` | Repository version union, block reuse, hard links, server-side copies and fallback transfers. |
 | [`internal/archiveformat`](../internal/archiveformat), [`internal/fs/metadata.go`](../internal/fs/metadata.go), [`objects.go`](../internal/fs/objects.go) | Shared index decoding, record validation, reference checks and compressed object readers. |
 | [`internal/fs/fsck.go`](../internal/fs/fsck.go) | Inspection, repair planning and repair execution. |
-| `internal/fs/verify.go`, `rebuild.go` | Earlier presence/gzip verifier and separate index reconstruction. |
+| `internal/fs/verify.go`, `rebuild.go` | Object verification and separate index reconstruction. |
+| [`index.go`](../internal/fs/index.go), [`segments.go`](../internal/fs/segments.go) | Index query interface and version 1 segment storage. |
+| [`migrate.go`](../internal/fs/migrate.go), [`identity.go`](../internal/fs/identity.go) | Version conversion and object identity. |
 | `cmd/compare.go`, `internal/fs/compare.go`, `internal/storage/walk.go` | Read-only physical comparison of local, tar/gzip, and S3 repositories, independent of the superblock. |
 | [`internal/storage/backend.go`](../internal/storage/backend.go), [`location.go`](../internal/storage/location.go), `local.go`, [`s3.go`](../internal/storage/s3.go), `memory.go`, `path.go`, `inventory.go` | Object operations, local/S3 fan-out mapping, memory backend, key validation, inventory/pruning. |
 | `internal/storage/tar.go`, `readonly.go`, `internal/tarutil/paths.go` | Direct read-only tar access, backend write protection, and shared tar path/framing rules. |
@@ -204,11 +206,12 @@ orders versions by timestamp, then revision, then entry ID.
 
 ### Superblock
 
-`superblock.json.gz` is a gzip-compressed JSON index containing:
+The root object is `superblock.json.gz` in both formats. The following
+fields describe the default version 0 index.
 
 | JSON field | Representation |
 | --- | --- |
-| `version` | Format version, currently `0`. |
+| `version` | Format version `0`. |
 | `generation` | Index generation, incremented by `Write` before serialization. |
 | `last_update` | Time serialized by Go's JSON time encoder. |
 | `entries` | Map from relative path to a map of entry ID → entry record. |
@@ -238,6 +241,39 @@ records and reuses validated IDs and path strings. Opening an index
 requires no separate descriptor or block payload reads. Use `fsck` to compare
 the index with stored objects.
 
+### Version 1 manifest and queries
+
+The gzip-compressed JSON manifest keeps `version`, `generation` and
+`last_update`. A `segments` object replaces the three inline maps. Each
+nonempty slot maps to the lowercase SHA-256 digest of the **compressed**
+bytes of `index/<digest>`. A slot is the section name, a slash, and the
+first hexadecimal digit of SHA-256 of the record key. The key is the path
+for `entries` and the object ID for `blocks` and `blobs`. This gives each
+section 16 stable partitions. All versions of a path share one partition.
+A segment contains a gzip-compressed JSON object using the same record
+schemas and sorted keys as the inline index. An empty repository has
+`"segments":{}`. Invalid slots, duplicate slots and mixed layouts are errors.
+
+[`fs.Index`](../internal/fs/index.go) provides `Lookup`, `List`, `GetBlob`
+and `GetBlock`. The version 0 implementation uses validated in-memory maps.
+The version 1 implementation opens just the manifest. An exact lookup
+fetches at most one segment. A prefix listing scans entry segments and
+skips blob and block metadata. The `ls` command uses this interface.
+Point queries validate the requested records and the containing segment.
+Writers, interactive browsers, restore and full checks still materialize
+the complete typed index and validate cross-references.
+
+On publication, the writer partitions keys, serializes one segment at a
+time and compares each digest with the active manifest. It reuses unchanged
+segments without another storage request. A changed segment is uploaded
+only if its contents are absent. Writes use the existing journal, lock
+and conditional root publication. A failed publication rolls back staged
+objects. Recovery refuses to delete any segment in the active manifest.
+`fsck` can reconstruct missing or corrupt segments from stored descriptors.
+A missing root can be reconstructed from the object ID widths. Mixed
+formats prevent repair. Old segments stay available to backup manifests.
+There is currently no automatic collection of superseded segments.
+
 ### Record schemas
 
 A regular-file entry contains `path`, `blob_id`, optional `revision`, and the flattened `FileStats`
@@ -259,8 +295,8 @@ fixed-size-buffer chunking, not content-defined chunking.
 
 ### IDs and version identity
 
-All IDs are 16-character lowercase hexadecimal CRC64 values using the ECMA
-polynomial. The inputs are:
+Version 0 uses 16-character lowercase hexadecimal CRC64 values with the
+ECMA polynomial. The table lists the hash inputs.
 
 | ID | Bytes hashed, in order |
 | --- | --- |
@@ -291,6 +327,28 @@ is a checksum, not an authentication or collision-resistant security mechanism.
 Reordering blocks changes a blob ID; repeating a block adds another occurrence
 to the sequence. An empty file has an empty block list and a zero CRC64 blob ID.
 
+### Version 1 object identity and migration
+
+Version 1 uses 64 lowercase hexadecimal SHA-256 digits. Blocks hash the
+uncompressed bytes. Blobs hash the ordered, concatenated ASCII block IDs,
+including repetitions. A zero-length file uses SHA-256 of the empty string
+as its blob ID. For entries, [`entryID`](../internal/fs/identity.go)
+writes unsigned 64-bit big-endian integers and strings prefixed by their
+byte length in that same encoding. Regular files start with `file`, blob
+ID and revision. Symlinks start with `symlink` and target. Both then write
+path, owner, group, decimal size string, mode, Unix seconds and nanoseconds
+within the second. Unix seconds use their two's-complement bit pattern.
+These hashes provide integrity checks. They do not authenticate the writer.
+
+`merge --archive-version 1` selects version 1 for a new repository.
+`migrate SOURCE` opens a version 0 source read-only, checks that the
+destination is empty and validates each distinct source block once.
+It remaps ordered block lists and regular-file blob references, checks
+descriptors against the source index, then writes new entry IDs. It
+rechecks the source root digest and journal before a single destination
+commit. A dry run validates the same graph without publishing. The original
+generation history, backups and unindexed files remain in the source.
+
 ### Physical layout and gzip encoding
 
 Filesystem code passes canonical keys such as `blocks/0123456789abcdef` to
@@ -307,8 +365,10 @@ ARCHIVE/
 └── entries/<4 hex>/<4 hex>/<4 hex>/<4 hex>
 ```
 
-The last four-character component is a **file**, with three directory levels
-between it and the category directory. Object files have no `.gz` suffix but
+The diagram shows version 0. Both formats use the first twelve digits as
+three directories of four characters each. The remaining digits form the
+filename, four for version 0 or 52 for version 1. Version 1 also stores
+its immutable index segments directly under `index/`. Object files have no `.gz` suffix but
 are gzip-compressed. Block payloads are raw bytes; blob and entry payloads are
 JSON. `dataWrite` places the uncompressed payload length as four little-endian
 bytes in the gzip `Extra` field. Fsck expects exactly those four bytes and
@@ -316,7 +376,7 @@ checks the decoded length against them. The superblock uses a separate gzip
 JSON writer and does not use this custom field.
 
 Gzip trailers provide their own checksum and length check, separate from
-erwtensoep's CRC64 object names. The data is compressed, not encrypted.
+the object's CRC64 or SHA-256 identity. The archive data is unencrypted.
 
 ## Storage abstraction
 
@@ -465,7 +525,7 @@ hosted-provider examples use HTTPS. The HTTP client has a two-minute timeout
 per attempt and refuses redirects. SDK retry attempts are capped at three.
 Requests use Signature Version 4. Optional request/response checksums are set
 to `WhenRequired` to avoid automatically requiring checksum trailers and
-`aws-chunked` transfers from third-party services; archive gzip and CRC64
+`aws-chunked` transfers from third-party services; archive gzip and object ID
 validation remains in the filesystem layer.
 
 | Backend method | S3 operation and behavior |
@@ -586,8 +646,7 @@ that could evict a slow writer. After verifying the owner has stopped,
 active index under the same lock. It refuses unexpected index changes,
 invalid object IDs and any replay that could delete an indexed object.
 If an interrupted repair left its original damaged index active, recovery
-preserves all objects for a new fsck inspection. The index and object
-formats remain at version 0.
+preserves all objects for a new fsck inspection. Recovery preserves the active archive format.
 
 ### Index serialization
 
@@ -752,8 +811,9 @@ As each blob is processed, the in-memory destination index tracks staged
 blocks so shared or repeated blocks are transferred or estimated only once.
 Indexed objects are reused directly.
 Unindexed destination objects at required keys are validated before reuse.
-The merge relies on the archive's normal CRC64 identity assumptions and
-does not provide a full integrity check.
+The merge requires matching archive versions. A new destination adopts
+the source format. Block transfers rely on the repository's object IDs.
+Use `verify` or `fsck` to check the contents independently.
 
 `merge_repo --dry-run` uses the same plan and checks for reusable objects
 before counting missing blocks. It skips destination directory creation,
@@ -791,8 +851,9 @@ After an interruption or an ambiguous remote write, run `recover` and then `fsck
 a blob's block sequence. It opens only one compressed block at a time, reads
 through gzip, closes it at EOF, and advances to the next block. Early `Close`
 releases the current block. This bounds open file descriptors and avoids
-loading a whole archived file in memory. Fully consumed blocks receive gzip
-validation, but this reader does not recompute CRC64 IDs as fsck does.
+loading a whole archived file in memory. Version 0 checks the gzip
+stream on full consumption. Version 1 verifies each complete block against
+its SHA-256 ID and indexed size before returning any of its contents.
 
 The CLI and `mc` share a sorted slice of archive path strings. Exact file
 lookup selects the latest version by modification time, revision and entry
@@ -890,7 +951,7 @@ and walks parents with descriptor-relative `openat` and `O_NOFOLLOW`.
 Regular files are created under exclusive temporary names in the destination
 directory. Restore checks the ordered block list against the blob ID. The
 same bounded block reader used by fsck verifies the gzip stream, size and
-CRC64 ID of each block. Restore checks the total length,
+CRC64 or SHA-256 ID of each block. Restore checks the total length,
 applies permissions and timestamps, syncs and closes the file. Symlinks are
 created under temporary names with their literal targets.
 `replace` uses `renameat` to replace a file or link atomically. `skip` and
@@ -997,8 +1058,9 @@ The verifier traces affected blobs to their saved paths and expands one
 diagnostic at a time, deduplicating names shared by several versions or
 repeated blocks. Missing, unindexed or corrupt objects fail verification. Structured scan, reference and orphan events drive a throttled terminal display. Verification issues remain visible in quiet mode.
 
-This verifier does not perform fsck's schema, CRC64-name, path, or physical
-layout checks. “Unreferenced” here means absent from the corresponding index
+Full version 1 verification additionally checks SHA-256 object IDs and
+descriptor structure. Version 0 relies on gzip integrity for stored objects.
+Use `fsck` for physical layout checks and full metadata reconciliation. “Unreferenced” here means absent from the corresponding index
 map, which is less comprehensive than checking reachability from entries.
 
 ### Archive comparison
@@ -1076,7 +1138,7 @@ errors. Permission/device/close failures abort the scan; they do not turn an
 object into a deletion candidate. Checked JSON decoding attempts a second
 decode and requires EOF, forcing the gzip reader through its trailer and
 rejecting trailing JSON. Block validation limits decompressed reads to one byte
-beyond `BlockSize`, calculates CRC64, and checks the filename. Blob validation
+beyond `BlockSize`, calculates the format's digest, and checks the filename. Blob validation
 hashes the ordered block IDs and validates the declared size against available
 blocks. Entry validation checks required fields, file type, a clean relative
 path, size, referenced ID, and metadata hash.
@@ -1204,6 +1266,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | `internal/fs/merge_tar_test.go`, `internal/fs/merge_tar_single_test.go`, `cmd/merge_tar_test.go` | Both tar import modes, forward-only reads, rollback, metadata, hard links, exclusion order, size limits, dry runs, damaged/unsafe sources, fixed block boundaries, warnings, mixed sources and local/S3 round trips. |
 | `internal/fs/progress_test.go`, `cmd/progress_test.go` | Event counts, quiet and JSON output, blocked S3 calls, signals, checkpoints, rollback and restore cancellation. |
 | `internal/fs/transaction_test.go`, `cmd/recover_test.go` | Competing writers, interrupted staging, conditional publication, lost responses, cleanup and recovery. |
+| `internal/fs/migrate_test.go`, `cmd/migrate_test.go` | Version conversion, SHA-256 identities, query isolation, segment reuse, rollback, recovery and tar compatibility. |
 | `internal/fs/merge_repo_test.go`, `cmd/merge_repo_test.go` | Version union, dry-run counts and transfer estimates, block reuse, conflicts, rollback, inode identity, source protection, tar import, S3 copy requests and cross-backend fallback. |
 | `internal/storage/tar_test.go`, `readonly_test.go`, `internal/fs/readonly_test.go`, `cmd/tar_backend_test.go` | Tar offset reads, bounds, hard links, malformed/replaced inputs, modern/legacy indexes, read-only API enforcement, early command rejection, configuration overrides, and S3 reads without write requests. |
 | `internal/fs/read_test.go` | Streaming across blocks, early close, missing/corrupt content. |

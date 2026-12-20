@@ -66,6 +66,7 @@ type config struct {
 	Shallow         *bool   `json:"shallow"`
 	Merge           *config `json:"merge"`
 	MergeRepo       *config `json:"merge_repo"`
+	Migrate         *config `json:"migrate"`
 	Ls              *config `json:"ls"`
 	Cli             *config `json:"cli"`
 	MC              *config `json:"mc"`
@@ -149,7 +150,7 @@ func applyConfig(cmd *cobra.Command) (repositoryAliases, error) {
 // Keep command selection and the settings inspected by config in sync.
 func (cfg *config) sections() map[string]*config {
 	return map[string]*config{
-		"merge": cfg.Merge, "merge_repo": cfg.MergeRepo, "ls": cfg.Ls, "cli": cfg.Cli, "mc": cfg.MC,
+		"merge": cfg.Merge, "merge_repo": cfg.MergeRepo, "migrate": cfg.Migrate, "ls": cfg.Ls, "cli": cfg.Cli, "mc": cfg.MC,
 		"rm": cfg.Rm, "restore": cfg.Restore, "verify": cfg.Verify,
 		"compare": cfg.Compare, "fsck": cfg.Fsck, "stats": cfg.Stats,
 		"rebuild": cfg.Rebuild, "recover": cfg.Recover, "hello": cfg.Hello, "recipe": cfg.Recipe,
@@ -246,7 +247,7 @@ func ensureArchiveDir(cmd *cobra.Command, dir string) error {
 	if options.ReadOnly || cmd.Name() == "fsck" || cmd.Name() == "recover" {
 		return fmt.Errorf("archive directory %q does not exist", dir)
 	}
-	if options.DryRun && (cmd.Name() == "merge" || cmd.Name() == "merge_repo") {
+	if options.DryRun && (cmd.Name() == "merge" || cmd.Name() == "merge_repo" || cmd.Name() == "migrate") {
 		// Preview a new destination without prompting or creating it.
 		return nil
 	}

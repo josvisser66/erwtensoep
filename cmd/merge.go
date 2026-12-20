@@ -11,6 +11,7 @@ import (
 
 func init() {
 	addWorkersFlag(mergeCmd)
+	mergeCmd.Flags().Int("archive-version", 0, "Select the format for a new archive (0 for CRC64, 1 for SHA-256 segments). Existing archives keep their format")
 	rootCmd.AddCommand(mergeCmd)
 	addMinSizeFlag(mergeCmd)
 	addMaxSizeFlag(mergeCmd)
@@ -42,6 +43,16 @@ var mergeCmd = &cobra.Command{
 		sb, err := fs.GetSuperblock(&options)
 		if err != nil {
 			return err
+		}
+
+		if cmd.Flags().Changed("archive-version") {
+			version, err := cmd.Flags().GetInt("archive-version")
+			if err != nil {
+				return err
+			}
+			if err := sb.SelectVersion(version); err != nil {
+				return err
+			}
 		}
 
 		var totalChanges, totalErrors int

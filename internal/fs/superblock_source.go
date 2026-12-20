@@ -52,6 +52,13 @@ func (sb *Superblock) readStoredIndex(reader io.ReadCloser, key string) (*archiv
 		return nil, fmt.Errorf("%s: %w", key, err)
 	}
 	sb.indexID = hex.EncodeToString(h.Sum(nil))
+	if idx.Version == archiveformat.SegmentedVersion {
+		if err := validateManifest(idx.Segments); err != nil {
+			return nil, fmt.Errorf("%s: %w", key, err)
+		}
+		sb.segments = idx.Segments
+	}
+	sb.Version = idx.Version
 	return idx, nil
 }
 
@@ -59,27 +66,41 @@ func (sb *Superblock) readStoredIndex(reader io.ReadCloser, key string) (*archiv
 // sides of a repository merge. Only writable repositories can start empty.
 func loadSuperblock(options *Options) (*Superblock, error) {
 	sb := newSuperblock(options)
+	if err := sb.loadIndex(false); err != nil {
+		return nil, err
+	}
+	return sb, nil
+}
+
+func (sb *Superblock) loadIndex(lazy bool) error {
 	reader, key, err := openStoredSuperblock(sb.storage)
 	if errors.Is(err, os.ErrNotExist) {
 		if sb.ReadOnly() {
-			return nil, fmt.Errorf("read-only repository has no superblock; use fsck -n to inspect stored objects: %w", err)
+			return fmt.Errorf("read-only repository has no superblock; use fsck -n to inspect stored objects: %w", err)
 		}
-		return sb, nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	idx, err := sb.readStoredIndex(reader, key)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if len(idx.Problems) != 0 {
 		p := idx.Problems[0]
-		return nil, fmt.Errorf("%s: %s", path.Join(key, p.Field), p.Detail)
+		return fmt.Errorf("%s: %s", path.Join(key, p.Field), p.Detail)
+	}
+	if lazy && sb.Version == archiveformat.SegmentedVersion {
+		sb.Generation, sb.LastUpdate, sb.readFromDisk = idx.Generation, idx.LastUpdate, true
+		return nil
+	}
+	if err := sb.expandSegments(idx, false); err != nil {
+		return err
 	}
 	if err := sb.loadRecords(idx); err != nil {
-		return nil, fmt.Errorf("%s: %w", key, err)
+		return fmt.Errorf("%s: %w", key, err)
 	}
 	sb.readFromDisk = true
-	return sb, nil
+	return nil
 }

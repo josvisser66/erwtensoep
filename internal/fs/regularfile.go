@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"josvisser.nl/erwtensoep/internal/archiveformat"
 	"josvisser.nl/erwtensoep/internal/progress"
 )
 
@@ -71,8 +72,7 @@ func (rf *RegularFile) readBlob(sb *Superblock, source io.Reader, staged map[str
 		Blocks: make([]string, 0, min(1024, 1+rf.size/BlockSize)),
 		Size:   rf.Size, size: rf.size,
 	}
-	table := crc64.MakeTable(crc64.ECMA)
-	blobIDHash := crc64.New(table)
+	blobIDHash := archiveformat.NewHash(sb.Version)
 	var countBytesRead int64
 	pending := make(map[string]bool)
 	queue := newWorkQueue(sb.options)
@@ -93,7 +93,7 @@ func (rf *RegularFile) readBlob(sb *Superblock, source io.Reader, staged map[str
 			break
 		}
 
-		id := fmt.Sprintf("%016x", crc64.Checksum(buf[:n], table))
+		id := archiveformat.BlockID(sb.Version, buf[:n])
 		unique := sb.Blocks[id] == nil && staged[id] == nil && !pending[id]
 		if unique {
 			pending[id] = true
@@ -139,7 +139,7 @@ func (rf *RegularFile) readBlob(sb *Superblock, source io.Reader, staged map[str
 	}
 
 	sb.mergeEvent(progress.Event{Phase: "file_done", Path: rf.Path, Bytes: uint64(countBytesRead), Blocks: uint64(len(blob.Blocks)), Elapsed: time.Since(start)})
-	blob.ID = fmt.Sprintf("%016x", blobIDHash.Sum64())
+	blob.ID = archiveformat.Digest(blobIDHash)
 	return blob, nil
 }
 
@@ -189,7 +189,7 @@ func (sb *Superblock) mergeRegularEntry(rf *RegularFile, readBlob func() (*Blob,
 			return 0, err
 		}
 	}
-	ID := rf.hash()
+	ID := entryID(sb.Version, rf)
 	versions := sb.Entries[rf.Path]
 	if versions[ID] != nil {
 		return 0, fmt.Errorf("conflicting version ID %s for %q", ID, rf.Path)

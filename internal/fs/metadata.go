@@ -56,7 +56,7 @@ func parseCheckedEntry(raw json.RawMessage, id string) (Entry, error) {
 		if err := json.Unmarshal(raw, rf); err != nil {
 			return nil, err
 		}
-		if !archiveformat.ValidID(rf.BlobID) || !rf.Mode.IsRegular() {
+		if !archiveformat.ValidIDFor(archiveformat.IDVersion(id), rf.BlobID) || !rf.Mode.IsRegular() {
 			return nil, fmt.Errorf("invalid file blob ID or mode")
 		}
 		entry = rf
@@ -81,7 +81,7 @@ func parseCheckedEntry(raw json.RawMessage, id string) (Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if actual := entry.hash(); actual != id {
+	if actual := entryID(archiveformat.IDVersion(id), entry); actual != id {
 		return nil, fmt.Errorf("entry hash is %s, expected %s", actual, id)
 	}
 	return entry, nil
@@ -132,10 +132,13 @@ func (sb *Superblock) checkEntryReference(entry Entry) error {
 // become typed entries and share already-validated path and ID strings.
 func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
 	sb.Blocks = make(map[string]*Block, len(index.Blocks))
-	sb.Generation, sb.LastUpdate = index.Generation, index.LastUpdate
+	sb.Version, sb.Generation, sb.LastUpdate = index.Version, index.Generation, index.LastUpdate
 	for id, raw := range index.Blocks {
 		if err := sb.options.ctx().Err(); err != nil {
 			return err
+		}
+		if archiveformat.ValidID(id) && archiveformat.IDVersion(id) != sb.Version {
+			return fmt.Errorf("block %q has the wrong ID format for version %d", id, sb.Version)
 		}
 		block, err := parseCheckedBlock(raw, id)
 		if err != nil {
@@ -150,6 +153,9 @@ func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
 	for id, raw := range index.Blobs {
 		if err := sb.options.ctx().Err(); err != nil {
 			return err
+		}
+		if archiveformat.ValidID(id) && archiveformat.IDVersion(id) != sb.Version {
+			return fmt.Errorf("blob %q has the wrong ID format for version %d", id, sb.Version)
 		}
 		blob, err := parseCheckedBlob(raw, id)
 		if err != nil {
@@ -173,15 +179,11 @@ func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
 		if err := sb.options.ctx().Err(); err != nil {
 			return err
 		}
-		if len(versions) == 0 {
-			return fmt.Errorf("entry %q: empty version group", name)
+		saved, err := parseVersions(sb.Version, name, versions)
+		if err != nil {
+			return err
 		}
-		saved := make(Versions, len(versions))
-		for id, raw := range versions {
-			entry, err := parseIndexedEntry(name, id, raw)
-			if err != nil {
-				return fmt.Errorf("entry %q (%s): %w", name, id, err)
-			}
+		for id, entry := range saved {
 			if err := sb.checkEntryReference(entry); err != nil {
 				return fmt.Errorf("entry %q (%s): %w", name, id, err)
 			}
@@ -193,11 +195,28 @@ func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
 			case *Symlink:
 				v.Path = name
 			}
-			saved[id] = entry
 		}
 		sb.Entries[name] = saved
 		delete(index.Entries, name)
 	}
 	sb.refsValid = true
 	return nil
+}
+
+func parseVersions(version int, name string, versions map[string]json.RawMessage) (Versions, error) {
+	if len(versions) == 0 {
+		return nil, fmt.Errorf("entry %q: empty version group", name)
+	}
+	saved := make(Versions, len(versions))
+	for id, raw := range versions {
+		if archiveformat.ValidID(id) && archiveformat.IDVersion(id) != version {
+			return nil, fmt.Errorf("entry %q has the wrong ID format for version %d", id, version)
+		}
+		entry, err := parseIndexedEntry(name, id, raw)
+		if err != nil {
+			return nil, fmt.Errorf("entry %q (%s): %w", name, id, err)
+		}
+		saved[id] = entry
+	}
+	return saved, nil
 }

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
+	"josvisser.nl/erwtensoep/internal/archiveformat"
 	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
@@ -187,6 +189,21 @@ func (sb *Superblock) Verify(shallow bool) error {
 }
 
 func (sb *Superblock) verifyObject(key string) (err error) {
+	if sb.Version == archiveformat.SegmentedVersion {
+		section, id, _ := strings.Cut(key, "/")
+		if !archiveformat.ValidIDFor(sb.Version, id) {
+			return fmt.Errorf("invalid version 1 object ID %q", id)
+		}
+		switch section {
+		case "blocks":
+			_, err = readCheckedBlock(sb.storage, key, id)
+		case "blobs":
+			_, err = readDescriptor(sb.storage, key, id, parseCheckedBlob)
+		case "entries":
+			_, err = readDescriptor(sb.storage, key, id, parseCheckedEntry)
+		}
+		return err
+	}
 	r, err := sb.storage.GetBlob(key)
 	if err != nil {
 		return err

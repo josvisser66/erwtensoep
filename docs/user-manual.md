@@ -701,7 +701,7 @@ erwtensoep --read-only -a /path/to/archive cli
 erwtensoep --read-only -a /path/to/archive fsck
 ```
 
-`merge` (including `--dry-run`), `merge_repo` with a read-only destination,
+`merge` (including `--dry-run`), `merge_repo` and `migrate` with a read-only destination,
 top-level `rm`, `rebuild`, `recover`, and `fsck -y` fail
 before opening or indexing the repository, accessing S3, or prompting to create
 storage. The interactive command dispatcher checks each command's write-access
@@ -1042,7 +1042,7 @@ the repository is an example. After editing your home configuration, run
 Explicit command-line flags override configuration. A command's section
 overrides top-level configuration; top-level values override built-in defaults.
 Flag settings apply where the command has a corresponding flag. Recognized
-command sections are `merge`, `merge_repo`, `ls`, `cli`, `mc`, `rm`, `restore`, `verify`, `compare`, `fsck`,
+command sections are `merge`, `merge_repo`, `migrate`, `ls`, `cli`, `mc`, `rm`, `restore`, `verify`, `compare`, `fsck`,
 `stats`, `rebuild`, `recover`, `hello`, and `recipe`.
 
 Use the top-level [`repositories` map](#named-repositories) to define names.
@@ -1059,7 +1059,7 @@ leading `$` environment references. The `merge --single_pass` flag and fsck's
 
 ### Parallel block processing
 
-Use `--workers N` with `merge`, `merge_repo` or `verify`. The default is 1
+Use `--workers N` with `merge`, `merge_repo`, `migrate` or `verify`. The default is 1
 and the allowed range is 1 through 64. Set `"workers": 4` at the top level
 of `~/.erwtensoep.json` to set a shared default. A command section such as
 `"verify": {"workers": 8}` overrides that value. The flag overrides both.
@@ -1161,6 +1161,13 @@ credentials](#use-default-credentials).
 
 ### `merge SOURCE...`
 
+New repositories default to version 0. For SHA-256 object names and a
+segmented index, start with an empty destination and run
+`erwtensoep -a /backup/new merge --archive-version 1 /photos`.
+Existing archives keep their version automatically. Giving an explicit
+version of `0` or `1` checks that it matches. For a format change, use
+[`migrate`](#migrate-source).
+
 Add files and symlinks from one or more source directories or the contents of
 explicit `.tar`, `.tar.gz`, and `.tgz` files. Print a `WARNING` for every tar
 source to explain that its contents will be imported. New versions are
@@ -1187,7 +1194,48 @@ Each source saves its completed changes before the next source starts.
 Cancellation preserves previously committed checkpoints and sources. The threshold counts uncompressed object bytes. See [merge tasks](#create-an-archive-and-add-files)
 and [exclusion rules](#preview-or-limit-a-merge).
 
+### `migrate SOURCE`
+
+Convert a version 0 repository into an independent version 1 copy. Select a
+**separate, empty destination** with `-a` and pass the original as `SOURCE`.
+Use a directory, S3 URL or named repository on either side. The source can
+also be an uncompressed tar repository. A read-only source is fine.
+The destination must allow writes, including when previewing.
+
+```sh
+erwtensoep -a @new migrate --dry-run @old
+erwtensoep -a @new migrate --workers 4 @old
+erwtensoep -a @new verify
+erwtensoep -a @new fsck -n
+```
+
+Keep the source idle. Even a preview reads all indexed descriptors and
+decompresses each distinct block once. With S3 this can incur download
+charges. `--dry-run` writes nothing and reports counts and uncompressed
+block bytes. `--workers N` controls parallel block reads and writes. Both
+settings can be set under `"migrate"` in `~/.erwtensoep.json`.
+
+Migration preserves all indexed file versions, paths, symlinks, metadata,
+block order and sharing. It assigns new IDs, starts a new generation history
+and leaves the source unchanged. When two versions have exactly the same
+modification time and revision, their IDs break the tie. The new IDs can
+change which of those versions `--latest` selects. Old backups, unindexed
+files and transaction journals stay behind. Use `fsck -n` on the source first if you suspect damage.
+Allow space for a full copy. The command publishes the destination once, at
+the end. If interrupted, run `recover` on the destination before retrying.
+
+Version 1 requires an updated reader. Keep `index/` alongside
+`superblock.json.gz`, including in tar copies. Each save reuses unchanged
+segments. Older segments are retained for previous manifests and can
+consume additional space over time. `compare` checks physical paths and
+bytes, so a migrated copy will differ from the original. Use `verify`,
+`fsck -n` and a trial restore before retiring your original.
+
 ### `merge_repo SOURCE`
+
+An empty destination adopts the source version. Two existing repositories
+must have the same version. To combine versions 0 and 1, migrate the
+version 0 repository into an empty location first.
 
 Add all missing saved versions from one erwtensoep repository to another.
 The destination is the repository selected by `-a` or the configured
@@ -1379,15 +1427,16 @@ versions contribute, including older versions. See the
 
 Check stored blocks, blob descriptors, and entry records against the loaded
 superblock. By default, fully decompress objects to check gzip integrity.
+Version 1 also checks SHA-256 object IDs and descriptor structure.
+Both full and shallow checks validate the manifest and its segments.
 `--workers N` limits concurrent object reads and decompressions (default 1).
 It has no effect on a shallow check.
 `--shallow` skips decompression and only checks object presence and index
 membership. If configured as shallow, `--shallow=false` requests the full check.
 
 Progress is printed without a verbosity flag. Missing, unreferenced, or corrupt
-objects are reported, and the command exits nonzero on failure. This command
-does not offer repair or perform fsck's content-hash and metadata validation.
-It depends on loading the existing index; use `fsck` if that fails.
+objects are reported, and the command exits nonzero on failure. Use `fsck`
+for physical layout checks, recovery and repairs, or if the index fails to load.
 
 ### `compare [LEFT] RIGHT`
 
@@ -1514,7 +1563,8 @@ of a previously damaged index.
 
 Ordinary writes save the previous index as `superblock.json.gz.bak`.
 Repairs use `superblock.json.gz.fsck.bak`. These files contain metadata
-only. Restoring an old index cannot bring back deleted blocks.
+only. A version 1 backup also needs the segments named by its manifest.
+Restoring an old index cannot bring back deleted blocks.
 
 ### `fsck`
 

@@ -113,7 +113,7 @@ erwtensoep compare @deepspace @snapshot
 erwtensoep -a @offsite verify
 ```
 
-The same names work with `-a`, `merge_repo` and either side of `compare`. An S3 name
+The same names work with `-a`, `merge_repo`, `migrate` and either side of `compare`. An S3 name
 uses the settings for its bucket. For a literal directory starting with
 `@`, use `./@name`. See [named repositories](docs/user-manual.md#named-repositories).
 
@@ -184,7 +184,7 @@ container must be uncompressed; its stored objects retain their normal gzip
 compression. A `tar:///` URL or `--storage-backend tar` selects tar storage for
 any filename. Use `--tar-prefix` to specify the enclosing directory.
 
-On any read-only destination, `merge`, `merge_repo`, `rm`, `rebuild`, `recover`, and `fsck -y` fail before
+On any read-only destination, `merge`, `merge_repo`, `migrate`, `rm`, `rebuild`, `recover`, and `fsck -y` fail before
 opening the repository or prompting. The shell blocks `rm`, and the file manager blocks Move and Delete. `fsck`
 automatically checks without offering repairs; restore still writes its output
 to the requested destination. The storage API independently rejects writes,
@@ -192,10 +192,33 @@ deletions, and repair operations. `--read-only=false` can override configuration
 for local/S3 storage, but cannot make a tar repository writable. See the
 [tar repository instructions](docs/user-manual.md#use-a-tar-file-as-a-read-only-repository).
 
+## Choosing an archive format
+
+New repositories default to version 0 for compatibility. Existing ones keep
+their format. Version 1 uses SHA-256 object IDs and a segmented index.
+To create one directly, use
+`erwtensoep -a /backup/new merge --archive-version 1 /photos`.
+
+To convert a repository, choose a **separate empty destination**.
+Keep the original idle and retain it until you have verified the copy.
+
+```sh
+erwtensoep -a /backup/new migrate --dry-run /backup/old
+erwtensoep -a /backup/new migrate --workers 4 /backup/old
+erwtensoep -a /backup/new verify
+erwtensoep -a /backup/new fsck -n
+```
+
+Migration checks every indexed object, even in a dry run. It preserves saved
+versions and sharing. Allow space for an independent copy. Version 1 needs
+an updated reader. Include `index/` when packing a repository into a tar.
+See the [migration reference](docs/user-manual.md#migrate-source).
+
 ## Merging repositories
 
 Use `-a` for the **destination** and pass the **source** as the argument.
-Keep both repositories idle while the command runs.
+A new destination inherits the source format. Existing repositories must
+use the same version. Keep both repositories idle while the command runs.
 
 ```sh
 erwtensoep -a /backup/main merge_repo --dry-run /backup/old
@@ -220,7 +243,7 @@ See the [repository merge reference](docs/user-manual.md#merge_repo-source).
 
 ## Parallel block processing
 
-`merge`, `merge_repo` and `verify` accept `--workers N` from 1 to 64. The
+`merge`, `merge_repo`, `migrate` and `verify` accept `--workers N` from 1 to 64. The
 default is 1. More workers can overlap compression and S3 requests at the
 cost of higher memory use. Start with a small number and check throughput
 on your storage.

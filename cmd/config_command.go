@@ -71,7 +71,7 @@ func configDefaults(command string) map[string]any {
 		"read-only": options.ReadOnly, "tar-prefix": options.TarPrefix,
 		"endpoint_url": options.S3.EndpointURL, "region": options.S3.Region,
 	}
-	if command == "merge" || command == "merge_repo" || command == "verify" {
+	if command == "merge" || command == "merge_repo" || command == "migrate" || command == "verify" {
 		v["workers"] = options.Workers
 	}
 	switch command {
@@ -79,6 +79,8 @@ func configDefaults(command string) map[string]any {
 		v["change-detection"] = options.ChangeDetection
 		v["min-size"], v["max-size"] = options.MinSize, options.MaxSize
 		v["dry-run"], v["sb-write-threshold"] = options.DryRun, options.SuperblockWriteThreshold
+	case "migrate":
+		v["dry-run"] = options.DryRun
 	case "merge_repo":
 		v["copy_blocks"], v["dry-run"] = false, options.DryRun
 	case "restore":

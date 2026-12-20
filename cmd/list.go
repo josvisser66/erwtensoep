@@ -22,7 +22,7 @@ var lsCmd = &cobra.Command{
 	Short: "Lists archive entries",
 	Long:  "List matching archive paths with an (N versions) suffix when applicable.\nChoose a version when naming a file directly; directory and pattern listings\nshow the newest versions. Use --latest to skip version selection.",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		sb, err := fs.GetSuperblock(&options)
+		index, err := fs.OpenIndex(&options)
 		if err != nil {
 			return err
 		}
@@ -30,13 +30,18 @@ var lsCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		v := newVersionSelector(sb, bufio.NewReader(commandInput(cmd)), cmd.OutOrStdout(), latest)
 		var names []string
-		for name := range sb.Entries {
+		matches := make(map[string]fs.Versions)
+		if err := index.List("", func(name string, versions fs.Versions) error {
 			if matchesAny(name, args) {
 				names = append(names, name)
+				matches[name] = versions
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
+		v := newVersionSelector(matches, bufio.NewReader(commandInput(cmd)), cmd.OutOrStdout(), latest)
 		sort.Strings(names)
 		selected := make(map[string]*archiveVersion)
 		for _, name := range names {
@@ -57,7 +62,7 @@ var lsCmd = &cobra.Command{
 		for _, name := range names {
 			if choice := selected[name]; choice != nil {
 				stats := choice.entry.GetFileStats()
-				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %10s %s%s\n", stats.MTime.Format("2006-01-02 15:04"), stats.Size, name, versionCountSuffix(len(sb.Entries[name]))); err != nil {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %10s %s%s\n", stats.MTime.Format("2006-01-02 15:04"), stats.Size, name, versionCountSuffix(len(matches[name]))); err != nil {
 					return err
 				}
 			}

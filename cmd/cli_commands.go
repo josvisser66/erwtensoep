@@ -134,7 +134,7 @@ func (s *archiveShell) ls(args []string) error {
 	}
 	var errs []error
 	var rows []listingRow
-	v := newVersionSelector(s.sb, s.in, s.out, *latest)
+	v := newVersionSelector(s.sb.Entries, s.in, s.out, *latest)
 	for _, name := range names {
 		n, err := v.resolve(s, name, false)
 		if v.err != nil {
@@ -315,7 +315,7 @@ func (s *archiveShell) du(args []string) error {
 		}
 		fmt.Fprintf(s.out, "%s\t%s\n", value, name)
 	}
-	v := newVersionSelector(s.sb, s.in, s.out, *latest)
+	v := newVersionSelector(s.sb.Entries, s.in, s.out, *latest)
 	var walk func(*archiveNode, string, int) int64
 	walk = func(n *archiveNode, name string, level int) int64 {
 		if !n.isDir() {

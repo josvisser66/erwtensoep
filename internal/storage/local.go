@@ -101,6 +101,9 @@ func (b *LocalBackend) DeleteBlob(key string) error {
 	if prefix, id, ok := splitFanoutKey(key); ok {
 		return b.deleteObject(fanoutPath(prefix, id))
 	}
+	if id, ok := strings.CutPrefix(key, "index/"); ok && len(id) == 64 && !strings.Contains(id, "/") {
+		return b.deleteObject(filepath.Join("index", id))
+	}
 	if err := os.Remove(full); err != nil {
 		return err
 	}
@@ -276,7 +279,7 @@ func splitFanoutKey(key string) (prefix string, hash string, ok bool) {
 		}
 		prefix = parts[0]
 		hash = parts[1]
-		if strings.Contains(hash, "/") || len(hash) != 16 {
+		if strings.Contains(hash, "/") || (len(hash) != 16 && len(hash) != 64) {
 			return "", "", false
 		}
 		return prefix, hash, true
@@ -289,7 +292,7 @@ func isFanoutPrefix(prefix string) bool {
 }
 
 func fanoutPath(prefix, hash string) string {
-	return filepath.Join(prefix, hash[0:4], hash[4:8], hash[8:12], hash[12:16])
+	return filepath.Join(prefix, hash[0:4], hash[4:8], hash[8:12], hash[12:])
 }
 
 func hashFromFanout(rel string) (string, bool) {
@@ -298,8 +301,8 @@ func hashFromFanout(rel string) (string, bool) {
 	if len(parts) != 4 {
 		return "", false
 	}
-	for _, p := range parts {
-		if len(p) != 4 {
+	for i, p := range parts {
+		if len(p) != 4 && !(i == 3 && len(p) == 52) {
 			return "", false
 		}
 	}

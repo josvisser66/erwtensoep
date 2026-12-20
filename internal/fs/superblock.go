@@ -16,7 +16,7 @@ import (
 
 type Entry interface {
 	isEntry()
-	hash() string // 16 character hexadecimal
+	hash() string // Legacy version 0 entry ID
 	GetPath() string
 	GetFileStats() *FileStats
 }
@@ -33,10 +33,11 @@ type Superblock struct {
 	srcDir       string
 	sbFile       string
 	readFromDisk bool
-	refsValid    bool         // Derived counts are invalidated by non-removal publications.
-	indexID      string       // SHA-256 of the exact stored index, empty if absent.
-	tx           *transaction // set only on a private working copy
-	preview      *Superblock  // isolated, cumulative dry-run view
+	refsValid    bool              // Derived counts are invalidated by non-removal publications.
+	segments     map[string]string // Verified version 1 manifest, immutable between commits.
+	indexID      string            // SHA-256 of the exact stored index, empty if absent.
+	tx           *transaction      // set only on a private working copy
+	preview      *Superblock       // isolated, cumulative dry-run view
 	storage      storage.Backend
 
 	blocksDir  string
@@ -164,4 +165,23 @@ func (sb *Superblock) putData(key string, data []byte) error {
 		return err
 	}
 	return sb.storage.PutBlob(key, buf.Bytes())
+}
+
+// SelectVersion applies an explicit format choice before the first merge.
+// Existing archives may be checked against the choice, never converted here.
+func (sb *Superblock) SelectVersion(version int) error {
+	if err := archiveformat.CheckVersion(version); err != nil {
+		return err
+	}
+	if sb.Version == version {
+		return nil
+	}
+	if sb.readFromDisk || len(sb.Blocks)+len(sb.Blobs)+len(sb.Entries) != 0 {
+		return fmt.Errorf("repository already uses archive version %d; use migrate for conversion to version 1", sb.Version)
+	}
+	if err := storage.RequireEmptyDestination(sb.storage); err != nil {
+		return err
+	}
+	sb.Version = version
+	return nil
 }
