@@ -23,6 +23,7 @@ const (
 // Index keeps individual records raw so that one corrupt entry does not
 // prevent fsck from recovering the others.
 type Index struct {
+	Directories   map[string]uint16
 	HasVersion    bool
 	Version       int
 	Segments      map[string]string
@@ -175,6 +176,9 @@ func (idx *Index) decodeField(d *json.Decoder, name string) (bool, error) {
 	var err error
 	var present bool
 	switch name {
+	case "directories":
+		err = d.Decode(&idx.Directories)
+		present = idx.Directories != nil
 	case "entries":
 		err = d.Decode(&idx.Entries)
 		present = idx.Entries != nil

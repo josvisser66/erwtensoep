@@ -100,6 +100,7 @@ func MigrateRepository(destination, source Options) (report MergeRepoReport, err
 			if !sameEntry(entry, disk) {
 				return report, fmt.Errorf("source entry %s at %q differs from index", old, path)
 			}
+			disk = withPreference(disk, preferred(entry))
 			if f, ok := disk.(*RegularFile); ok {
 				f.BlobID = blobIDs[f.BlobID]
 			}

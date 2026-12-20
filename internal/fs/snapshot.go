@@ -83,6 +83,7 @@ func (sb *Superblock) selectSnapshot(idx *archiveformat.Index, name string) erro
 	}
 	sb.storage = storage.AsReadOnly(sb.storage)
 	sb.segments = r.Segments
+	sb.directories = nil // Snapshot records never duplicate the live directory hints.
 	idx.Segments, idx.LastUpdate, idx.Generation = r.Segments, r.LastUpdate, r.Generation
 	sb.historical = true
 	return nil
@@ -90,12 +91,10 @@ func (sb *Superblock) selectSnapshot(idx *archiveformat.Index, name string) erro
 
 func (sb *Superblock) snapshotView(name string) (*Superblock, error) {
 	view := newSuperblock(sb.options)
+	view.cache = sb.cache
 	view.Version, view.storage, view.snapshots = sb.Version, sb.storage, sb.snapshots
 	idx := &archiveformat.Index{Version: sb.Version}
 	if err := view.selectSnapshot(idx, name); err != nil {
-		return nil, err
-	}
-	if err := view.expandSegments(idx, false); err != nil {
 		return nil, err
 	}
 	if err := view.loadRecords(idx); err != nil {
@@ -186,8 +185,16 @@ func (sb *Superblock) objectKeys() map[string]bool {
 // Process one historical index at a time. A damaged snapshot stops cleanup
 // before publication. A missing reference is never permission to delete.
 func (sb *Superblock) visitSnapshots(visit func(*Superblock)) error {
-	for name := range sb.snapshots {
-		view, err := sb.snapshotView(name)
+	shared := *sb
+	shared.cache = newCache(sb.options)
+	seen := make(map[string]bool)
+	for name, r := range sb.snapshots {
+		id := viewID(r.Segments)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		view, err := shared.snapshotView(name)
 		if err != nil {
 			return fmt.Errorf("snapshot %q: %w", name, err)
 		}

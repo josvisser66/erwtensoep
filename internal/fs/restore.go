@@ -126,7 +126,37 @@ func (sb *Superblock) RestoreVersions(selected map[string]string, outDir string)
 	if err := ValidateOverwrite(sb.options.Overwrite); err != nil || len(paths) == 0 {
 		return 0, err
 	}
+	if err := sb.CheckOutput(outDir); err != nil {
+		return 0, err
+	}
+	// Check existing descendants without following a final symlink that
+	// replace would unlink. Parent symlinks are rejected by restoreParent.
+	checked := map[string]bool{outDir: true}
+	for _, p := range paths {
+		target := filepath.Join(outDir, p)
+		if dir := filepath.Dir(target); !checked[dir] {
+			if err := sb.CheckOutput(dir); err != nil {
+				return 0, err
+			}
+			checked[dir] = true
+		}
+		if sb.options.repositoryFile != "" {
+			if err := rejectOverlap(target, sb.options.repositoryFile); err != nil {
+				return 0, err
+			}
+		}
+		if sb.options.localArchiveDir != "" {
+			if info, err := os.Lstat(target); err == nil && info.IsDir() {
+				if err := sb.CheckOutput(target); err != nil {
+					return 0, err
+				}
+			}
+		}
+	}
 	if err := os.MkdirAll(outDir, 0700); err != nil {
+		return 0, err
+	}
+	if err := checkNames(outDir, paths); err != nil {
 		return 0, err
 	}
 	root, err := unix.Open(outDir, restoreDirFlags, 0)

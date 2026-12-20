@@ -210,7 +210,7 @@ func (sb *Superblock) runMerge(importSource func(*Superblock) (int, int, error))
 	if errors.Is(err, ErrCommit) {
 		return
 	}
-	if changes > 0 && tx.dirty {
+	if changes > 0 && tx.dirty || (!sb.readFromDisk && err == nil && failures == 0 && (sb.options.Encrypt || sb.Version == archiveformat.SegmentedVersion)) {
 		if failures > 0 || err != nil {
 			if cleanupErr := tx.discardIncomplete(); cleanupErr != nil {
 				return changes, failures, errors.Join(err, cleanupErr)
@@ -256,6 +256,19 @@ func (sb *Superblock) mergeSource(srcDir string) (changes int, errors int, err e
 	}()
 	if tarSource {
 		return sb.mergeTar(sb.srcDir)
+	}
+	sb.srcDir, err = filepath.EvalSymlinks(sb.srcDir)
+	if err != nil {
+		return 0, 1, err
+	}
+	if root := sb.options.localArchiveDir; root != "" {
+		if err := rejectOverlap(sb.srcDir, root); err != nil {
+			if !isOverlap(err) {
+				return 0, 1, err
+			}
+			sb.mergeEvent(progress.Event{Phase: "skip_archive", Path: sb.srcDir, Level: "warning"})
+			return 0, 0, nil
+		}
 	}
 	return sb.walkDir(sb.srcDir, nil)
 }

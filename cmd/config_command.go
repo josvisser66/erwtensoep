@@ -68,18 +68,25 @@ func init() {
 func configDefaults(command string) map[string]any {
 	v := map[string]any{
 		"archive-dir": options.ArchiveDir, "storage-backend": options.StorageBackend,
-		"read-only": options.ReadOnly, "tar-prefix": options.TarPrefix,
+		"index-cache-bytes": options.CacheBytes, "read-only": options.ReadOnly, "tar-prefix": options.TarPrefix,
 		"endpoint_url": options.S3.EndpointURL, "region": options.S3.Region,
 	}
 	if command == "merge" || command == "merge_repo" || command == "migrate" || command == "verify" {
 		v["workers"] = options.Workers
 	}
 	switch command {
+	case "init", "merge", "merge_repo", "migrate", "replicate":
+		v["encrypt"] = false
+	}
+	if command == "merge_repo" {
+		v["verify-transfers"] = false
+	}
+	switch command {
 	case "merge":
 		v["change-detection"] = options.ChangeDetection
 		v["min-size"], v["max-size"] = options.MinSize, options.MaxSize
 		v["dry-run"], v["sb-write-threshold"] = options.DryRun, options.SuperblockWriteThreshold
-	case "migrate":
+	case "migrate", "gc", "prune", "heal", "replicate":
 		v["dry-run"] = options.DryRun
 	case "merge_repo":
 		v["copy_blocks"], v["dry-run"] = false, options.DryRun
@@ -202,7 +209,7 @@ func effectiveConfig(cmd *cobra.Command, cfg *config, command string, section *c
 			loc.Backend = loc.ComparisonBackend(info)
 		}
 		view["resolved-archive"], view["resolved-backend"] = loc.Path, loc.Backend
-		if loc.Backend == "tar" || (loc.ReadOnly && !cmd.Flags().Changed("read-only")) {
+		if storage.Packed(loc.Backend) || (loc.ReadOnly && !cmd.Flags().Changed("read-only")) {
 			view["read-only"] = true
 		}
 		if loc.Backend == "s3" {

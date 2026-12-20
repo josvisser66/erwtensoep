@@ -30,10 +30,12 @@ type TarBackend struct {
 	ctx      context.Context
 	filename string
 	info     os.FileInfo
+	backing  *os.File             // ZIP container or unlinked decompressed tar, if any.
 	members  map[string]tarObject // Physical paths relative to the repository root.
 }
 
 type tarObject struct {
+	open         func() (io.ReadCloser, error)
 	offset, size int64
 	kind         byte
 	link         string
@@ -86,9 +88,15 @@ func NewTarBackend(filename string, options TarOptions) (*TarBackend, error) {
 		return nil, err
 	}
 	if magic == [2]byte{0x1f, 0x8b} {
-		return nil, errors.New("tar repositories require an uncompressed .tar file; decompress the tar container first (stored objects remain compressed)")
+		return nil, errors.New("tar repositories require an uncompressed .tar file; decompress the tar container first or use tgz:///path/to/repo.tar.gz (stored objects remain compressed)")
 	}
 	b := &TarBackend{ctx: options.Context, filename: filename, info: info, members: make(map[string]tarObject)}
+	return b.indexTar(source, options)
+}
+
+func (b *TarBackend) indexTar(source *os.File, options TarOptions) (*TarBackend, error) {
+	var err error
+	filename := b.filename
 	prefix := options.Prefix
 	if prefix != "" {
 		prefix, err = tarutil.Path(prefix, true)
@@ -268,6 +276,15 @@ func (b *TarBackend) GetBlob(key string) (io.ReadCloser, error) {
 	object, err := b.object(key)
 	if err != nil {
 		return nil, err
+	}
+	if b.backing != nil {
+		if err := b.unchanged(); err != nil {
+			return nil, err
+		}
+		if object.open != nil {
+			return object.open()
+		}
+		return io.NopCloser(io.NewSectionReader(b.backing, object.offset, object.size)), nil
 	}
 	f, err := os.Open(b.filename)
 	if err != nil {

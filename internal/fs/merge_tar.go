@@ -260,7 +260,7 @@ func (sb *Superblock) mergeTar(filename string) (changes, failures int, resultEr
 			}
 		}
 	}
-	return changes, 0, nil
+	return changes + sb.selectTarContents(members), 0, nil
 }
 
 // Both modes validate the whole stream, collect rules regardless of member

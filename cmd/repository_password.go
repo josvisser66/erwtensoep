@@ -22,14 +22,18 @@ func addEncryptionFlags(cmd *cobra.Command, source bool) {
 }
 
 func repositoryPassword(cmd *cobra.Command, source bool) storage.Password {
-	return func(create bool) ([]byte, error) {
-		path, label := passwordFile, "Repository"
-		if source {
-			label = "Source repository"
-			if sourcePasswordFile != "" {
-				path = sourcePasswordFile
-			}
+	path, label := passwordFile, "Repository"
+	if source {
+		label = "Source repository"
+		if sourcePasswordFile != "" {
+			path = sourcePasswordFile
 		}
+	}
+	return passwordInput(cmd, path, label)
+}
+
+func passwordInput(cmd *cobra.Command, path, label string) storage.Password {
+	return func(create bool) ([]byte, error) {
 		if path != "" {
 			f, err := os.Open(path)
 			if err != nil {
@@ -62,4 +66,17 @@ func repositoryPassword(cmd *cobra.Command, source bool) storage.Password {
 		}
 		return password, nil
 	}
+}
+
+func init() {
+	var next string
+	var add bool
+	c := &cobra.Command{Use: "passwd", Short: "Replace all repository passwords or add an independent recovery password", Args: cobra.NoArgs,
+		Long: "Replace every password in the current header without rewriting archived data.\nUse --add to retain existing passwords. Protect all older copies of the header.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return storage.RotatePassword(cmd.Context(), storage.WithContext(cmd.Context(), options.Storage), options.Password, passwordInput(cmd, next, "New repository"), add)
+		}}
+	c.Flags().StringVar(&next, "new-password-file", "", "Read the new password from this file")
+	c.Flags().BoolVar(&add, "add", false, "Add a password and retain existing passwords (up to eight)")
+	rootCmd.AddCommand(c)
 }

@@ -67,6 +67,7 @@ func (sb *Superblock) readStoredIndex(reader io.ReadCloser, key string) (*archiv
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
 		sb.segments = idx.Segments
+		sb.directories = idx.Directories
 		if err := sb.loadCatalog(); err != nil {
 			return nil, err
 		}
@@ -88,6 +89,9 @@ func loadSuperblock(options *Options) (*Superblock, error) {
 func (sb *Superblock) loadIndex(lazy bool) error {
 	reader, key, err := openStoredSuperblock(sb.storage)
 	if errors.Is(err, os.ErrNotExist) {
+		if sb.options.Mode == OpenExisting && !sb.ReadOnly() {
+			return fmt.Errorf("repository has no superblock: use init to create a repository or fsck -n to inspect it: %w", err)
+		}
 		if sb.ReadOnly() {
 			return fmt.Errorf("read-only repository has no superblock; use fsck -n to inspect stored objects: %w", err)
 		}
@@ -110,11 +114,9 @@ func (sb *Superblock) loadIndex(lazy bool) error {
 		}
 	}
 	if lazy && sb.Version == archiveformat.SegmentedVersion {
+		sb.cache = newCache(sb.options)
 		sb.Generation, sb.LastUpdate, sb.readFromDisk = idx.Generation, idx.LastUpdate, true
 		return nil
-	}
-	if err := sb.expandSegments(idx, false); err != nil {
-		return err
 	}
 	if err := sb.loadRecords(idx); err != nil {
 		return fmt.Errorf("%s: %w", key, err)

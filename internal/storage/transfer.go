@@ -21,6 +21,24 @@ import (
 // BlockTransfer describes how a missing, immutable block reached its destination.
 type BlockTransfer int
 
+// NativeCopy is optional. Encrypted views intentionally do not expose
+// this capability because destination keys can differ.
+type NativeCopy interface {
+	CanCopyFrom(Backend) bool
+	CopyFrom(Backend, string) error
+}
+
+func (s *S3Backend) CanCopyFrom(b Backend) bool {
+	src, ok := b.(*S3Backend)
+	return ok && s.endpoint == src.endpoint
+}
+func (s *S3Backend) CopyFrom(b Backend, key string) error {
+	if !s.CanCopyFrom(b) {
+		return errors.ErrUnsupported
+	}
+	return s.copyFrom(b.(*S3Backend), key)
+}
+
 const (
 	BlockCopied BlockTransfer = iota
 	BlockLinked
@@ -101,10 +119,9 @@ func (c *BlockCopier) Estimate(key string) (BlockTransfer, int64, error) {
 			}
 		}
 		return method, info.Size(), nil
-	case *S3Backend:
-		if to, ok := c.dst.(*S3Backend); ok && from.endpoint == to.endpoint {
-			method = BlockServerCopied
-		}
+	}
+	if to, ok := c.dst.(NativeCopy); ok && to.CanCopyFrom(c.src) {
+		method = BlockServerCopied
 	}
 	size, err := BlobSize(c.src, key)
 	return method, size, err
@@ -113,6 +130,12 @@ func (c *BlockCopier) Estimate(key string) (BlockTransfer, int64, error) {
 // Copy installs a missing block under the same logical key. The caller owns
 // the destination exclusively and has already checked for reuse.
 func (c *BlockCopier) Copy(key string) (BlockTransfer, error) {
+	return c.CopyValidated(key, nil)
+}
+
+// CopyValidated checks a client-side transfer in its existing buffer. Native
+// transfers can be checked separately at the destination without a source GET.
+func (c *BlockCopier) CopyValidated(key string, validate func([]byte) error) (BlockTransfer, error) {
 	dst, src := c.dst, c.src
 	if IsReadOnly(dst) {
 		return 0, ErrReadOnly
@@ -139,21 +162,8 @@ func (c *BlockCopier) Copy(key string) (BlockTransfer, error) {
 				return 0, err
 			}
 		}
-	case *S3Backend:
-		if to, ok := dst.(*S3Backend); ok && from.endpoint == to.endpoint && !c.skipServerCopy.Load() {
-			// CopyObject uses the destination's identity. If the provider lacks
-			// copy support or that identity cannot read the source, use each
-			// client's own credentials for the ordinary GET and PUT below.
-			if err := to.copyFrom(from, key); err == nil {
-				return BlockServerCopied, nil
-			} else if to.ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return 0, err
-			} else if s3OperationUnavailable(err) {
-				c.skipServerCopy.Store(true)
-			}
-		}
 	case *MemoryBackend:
-		if to, ok := dst.(*MemoryBackend); ok && !c.noLinks {
+		if to, ok := dst.(*MemoryBackend); ok && !c.noLinks && validate == nil {
 			// PutBlob replaces entries, so their immutable data can be shared.
 			from.mu.RLock()
 			entry := from.files[key]
@@ -165,6 +175,19 @@ func (c *BlockCopier) Copy(key string) (BlockTransfer, error) {
 			to.files[key] = entry
 			to.mu.Unlock()
 			return BlockCopied, nil
+		}
+	}
+
+	if to, ok := dst.(NativeCopy); ok && to.CanCopyFrom(src) && !c.skipServerCopy.Load() {
+		// CopyObject uses the destination's identity. If the provider lacks
+		// copy support or that identity cannot read the source, use each
+		// client's own credentials for the ordinary GET and PUT below.
+		if err := to.CopyFrom(src, key); err == nil {
+			return BlockServerCopied, nil
+		} else if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return 0, err
+		} else if s3OperationUnavailable(err) {
+			c.skipServerCopy.Store(true)
 		}
 	}
 
@@ -187,6 +210,11 @@ func (c *BlockCopier) Copy(key string) (BlockTransfer, error) {
 	}
 	if n == 0 || n > maxStored {
 		return 0, fmt.Errorf("invalid stored block length for %s", key)
+	}
+	if validate != nil {
+		if err := validate(buf.Bytes()); err != nil {
+			return 0, err
+		}
 	}
 	return BlockCopied, dst.PutBlob(key, buf.Bytes())
 }

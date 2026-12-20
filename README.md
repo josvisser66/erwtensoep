@@ -82,6 +82,8 @@ Pass the location with `-a` / `--archive-dir`, or set `archive-dir` in
 | Named repository | `@deepspace` (defined in `~/.erwtensoep.json`) |
 | Local directory | `./backups/work` or `file:///Volumes/S4/archive.DeepSpaceX` |
 | Read-only tar | `tar:///Volumes/S4/tmp/archive.DeepSpaceX.tar` or an existing `backup.tar` |
+| Read-only gzip tar | `tgz:///backups/repo.tar.gz` (requires temporary space for a full tar) |
+| Read-only ZIP | `zip:///backups/repo.zip` |
 | S3 | `s3://my-bucket/backups/work` |
 | Temporary in-memory store | `memory://` (fresh for each command) |
 
@@ -180,23 +182,27 @@ The tar must contain repository storage files, including the superblock and
 `blocks`, `blobs`, and `entries`. Include `index/` for version 1 and
 `erwtensoep.key` for encrypted repositories. Tar headers are indexed once per command, and
 object contents are read directly by offset without extraction. Both current
-`superblock.json.gz` and legacy `superblock.json` indexes are supported. The tar
-container must be uncompressed; its stored objects retain their normal gzip
-compression. A `tar:///` URL or `--storage-backend tar` selects tar storage for
+`superblock.json.gz` and legacy `superblock.json` indexes are supported.
+The `tar://` reader needs an uncompressed container. Use `tgz://` to decompress
+once into a private temporary file. ZIP reads individual members on demand.
+A `tar:///` URL or `--storage-backend tar` selects tar storage for
 any filename. Use `--tar-prefix` to specify the enclosing directory.
 
-On any read-only destination, `merge`, `merge_repo`, `migrate`, `rm`, `rebuild`, `recover`,
+On any read-only destination, `init`, `merge`, `merge_repo`, `migrate`, `rm`, `rebuild`,
+`passwd`, `prune`, `gc`, `heal`, `replicate`, mutating `recover` operations,
 `snapshot create`, `snapshot delete` and `fsck -y` fail before
 opening the repository or prompting. The shell blocks `rm`, and the file manager blocks Move and Delete. `fsck`
 automatically checks without offering repairs; restore still writes its output
 to the requested destination. The storage API independently rejects writes,
 deletions, and repair operations. `--read-only=false` can override configuration
-for local/S3 storage, but cannot make a tar repository writable. See the
+for local/S3 storage, but cannot make a packed repository writable. See the
 [tar repository instructions](docs/user-manual.md#use-a-tar-file-as-a-read-only-repository).
 
 ## Choosing an archive format
 
-New plaintext repositories default to version 0 for compatibility. Existing ones keep
+Use `erwtensoep -a /backup/new init` to publish an empty version 1 repository,
+optionally with `--encrypt`. Ordinary reads require a published index.
+An initial plaintext `merge` still defaults to version 0 for compatibility. Existing ones keep
 their format. Version 1 uses SHA-256 object IDs and a segmented index.
 To create one directly, use
 `erwtensoep -a /backup/new merge --archive-version 1 /photos`.
@@ -248,6 +254,34 @@ that snapshot. Keep an independent backup against storage failure.
 See [repository encryption](docs/user-manual.md#encrypt-a-repository)
 and [snapshot commands](docs/user-manual.md#snapshot-commands).
 
+## Managing a repository
+
+These commands use the same paths and `@name` aliases as `merge_repo`.
+
+```sh
+erwtensoep -a @work history projects/notes.txt
+erwtensoep -a @work --snapshot friday diff
+erwtensoep -a @work --snapshot friday export -o /tmp/friday.tar.gz
+erwtensoep -a @work mount /mnt/erwtensoep
+erwtensoep -a @backup replicate --dry-run @work
+erwtensoep -a @work heal --dry-run @backup
+erwtensoep -a @work prune --keep-last 3 --keep-snapshots 12 --dry-run
+erwtensoep -a @work gc --dry-run
+erwtensoep -a @work recover --list-indexes
+```
+
+`diff` compares visible trees. `compare` checks physical repository files.
+`export` writes ordinary **plaintext** files in a tar. `mount` requires FUSE
+or macFUSE and an empty directory. `replicate` includes snapshots and retains
+destination history. Use `--encrypt` to require encryption at the destination.
+`heal` checks donor objects before replacing missing or damaged data.
+
+For encrypted repositories, `passwd --add` adds a recovery password.
+`passwd` replaces all current passwords without rewriting the archived data.
+Protect all historical copies of `erwtensoep.key` since older passwords can
+still unlock them. See the [maintenance guide](docs/user-manual.md#repository-maintenance-and-recovery)
+before pruning versions or promoting an index backup.
+
 ## Merging repositories
 
 Use `-a` for the **destination** and pass the **source** as the argument.
@@ -262,7 +296,7 @@ erwtensoep -a /backup/independent merge_repo --copy_blocks /backup/main
 ```
 
 `merge_repo` imports missing file and symlink versions from a directory, S3
-repository or uncompressed tar of a repository. It lists each new version on
+repository or a packed repository (tar, gzip tar or ZIP). It lists each new version on
 stderr as processing begins, even when it can reuse all the file's blocks.
 The final totals go to stdout.
 
@@ -288,7 +322,7 @@ erwtensoep -a @main merge_repo --workers 4 @offsite
 erwtensoep -a @main verify --workers 8
 ```
 
-Set `"workers": 4` in `~/.erwtensoep.json` for all three commands or in
+Set `"workers": 4` in `~/.erwtensoep.json` for all four commands or in
 one command's section. An explicit flag takes precedence.
 
 ## Merging tar archives

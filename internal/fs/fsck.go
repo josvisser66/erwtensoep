@@ -44,7 +44,7 @@ func (r *CheckReport) add(kind, key, detail, action string) {
 	r.Issues = append(r.Issues, CheckIssue{kind, key, detail, action})
 }
 
-func readRawObject(b storage.Backend, key string) ([]byte, error) {
+func readRawObject(b storage.BlobReader, key string) ([]byte, error) {
 	reader, err := b.GetBlob(key)
 	if err != nil {
 		return nil, err
@@ -258,6 +258,7 @@ func CheckArchive(options *Options, onCount func(phase string, count, total int)
 			}
 			indexedEntries[id] = entry
 			if disk := entries[id]; disk != nil {
+				entries[id] = withPreference(disk, preferred(entry))
 				if !sameEntry(entry, disk) {
 					r.add("index mismatch", "entries/"+id, "disk entry differs from superblock", "use validated disk entry")
 				}
@@ -355,8 +356,8 @@ func CheckArchive(options *Options, onCount func(phase string, count, total int)
 }
 
 func sameEntry(a, b Entry) bool {
-	left, _ := json.Marshal(a)
-	right, _ := json.Marshal(b)
+	left, _ := json.Marshal(withPreference(a, false))
+	right, _ := json.Marshal(withPreference(b, false))
 	return bytes.Equal(left, right)
 }
 

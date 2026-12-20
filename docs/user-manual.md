@@ -3,7 +3,7 @@
 [README](../README.md) · [Technical manual](technical-manual.md)
 
 erwtensoep stores files in a local directory or S3-compatible object storage,
-and can open a tar copy of a repository for read-only access.
+and can open tar, gzip tar and ZIP copies for read-only access.
 It keeps saved versions,
 shares identical file contents and data blocks, and compresses stored objects
 with gzip. You can merge source directories or tar contents, browse archived files, restore
@@ -49,10 +49,11 @@ erwtensoep --archive-dir ARCHIVE SUBCOMMAND [OPTIONS] [ARGUMENTS...]
 | Global option | Meaning |
 | --- | --- |
 | `-a`, `--archive-dir LOCATION` | Repository `@name`, URL or bare path. Supply it here or in configuration for archive operations. |
-| `--storage-backend NAME` | `auto` selects storage from the location. Also accepts `local`, `tar`, `s3`, and `memory`. See the selection rules below. |
-| `--read-only` | Treat any repository as read-only. Write commands fail before repository access; interactive removal and repairs are also denied. Tar repositories are always read-only. |
+| `--storage-backend NAME` | `auto` selects storage from the location. Also accepts `local`, `tar`, `zip`, `tgz`, `s3`, and `memory`. See the selection rules below. |
+| `--read-only` | Treat any repository as read-only. Write commands fail before repository access; interactive removal and repairs are also denied. Packed repositories are always read-only. |
+| `--index-cache-bytes N` | Compressed segment cache per query or snapshot walk. Default 32 MiB, `0` uses the default and `-1` disables caching. |
 | `--password-file FILE` | Read the repository password from this file when needed. See [repository encryption](#encrypt-a-repository). |
-| `--snapshot NAME` | Read a [saved version 1 generation](#snapshot-commands) with `ls`, `stats`, `restore`, `verify`, `cli` or `mc`. |
+| `--snapshot NAME` | Read a [saved version 1 generation](#snapshot-commands) with `ls`, `stats`, `restore`, `verify`, `cli`, `mc`, `diff`, `export` or `mount`. |
 | `-q`, `--quiet` | Suppress progress and timings. Keep results, warnings and errors. |
 | `--progress MODE` | Choose `auto` (default), `quiet` or `json`. See [progress and cancellation](#progress-and-cancellation). |
 | `--tar-prefix PREFIX` | Enclosing repository directory inside a tar. Default: detect from the first member; `.` disables prefix removal. |
@@ -74,17 +75,19 @@ of `compare` for persistent repositories.
 | --- | --- | --- |
 | Local | `file:///Volumes/S4/archive.DeepSpaceX` | Directory on this machine |
 | Tar | `tar:///Volumes/S4/tmp/archive.DeepSpaceX.tar` | Read-only repository in a tar file, with any filename suffix |
+| Gzip tar | `tgz:///backup/repo.tar.gz` | Read-only, spools the decompressed tar to temporary storage |
+| ZIP | `zip:///backup/repo.zip` | Read-only, reads individual members directly |
 | S3 | `s3://my-bucket/backups/work` | Repository under a bucket prefix. Supply the service endpoint separately. |
 | Memory | `memory://` | Fresh temporary store for this command. Its contents disappear when the command exits. |
 
 **Bare paths** can be relative or absolute and default to local directories.
 An existing regular file ending in `.tar`, `.tar.gz`, or `.tgz` selects tar
-storage. Direct browsing requires an uncompressed tar. A directory or missing
+storage. Use `tgz://` explicitly for compressed repositories. A directory or missing
 path named `backup.tar` follows the normal directory rules. For compatibility,
 `compare` also accepts bare regular files with other suffixes as tar inputs and
 can stream gzip-compressed tars.
 
-**URL paths** in `file:///` and `tar:///` are absolute. The empty host and
+**URL paths** in `file:///`, `tar:///`, `tgz:///` and `zip:///` are absolute. The empty host and
 `localhost` refer to this machine. Use `%20` for a space, `%23` for a literal
 `#`, `%3F` for `?`, and `%25` for `%`. For example,
 `file:///Volumes/S4/My%20Archive` and the quoted bare path
@@ -95,7 +98,7 @@ Use `--tar-prefix` to select an enclosing tar directory. For S3, [configure
 each bucket](#configure-s3-by-bucket) or supply `--endpoint-url` and `--region`.
 
 The default `auto` and the older `local` backend setting both honor the URL.
-An explicit `tar`, `s3`, or `memory` selector must agree with the URL.
+An explicit `tar`, `tgz`, `zip`, `s3`, or `memory` selector must agree with the URL.
 Merge source operands and restore output directories keep their ordinary
 filesystem path syntax.
 
@@ -136,7 +139,7 @@ using its actual bucket name, here `my-backups`. A name can add
 `"read-only": true`. This applies when you use that name. It does not
 change permissions on the underlying directory or bucket. An explicit
 `--read-only=false` can override this setting on writable backends.
-Tar repositories always remain read-only.
+Packed repositories always remain read-only.
 
 Names are case-sensitive. Each must point directly to a URL or path.
 An unknown name, a missing `url` or a reference to another name fails
@@ -474,7 +477,7 @@ content. An observer can test guesses about predictable content using the
 object identifiers. Keep backups against deletion or rollback. Protect
 restored files, terminal output, progress logs and shell history separately.
 
-Use `--encrypt` with `merge`, `migrate` or `merge_repo` to require an
+Use `--encrypt` with `init`, `merge`, `migrate`, `replicate` or `merge_repo` to require an
 encrypted destination. An existing plaintext archive will be refused.
 To convert one, choose **one** of these commands with a separate empty
 destination. Keep the original idle throughout the copy.
@@ -489,7 +492,7 @@ erwtensoep -a /backup/private merge_repo --encrypt /backup/old-v1
 
 Run `verify`, `fsck -n` and a trial restore before retiring the original.
 `merge_repo` preserves the source format and imports only the versions in
-the live index. To preserve snapshots too, keep a complete physical backup.
+the live index. Use `replicate` to copy named snapshots as well.
 A new destination is plaintext unless you specify `--encrypt`, even if the
 source is encrypted. An encrypted source or destination requires direct
 transfer of missing blocks through the client. A dry run reads any existing
@@ -500,7 +503,8 @@ source tree, restrict it to your account and use `--password-file FILE`.
 The file can contain up to 64 KiB. A final LF or CRLF is removed. Empty
 passwords are refused. Without a password file, the command requires a
 terminal when it needs a password. It never takes the password from a pipe.
-For `merge_repo` and `migrate`, `--source-password-file FILE` overrides
+For `merge_repo`, `migrate`, `diff`, `replicate` and `heal`,
+`--source-password-file FILE` overrides
 `--password-file` for the source only.
 
 ```sh
@@ -739,8 +743,10 @@ contents or `--tar-prefix=some/directory` for an explicit prefix. Paths outside
 the selected prefix, unsafe paths, duplicate file members, damaged headers,
 truncated payloads, and non-padding trailing data are errors.
 
-Only uncompressed tar containers support direct access. Decompress a `.tar.gz`
-or `.tgz` container before opening it as a repository. Objects inside the tar
+For large backups, an uncompressed tar provides direct access without scratch space.
+For gzip tar use `tgz:///path/to/repo.tar.gz`. It needs temporary disk space for
+the full uncompressed tar on each invocation. With `zip:///path/to/repo.zip`,
+ZIP members open on demand. The `--tar-prefix` option works for all three. Objects inside the tar
 retain their usual gzip compression. Hard links resolve to regular members;
 symlinks and special files in the storage layout are never followed and are
 reported by `fsck`. Sparse tar members are unsupported. Directory records are
@@ -771,8 +777,9 @@ erwtensoep --read-only -a /path/to/archive cli
 erwtensoep --read-only -a /path/to/archive fsck
 ```
 
-`merge` (including `--dry-run`), `merge_repo` and `migrate` with a read-only destination,
-top-level `rm`, `rebuild`, `recover`, `snapshot create`, `snapshot delete` and `fsck -y` fail
+`init`, `merge` (including `--dry-run`), `merge_repo`, `migrate`, `replicate`,
+`heal`, `passwd`, `gc`, `prune`, top-level `rm`, `rebuild`, mutating `recover`
+operations, `snapshot create`, `snapshot delete` and `fsck -y` fail
 before opening or indexing the repository, accessing S3, or prompting to create
 storage. The interactive command dispatcher checks each command's write-access
 requirement before argument expansion or running its handler. `rm` is the current
@@ -1086,6 +1093,11 @@ Choose the maintenance command according to the task:
 
 ## Configuration
 
+The JSON keys `encrypt`, `verify-transfers` and `index-cache-bytes` set the
+corresponding options. For example, `{"merge":{"encrypt":true}}` requires
+an encrypted destination for `merge`. Use `config COMMAND` to inspect the
+effective settings before running it. Password files stay on the command line.
+
 Configuration is read from `~/.erwtensoep.json`. The similarly named file in
 the repository is an example. After editing your home configuration, run
 [`erwtensoep config`](#config-command) to check it and see which settings apply.
@@ -1112,14 +1124,16 @@ the repository is an example. After editing your home configuration, run
 Explicit command-line flags override configuration. A command's section
 overrides top-level configuration; top-level values override built-in defaults.
 Flag settings apply where the command has a corresponding flag. Recognized
-command sections are `merge`, `merge_repo`, `migrate`, `ls`, `cli`, `mc`, `rm`, `restore`, `verify`, `compare`, `fsck`,
-`stats`, `rebuild`, `recover`, `hello`, and `recipe`.
+command sections include `init`, `merge`, `merge_repo`, `migrate`, `ls`, `cli`,
+`mc`, `rm`, `restore`, `verify`, `compare`, `fsck`, `stats`, `rebuild`, `recover`,
+`snapshot`, `passwd`, `prune`, `gc`, `replicate`, `heal`, `diff`, `history`,
+`export`, `mount`, `hello` and `recipe`.
 
 Use the top-level [`repositories` map](#named-repositories) to define names.
 The other settings are `archive-dir`, `storage-backend`, `read-only`, `tar-prefix`,
 `endpoint_url`, `region`, `s3-buckets`, legacy `s3-credentials`, `min-size`, `max-size`,
 `dry-run`, `change-detection`, `copy_blocks`, `sb-write-threshold`, `output-dir`,
-`overwrite`, `workers` and `shallow`. Set `change-detection` in the `merge` section and
+`overwrite`, `workers`, `shallow`, `index-cache-bytes`, `encrypt` and `verify-transfers`. Set `change-detection` in the `merge` section and
 `overwrite` in the `restore` section. JSON sizes are
 integer byte counts. Repository addresses use the same name, URL and bare-path rules
 as `-a`. Paths in JSON are literal. Only `access-key` and `secret-key` in the
@@ -1187,7 +1201,8 @@ It catches malformed JSON, unknown or duplicate keys, nulls, misplaced
 settings, invalid repository references, incompatible backends, unsafe tar
 prefixes, invalid size ranges and incomplete S3 key pairs. Each explicit
 `$NAME` reference must be set and nonempty, including in unused buckets.
-Ordinary archive commands still look up credentials only for the selected
+Ordinary archive commands also reject unknown and duplicate fields and nulls.
+They look up credentials only for the selected
 buckets. A selected S3 repository needs a server. The check does not test
 default AWS credentials, permissions, connectivity or repository contents.
 For encrypted keys, inspection checks the format without asking for a
@@ -1229,6 +1244,140 @@ password or redirecting input fails. For unattended backups, use `$NAME`
 references for **both** keys or use the [default AWS environment
 credentials](#use-default-credentials).
 
+### Repository maintenance and recovery
+
+Use `init` to create an empty repository and save its format before importing
+anything. The destination must be empty. The default for `init` is version 1.
+Use `--archive-version 0` for a legacy repository. A first plaintext `merge`
+still defaults to version 0. Reads such as `verify` fail if the index is
+missing. Use `fsck -n` to examine an unindexed repository.
+
+```sh
+erwtensoep -a /backup/work init --encrypt
+erwtensoep -a /backup/work merge /work
+erwtensoep -a /backup/work passwd --add
+erwtensoep -a /backup/work recover --list-indexes
+```
+
+`passwd --add` keeps the existing passwords and adds an independent password
+(up to eight). `passwd` without `--add` replaces all passwords in the live
+header. For unattended changes use `--password-file OLD` and
+`--new-password-file NEW`. Each change rewrites only `erwtensoep.key`.
+Keep a secure copy of the updated header. The first password change upgrades
+an older header, after which old binaries cannot open it. **An old password
+and a copy of an old header can still unlock the same archive data.** To
+change the underlying data key, replicate into a fresh encrypted repository.
+
+`recover --list-indexes` inspects the manifest and available index backups
+without writing. A listed generation may still have missing objects. To
+replace a damaged index, first keep a separate copy of the repository and
+resolve any pending journal. Then select an available generation explicitly.
+
+```sh
+erwtensoep -a @work recover --restore-index previous
+erwtensoep -a @work verify
+```
+
+The choices are `previous`, `fsck`, `rebuilt` and `recovery`. Promotion
+checks all referenced objects, including snapshots, before replacing the
+active index. It backs up a readable current index as `recovery`. Promoting
+an older generation can hide newer changes. Index backups alone cannot
+recover data files that have been deleted.
+
+#### Retention and cleanup
+
+```sh
+erwtensoep -a @work prune --keep-last 3 --older-than 720h --dry-run
+erwtensoep -a @work prune --keep-snapshots 12 --dry-run
+erwtensoep -a @work gc --dry-run
+```
+
+`prune` retains at least N newest versions per path with `--keep-last N`
+(minimum one), or N newest named snapshots with `--keep-snapshots N`
+(zero removes all). You can combine them. `--older-than` additionally
+restricts removal to older file modification times or snapshot creation times.
+Retained snapshots protect all their versions. The object count and bytes
+refer to data released by the plan, excluding any new index writes.
+
+`gc` removes unreferenced objects and obsolete index segments. It protects
+the current view, snapshots, and references in available index backups.
+An unreadable backup stops collection. Neither command is a substitute for
+an independent backup. Review the preview and run again without `--dry-run`
+to confirm interactively. Use `--yes` for unattended deletion. Stop other
+readers, including mounts, before pruning or collecting.
+
+#### Replication and repairs
+
+```sh
+erwtensoep -a @backup replicate --encrypt --dry-run @work
+erwtensoep -a @backup replicate --encrypt @work
+erwtensoep -a @backup verify
+erwtensoep -a @work heal --dry-run @backup
+erwtensoep -a @work heal @backup
+```
+
+`-a` selects the destination. Use `--source-password-file FILE` for a
+separate source password. Both repositories must use the same format.
+Keep the source idle. `replicate` copies missing versions and named
+snapshots, preserving destination-only history. A conflicting snapshot
+name stops the operation. An empty destination inherits the source format.
+Use `--encrypt` to require an encrypted destination even if the source
+is encrypted. Replication uses independent block copies. It does not mirror
+deletions or repair already indexed objects.
+
+`heal` uses the destination index to identify missing or damaged blocks,
+descriptors and segments, and validates corresponding donor objects before
+replacing anything. It leaves the live index and passwords in place. If
+interrupted, rerun the command. Recover a damaged root with the index
+commands above. Always verify afterward.
+
+### History, logical comparison and export
+
+```sh
+erwtensoep -a @work history projects/notes.txt
+erwtensoep -a @work --snapshot friday diff
+erwtensoep -a @work diff --right-snapshot friday @backup
+erwtensoep -a @work --snapshot friday export -o /tmp/friday.tar.gz projects/
+erwtensoep -a @work export -o - | tar -tf -
+```
+
+`history PATH` shows every saved version of an exact path, including
+versions retained only in named snapshots. `current` is the version selected
+by `restore --latest`. Reimporting an earlier payload with the same file
+timestamp can make that version current again without duplicating it.
+
+`diff [RIGHT]` compares the latest visible versions, looking for added or
+removed paths, changed file contents, symlink targets, types and metadata.
+`--snapshot` selects the left view and `--right-snapshot` the right view.
+Omit RIGHT to compare two views of the same repository. Status 3 means
+differences were found. Matching formats use content IDs. Cross-format
+comparisons read file data. Use `verify` to check stored data and `compare`
+to check physical copies.
+
+`export` writes a portable **plaintext tar**, including symlinks, using the
+same selection rules as restore. With no patterns it exports the whole view.
+Use a new filename. Files ending in `.tar.gz` or `.tgz` enable gzip, as does
+`--gzip`. Standard output (`-o -`) can contain a partial stream on failure.
+A file and its same-named directory must be exported separately.
+
+### Read-only mount
+
+Install FUSE on Linux or macFUSE on macOS and create an empty directory
+outside the repository. Keep the foreground command running while browsing.
+
+```sh
+mkdir -p /tmp/work-view
+erwtensoep -a @work --snapshot friday mount /tmp/work-view
+```
+
+The mount shows one generation and reads file blocks on demand. It refuses
+writes, execution, ambiguous file/directory trees and symlink targets that
+are absolute or contain `..` components. Unmount with the operating system
+or press Ctrl-C after closing open files. Stop the mount before changing
+the repository. Use `--index-cache-bytes N` to bound the compressed segment
+cache for index queries and snapshot walks (default 32 MiB, `-1` disables it).
+The cache limit excludes the full metadata tree used by a mount.
+
 ### Snapshot commands
 
 A snapshot captures the current published generation, including **all**
@@ -1253,7 +1402,7 @@ erwtensoep -a @backup snapshot delete friday
 - `snapshot list` (alias `ls`) shows names, captured generations and creation
   times. The current generation advances when you create or delete a snapshot.
 - `--snapshot NAME` opens that view read-only for `ls`, `restore`, `stats`,
-  `verify`, `cli` and `mc`. The shell and file manager block changes. Restore
+  `verify`, `cli`, `mc`, `diff`, `export` and `mount`. The shell and file manager block changes. Restore
   writes to your chosen output directory. `--latest` selects the latest saved
   version **within that view**.
 - `snapshot delete NAME` (alias `rm`) asks for confirmation. Use `--yes` to
@@ -1261,7 +1410,7 @@ erwtensoep -a @backup snapshot delete friday
   live repository nor another snapshot needs them. Superseded index segments
   and catalogs can still occupy space. Deletion is irreversible.
 
-Read-only and tar repositories allow listing and reading snapshots. Creating
+Read-only and packed repositories allow listing and reading snapshots. Creating
 or deleting one requires write access. Keep the repository idle during reads,
 especially during a restore. A snapshot shares storage with the live archive.
 Keep an independent backup against damage or loss of the repository.
@@ -1309,7 +1458,7 @@ and [exclusion rules](#preview-or-limit-a-merge).
 Convert a version 0 repository into an independent version 1 copy. Select a
 **separate, empty destination** with `-a` and pass the original as `SOURCE`.
 Use a directory, S3 URL or named repository on either side. The source can
-also be an uncompressed tar repository. A read-only source is fine.
+also be a packed repository. A read-only source is fine.
 The destination must allow writes, including when previewing.
 To create an [encrypted copy](#encrypt-a-repository), add `--encrypt`.
 
@@ -1343,6 +1492,10 @@ bytes, so a migrated copy will differ from the original. Use `verify`,
 `fsck -n` and a trial restore before retiring your original.
 
 ### `merge_repo SOURCE`
+
+`--verify-transfers` checks transferred blocks at the destination, including
+hard links and S3 server-side copies, before publishing the index. This adds
+read traffic. Direct copies validate the source bytes as part of transfer.
 
 An empty destination adopts the source version. Two existing repositories
 must have the same version. To combine versions 0 and 1, migrate the
@@ -1485,7 +1638,7 @@ confirm. A directory (marked `/`) includes all descendants. A symlink
 link acts on the link itself and preserves its target text when moved. Other
 links pointing to an old name may stop resolving after a move.
 
-Tar repositories and repositories opened with `--read-only` support Info
+Packed repositories and repositories opened with `--read-only` support Info
 and View. Each move or deletion acquires the writer lock. If the index
 changes during a session, reopen `mc` before making more changes. The `mc` configuration section accepts the usual archive
 and storage settings.
@@ -1647,6 +1800,9 @@ closes them. Tar hard links also require memory for aliases and targets.
 A temporary storage error fails the check.
 
 ### `recover`
+
+For index inspection and explicit promotion see [repository maintenance](#repository-maintenance-and-recovery).
+The instructions below apply to journal recovery without `--restore-index`.
 
 Use this command when erwtensoep reports an unfinished transaction after
 a crash, failed cleanup or uncertain index update. First confirm that the

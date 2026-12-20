@@ -36,6 +36,9 @@ type Superblock struct {
 	refsValid    bool // Derived counts are invalidated by non-removal publications.
 	snapshots    map[string]snapshotRecord
 	historical   bool
+	cache        *segmentCache
+	directories  map[string]uint16
+	changed      map[string]bool
 	segments     map[string]string // Verified version 1 manifest, immutable between commits.
 	indexID      string            // SHA-256 of the exact stored index, empty if absent.
 	tx           *transaction      // set only on a private working copy
@@ -118,6 +121,9 @@ func GetSuperblock(options *Options) (*Superblock, error) {
 }
 
 func (sb *Superblock) jsonWrite(baseDir, hash string, data interface{}) error {
+	if entry, ok := data.(Entry); ok {
+		data = withPreference(entry, false)
+	}
 	b, err := json.Marshal(data)
 	if err != nil {
 		return err

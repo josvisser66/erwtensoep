@@ -28,11 +28,10 @@ erwtensoep.key safe. Encryption is chosen independently for the destination.`,
 		Args:              cobra.ExactArgs(1),
 		PersistentPreRunE: repositorySource(&source),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			backend, err := source.Open(options.S3, tarOptions(cmd))
+			src, err := sourceOptions(cmd, source)
 			if err != nil {
-				return fmt.Errorf("source: %w", err)
+				return err
 			}
-			src := fs.Options{ArchiveDir: source.Path, StorageBackend: source.Backend, Storage: backend, ReadOnly: true, Password: repositoryPassword(cmd, true)}
 			report, err := fs.MigrateRepository(options, src)
 			if err != nil {
 				return err

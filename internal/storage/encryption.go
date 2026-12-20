@@ -12,7 +12,6 @@ import (
 	"os"
 	"strings"
 
-	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
@@ -82,31 +81,18 @@ func OpenEncryption(b Backend, create bool, password Password) (Backend, error) 
 	if !exists && !create {
 		return b, nil
 	}
-	var salt, header []byte
+	var header []byte
 	if exists {
-		r, err := b.GetBlob(EncryptionHeader)
+		header, err = readHeader(b)
 		if err != nil {
 			return nil, err
 		}
-		const size = len(CipherMagic) + saltBytes + chacha20poly1305.NonceSizeX + chacha20poly1305.Overhead
-		header, err = io.ReadAll(io.LimitReader(r, int64(size)+1))
-		if err = errors.Join(err, r.Close()); err != nil {
-			return nil, err
-		}
-		if len(header) != size || !bytes.HasPrefix(header, []byte(CipherMagic)) {
-			return nil, fmt.Errorf("%w: invalid encryption header", ErrAuthentication)
-		}
-		salt = header[len(CipherMagic) : len(CipherMagic)+saltBytes]
 	} else {
 		if IsReadOnly(b) {
 			return nil, ErrReadOnly
 		}
 		if err := RequireEmptyDestination(b); err != nil {
 			return nil, fmt.Errorf("encryption requires an empty repository: %w", err)
-		}
-		salt = make([]byte, saltBytes)
-		if _, err := rand.Read(salt); err != nil {
-			return nil, err
 		}
 	}
 	if password == nil {
@@ -120,25 +106,21 @@ func OpenEncryption(b Backend, create bool, password Password) (Backend, error) 
 	if len(pass) == 0 {
 		return nil, ErrEncrypted
 	}
-	key := argon2.IDKey(pass, salt, 3, 64*1024, 4, chacha20poly1305.KeySize)
+	var key []byte
+	if exists {
+		key, err = unlockHeader(header, pass)
+	} else {
+		key = make([]byte, chacha20poly1305.KeySize)
+		if _, err = rand.Read(key); err == nil {
+			header, err = wrapKey(nil, key, pass)
+		}
+	}
 	defer clear(key)
-	aead, err := chacha20poly1305.NewX(key)
 	if err != nil {
 		return nil, err
 	}
-	e := &encryptedBackend{Backend: b, aead: aead, header: header}
-	aad := append([]byte(CipherMagic), salt...)
-	if exists {
-		if _, err := e.open(string(aad), header[len(aad):]); err != nil {
-			return nil, fmt.Errorf("%w: wrong password or damaged encryption header", ErrAuthentication)
-		}
-	} else {
-		check, err := e.seal(string(aad), nil)
-		if err != nil {
-			return nil, err
-		}
-		e.header = append(aad, check...)
-	}
+	e := cipherFor(key)
+	e.Backend, e.header = b, header
 	return e, nil
 }
 
@@ -278,77 +260,6 @@ func (e *encryptedBackend) decodeJournal(data []byte) ([]byte, error) {
 }
 func intentKey(first []byte, seq int) string {
 	return fmt.Sprintf("%s/intent/%s/%d", CipherMagic, first, seq)
-}
-
-// Transaction capabilities are forwarded without exposing the unencrypted
-// storage to the block copier, which must re-encrypt across repositories.
-func physical(b Backend) Backend {
-	if e, ok := b.(*encryptedBackend); ok {
-		return e.Backend
-	}
-	return b
-}
-func Durable(b Backend) bool {
-	switch physical(b).(type) {
-	case *LocalBackend, *S3Backend:
-		return true
-	}
-	return false
-}
-func ForTransaction(b Backend, id string) Backend {
-	if e, ok := b.(*encryptedBackend); ok {
-		w := *e
-		w.Backend = ForTransaction(e.Backend, id)
-		return &w
-	}
-	if s, ok := b.(*S3Backend); ok {
-		return s.ForTransaction(id)
-	}
-	return b
-}
-func AppendIntent(b Backend, key string, seq int) error {
-	l, ok := physical(b).(*LocalBackend)
-	if !ok {
-		return nil
-	}
-	if e, ok := b.(*encryptedBackend); ok {
-		r, err := l.GetBlob(JournalKey)
-		if err != nil {
-			return err
-		}
-		line, err := io.ReadAll(io.LimitReader(r, 4096))
-		if err = errors.Join(err, r.Close()); err != nil {
-			return err
-		}
-		first, _, ok := bytes.Cut(line, []byte{'\n'})
-		if !ok || !bytes.HasPrefix(first, []byte(CipherMagic)) {
-			return ErrAuthentication
-		}
-		sealed, err := e.seal(intentKey(first[len(CipherMagic):], seq), []byte(key))
-		if err != nil {
-			return err
-		}
-		key = base64.RawStdEncoding.EncodeToString(sealed)
-	}
-	return l.AppendIntent(key)
-}
-func S3Writer(b Backend) (*S3Backend, bool) {
-	s, ok := physical(b).(*S3Backend)
-	return s, ok
-}
-func PublishConditional(b Backend, key string, data []byte, exists bool, etag string) error {
-	s, ok := S3Writer(b)
-	if !ok {
-		return ErrConditionsUnsupported
-	}
-	if e, ok := b.(*encryptedBackend); ok {
-		var err error
-		data, err = e.encode(key, data)
-		if err != nil {
-			return err
-		}
-	}
-	return s.PublishIndex(key, data, exists, etag)
 }
 
 func (e *encryptedBackend) withContext(ctx context.Context) Backend {

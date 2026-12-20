@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"josvisser.nl/erwtensoep/internal/archiveformat"
 )
@@ -133,6 +134,42 @@ func (sb *Superblock) checkEntryReference(entry Entry) error {
 func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
 	sb.Blocks = make(map[string]*Block, len(index.Blocks))
 	sb.Version, sb.Generation, sb.LastUpdate = index.Version, index.Generation, index.LastUpdate
+	sb.Blobs = make(map[string]*Blob, len(index.Blobs))
+	sb.Entries = make(map[string]Versions, len(index.Entries))
+	if sb.Version == archiveformat.SegmentedVersion {
+		// Materialize only one raw partition alongside the typed index. Process
+		// sections in dependency order so the same checks apply to both formats.
+		for _, section := range []string{"blocks/", "blobs/", "entries/"} {
+			for part := range index.Segments {
+				if !strings.HasPrefix(part, section) {
+					continue
+				}
+				var rows archiveformat.Index
+				var err error
+				switch section {
+				case "blocks/":
+					rows.Blocks, err = readSegment[json.RawMessage](sb, part)
+				case "blobs/":
+					rows.Blobs, err = readSegment[json.RawMessage](sb, part)
+				case "entries/":
+					rows.Entries, err = readSegment[map[string]json.RawMessage](sb, part)
+				}
+				if err != nil {
+					return err
+				}
+				if err := sb.consumeRecords(&rows); err != nil {
+					return err
+				}
+			}
+		}
+	} else if err := sb.consumeRecords(index); err != nil {
+		return err
+	}
+	sb.refsValid = true
+	return nil
+}
+
+func (sb *Superblock) consumeRecords(index *archiveformat.Index) error {
 	for id, raw := range index.Blocks {
 		if err := sb.options.ctx().Err(); err != nil {
 			return err
@@ -149,7 +186,6 @@ func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
 		delete(index.Blocks, id)
 	}
 	index.Blocks = nil
-	sb.Blobs = make(map[string]*Blob, len(index.Blobs))
 	for id, raw := range index.Blobs {
 		if err := sb.options.ctx().Err(); err != nil {
 			return err
@@ -174,7 +210,6 @@ func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
 		delete(index.Blobs, id)
 	}
 	index.Blobs = nil
-	sb.Entries = make(map[string]Versions, len(index.Entries))
 	for name, versions := range index.Entries {
 		if err := sb.options.ctx().Err(); err != nil {
 			return err
@@ -199,7 +234,6 @@ func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
 		sb.Entries[name] = saved
 		delete(index.Entries, name)
 	}
-	sb.refsValid = true
 	return nil
 }
 
@@ -208,6 +242,7 @@ func parseVersions(version int, name string, versions map[string]json.RawMessage
 		return nil, fmt.Errorf("entry %q: empty version group", name)
 	}
 	saved := make(Versions, len(versions))
+	var hasCurrent bool
 	for id, raw := range versions {
 		if archiveformat.ValidID(id) && archiveformat.IDVersion(id) != version {
 			return nil, fmt.Errorf("entry %q has the wrong ID format for version %d", id, version)
@@ -215,6 +250,12 @@ func parseVersions(version int, name string, versions map[string]json.RawMessage
 		entry, err := parseIndexedEntry(name, id, raw)
 		if err != nil {
 			return nil, fmt.Errorf("entry %q (%s): %w", name, id, err)
+		}
+		if preferred(entry) {
+			if hasCurrent {
+				return nil, fmt.Errorf("multiple current versions for %q", name)
+			}
+			hasCurrent = true
 		}
 		saved[id] = entry
 	}

@@ -91,6 +91,9 @@ func (m *repoMerge) plan() error {
 				continue
 			}
 			known[id] = entry
+			if len(m.dst.Entries[name]) != 0 {
+				entry = withPreference(entry, false)
+			}
 			m.entries = append(m.entries, mergeVersion{id, entry})
 			rf, regular := entry.(*RegularFile)
 			if !regular || m.blobs[rf.BlobID] != nil {
@@ -163,7 +166,14 @@ func (t *blockTransfer) run(m *repoMerge, copier *storage.BlockCopier) error {
 	if err := m.dst.tx.track(key); err != nil {
 		return err
 	}
-	t.method, err = copier.Copy(key)
+	t.method, err = copier.CopyValidated(key, func(data []byte) error { return checkObject(singleObject{data: data}, key, t.block) })
+	if err == nil && (m.dst.options.VerifyTransfers || storage.IsEncrypted(m.dst.storage) || storage.IsEncrypted(m.src.storage)) {
+		var got *Block
+		got, err = readCheckedBlock(m.dst.storage, key, id)
+		if err == nil && got.Size != t.block.Size {
+			err = fmt.Errorf("transferred block has unexpected size")
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("transfer block %s: %w", id, err)
 	}
@@ -318,7 +328,7 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 	if err := destination.ctx().Err(); err != nil {
 		return report, err
 	}
-	if len(m.entries) == 0 {
+	if len(m.entries) == 0 && (m.dst.readFromDisk || destination.DryRun) {
 		destination.Progress.Emit(report.event("complete", destination.DryRun))
 		return report, nil
 	}
@@ -335,6 +345,11 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 	}
 	if err := destination.ctx().Err(); err != nil {
 		return report, err
+	}
+	if destination.VerifyTransfers && !destination.DryRun {
+		if err := unchanged(m.src); err != nil {
+			return report, err
+		}
 	}
 	if err := tx.commit(); err != nil {
 		return report, err

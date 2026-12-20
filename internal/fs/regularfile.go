@@ -17,6 +17,7 @@ type RegularFile struct {
 	Path     string `json:"path"`
 	BlobID   string `json:"blob_id"`
 	Revision uint32 `json:"revision,omitempty"`
+	Current  bool   `json:"current,omitempty"` // index-only preference when a saved payload is selected again
 }
 
 // Workers return their own input buffer after the last read. Idle buffers
@@ -159,7 +160,11 @@ func (rf *RegularFile) hash() string {
 
 func (sb *Superblock) mergeRegularfile(fullPath string, info os.FileInfo, relativePath string) (int, error) {
 	rf := &RegularFile{Path: relativePath, FileStats: newFileStats(info)}
-	return sb.mergeRegularEntry(rf, func() (*Blob, error) { return rf.blobify(sb, fullPath) })
+	n, err := sb.mergeRegularEntry(rf, func() (*Blob, error) { return rf.blobify(sb, fullPath) })
+	if err == nil && sb.selectContent(rf) && n == 0 {
+		n++
+	}
+	return n, err
 }
 
 func (sb *Superblock) inSizeRange(rf *RegularFile) bool {

@@ -7,19 +7,26 @@ import (
 	"os"
 )
 
-// Backend defines the minimal operations needed to store and retrieve archive data.
-// All keys are backend-relative and opaque to callers.
-type Backend interface {
-	// LockWriter excludes cooperating writers until Release. Readers never lock.
-	LockWriter(context.Context) (*WriterLock, error)
-	// GetBlob returns a reader for an existing blob by key.
+// BlobReader is sufficient for decoding and validating an immutable object.
+// A caller supplying a single in-memory payload need not implement mutations.
+type BlobReader interface {
 	GetBlob(key string) (io.ReadCloser, error)
-	// PutBlob stores a blob by key, replacing any existing blob.
+}
+type ObjectReader interface {
+	BlobReader
+	ListBlobs(prefix string, fn func(string) error) error
+}
+type ObjectWriter interface {
+	LockWriter(context.Context) (*WriterLock, error)
 	PutBlob(key string, data []byte) error
-	// DeleteBlob removes a blob by key.
 	DeleteBlob(key string) error
-	// ListBlobs enumerates all blob keys with the given prefix.
-	ListBlobs(prefix string, fn func(key string) error) error
+}
+
+// Backend keys are relative to the selected repository. Read-only wrappers
+// implement ObjectWriter by refusing mutations.
+type Backend interface {
+	ObjectReader
+	ObjectWriter
 }
 
 // BlobSize returns the stored byte length of an object. Backends may implement

@@ -64,7 +64,7 @@ func RequireEmptyDestination(dst Backend) error {
 		}
 		return fmt.Errorf("destination must be empty (found %q)", name)
 	}
-	if s, ok := S3Writer(dst); ok {
+	if s, ok := physical(dst).(*S3Backend); ok {
 		return s.listPhysical("", func(name string, _ *int64) error {
 			if strings.HasPrefix(name, writerPrefix) {
 				return nil

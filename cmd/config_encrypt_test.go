@@ -222,6 +222,31 @@ func TestConfigEncryptedCredentialsOnDemand(t *testing.T) {
 	if len(first.Requests()) != 0 || len(second.Requests()) != 0 {
 		t.Fatal("a request was sent without unlocking the selected credentials")
 	}
+	// Read commands now require an initialized repository.
+	fixture := repositoryTestFixture(t)
+	for _, server := range []*s3test.Server{first, second} {
+		if err := filepath.WalkDir(fixture, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(fixture, path)
+			if err != nil {
+				return err
+			}
+			prefix := "backup/"
+			if server == first {
+				prefix = "work/"
+			}
+			server.Put(prefix+filepath.ToSlash(rel), data)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	run(false, "", "-a", "s3://second/backup", "ls")
 	run(false, "Stored blocks", "stats") // Command credentials override the encrypted pair.
 
@@ -249,7 +274,7 @@ func TestConfigEncryptedCredentialsOnDemand(t *testing.T) {
 		t.Fatal("merging settings unlocked a credential")
 	}
 	result, err := fs.CompareArchives("s3://first/work", "s3://second/backup", fs.CompareOptions{Left: walk, Right: walk})
-	if err != nil || !result.Equal() || result.Matched != 1 {
+	if err != nil || !result.Equal() || result.Matched != int64(len(first.Snapshot())) {
 		t.Fatalf("two buckets with one unlock: %v %v", result, err)
 	}
 }

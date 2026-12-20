@@ -28,6 +28,12 @@ func CompareVersions(a Entry, aID string, b Entry, bID string) int {
 	if order := a.GetFileStats().MTime.Compare(b.GetFileStats().MTime); order != 0 {
 		return order
 	}
+	if preferred(a) != preferred(b) {
+		if preferred(a) {
+			return 1
+		}
+		return -1
+	}
 	if order := cmp.Compare(revision(a), revision(b)); order != 0 {
 		return order
 	}
@@ -99,4 +105,53 @@ func (sb *Superblock) addEntry(id string, entry Entry) {
 		sb.tx.copiedVersions[name] = true
 	}
 	sb.Entries[name][id] = entry
+}
+
+func preferred(e Entry) bool { f, ok := e.(*RegularFile); return ok && f.Current }
+func withPreference(e Entry, current bool) Entry {
+	if f, ok := e.(*RegularFile); ok && f.Current != current {
+		v := *f
+		v.Current = current
+		return &v
+	}
+	return e
+}
+
+// Keep immutable file descriptors independent of which version was last
+// observed. An A -> B -> A reversion reuses the original descriptor and blob.
+func (sb *Superblock) selectContent(file *RegularFile) bool {
+	if !sb.checkContent() || file.BlobID == "" {
+		return false
+	}
+	v := sb.Entries[file.Path]
+	id := entryID(sb.Version, file)
+	if len(v) < 2 || v[id] == nil {
+		return false
+	}
+	current, e := v.Latest()
+	if current == id || !e.GetFileStats().MTime.Equal(file.MTime) {
+		return false
+	}
+	for key, old := range v {
+		if changed := withPreference(old, key == id); changed != old {
+			sb.addEntry(key, changed)
+		}
+	}
+	return true
+}
+
+func (sb *Superblock) selectTarContents(members []*tarMember) int {
+	seen := make(map[string]bool)
+	n := 0
+	for i := len(members) - 1; i >= 0; i-- {
+		m := members[i]
+		if !m.include || m.file == nil || seen[m.name] {
+			continue
+		}
+		seen[m.name] = true
+		if sb.selectContent(m.file) {
+			n++
+		}
+	}
+	return n
 }

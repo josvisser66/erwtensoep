@@ -104,6 +104,9 @@ func OpenArchiveWalker(location string, options ArchiveWalkOptions) (ArchiveWalk
 			return nil, err
 		}
 	}
+	if loc.Backend == "zip" {
+		return &zipWalker{loc.Path, TarOptions{Context: options.Context, Prefix: options.TarPrefix}}, nil
+	}
 	return &tarArchiveWalker{ctx: options.Context, filename: name, prefix: options.TarPrefix}, nil
 }
 

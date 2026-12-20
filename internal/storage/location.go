@@ -10,7 +10,7 @@ import (
 )
 
 // RepositoryLocation selects the backend and carries its native location.
-// Path is absolute for local directories and tar files. S3 retains its URL.
+// Path is absolute for local directories and packed files. S3 retains its URL.
 type RepositoryLocation struct {
 	Backend  string
 	Path     string
@@ -22,7 +22,7 @@ var schemePrefix = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 // ValidBackend also accepts the implicit automatic selector.
 func ValidBackend(backend string) bool {
 	switch strings.ToLower(backend) {
-	case "", "auto", "local", "tar", "s3", "memory":
+	case "", "auto", "local", "tar", "zip", "tgz", "s3", "memory":
 		return true
 	}
 	return false
@@ -44,7 +44,7 @@ func ParseRepositoryLocation(raw, backend string) (RepositoryLocation, error) {
 	prefix := schemePrefix.FindString(raw)
 	scheme := strings.ToLower(strings.TrimSuffix(prefix, ":"))
 	switch scheme {
-	case "file", "tar", "s3", "memory":
+	case "file", "tar", "zip", "tgz", "s3", "memory":
 		if !strings.HasPrefix(raw[len(prefix):], "//") {
 			return loc, fmt.Errorf("use %s:// for a repository URL or ./ for a literal relative path", scheme)
 		}
@@ -69,7 +69,9 @@ func ParseRepositoryLocation(raw, backend string) (RepositoryLocation, error) {
 			return loc, err
 		}
 		kind := "local"
-		if backend == "tar" || IsTarArchive(name) {
+		if Packed(backend) {
+			kind = backend
+		} else if IsTarArchive(name) {
 			kind = "tar"
 		}
 		return RepositoryLocation{Backend: kind, Path: name, barePath: true}, nil
@@ -116,6 +118,8 @@ func (loc RepositoryLocation) Open(s3Options S3Options, tarOptions TarOptions) (
 	switch loc.Backend {
 	case "local":
 		return NewLocalBackend(loc.Path), nil
+	case "zip", "tgz":
+		return openPacked(loc, tarOptions)
 	case "tar":
 		return NewTarBackend(loc.Path, tarOptions)
 	case "s3":

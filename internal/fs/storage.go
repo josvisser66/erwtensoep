@@ -1,11 +1,19 @@
 package fs
 
-import "josvisser.nl/erwtensoep/internal/storage"
+import (
+	"errors"
+	"path/filepath"
+
+	"josvisser.nl/erwtensoep/internal/storage"
+)
 
 // Direct filesystem callers accept the same repository URLs and path shorthand
 // as the CLI. An injected backend is reused, including a tar already indexed by
 // the CLI or a memory repository opened earlier in this process.
 func ensureStorage(options *Options) error {
+	if options.CacheBytes < -1 {
+		return errors.New("index-cache-bytes must be -1 or nonnegative")
+	}
 	if options.Workers != 0 {
 		if err := ValidateWorkers(options.Workers); err != nil {
 			return err
@@ -47,6 +55,11 @@ func ensureStorage(options *Options) error {
 	options.localArchiveDir = ""
 	if loc.Backend == "local" {
 		options.localArchiveDir = loc.Path
+		if resolved, err := filepath.EvalSymlinks(loc.Path); err == nil {
+			options.localArchiveDir = resolved
+		}
+	} else if storage.Packed(loc.Backend) {
+		options.repositoryFile = loc.Path
 	}
 	return nil
 }

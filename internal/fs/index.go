@@ -78,8 +78,12 @@ func (s *segmentIndex) Lookup(name string) (Versions, error) {
 }
 
 func (s *segmentIndex) List(prefix string, visit func(string, Versions) error) error {
+	mask := uint16(0xffff)
+	if strings.HasSuffix(prefix, "/") && s.sb.directories != nil {
+		mask = s.sb.directories[strings.TrimSuffix(prefix, "/")]
+	}
 	for part := range s.sb.segments {
-		if !strings.HasPrefix(part, "entries/") {
+		if !strings.HasPrefix(part, "entries/") || mask&(1<<strings.IndexByte(digits, part[8])) == 0 {
 			continue
 		}
 		rows, err := readSegment[map[string]json.RawMessage](s.sb, part)

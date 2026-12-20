@@ -20,20 +20,25 @@ import (
 // publishes just the root manifest after every referenced object is durable.
 // Slots are stable across insertions and independent of iteration order.
 type manifest struct {
-	Version    int               `json:"version"`
-	Generation int               `json:"generation"`
-	LastUpdate time.Time         `json:"last_update"`
-	Segments   map[string]string `json:"segments"`
+	Directories map[string]uint16 `json:"directories,omitempty"`
+	Version     int               `json:"version"`
+	Generation  int               `json:"generation"`
+	LastUpdate  time.Time         `json:"last_update"`
+	Segments    map[string]string `json:"segments"`
 }
 
 const digits = "0123456789abcdef"
+
+func partition(key string) byte {
+	sum := sha256.Sum256([]byte(key))
+	return sum[0] >> 4
+}
 
 func slot(section, key string) string {
 	if section == "snapshots" {
 		return snapshotSlot
 	}
-	sum := sha256.Sum256([]byte(key))
-	return section + "/" + string(digits[sum[0]>>4])
+	return section + "/" + string(digits[partition(key)])
 }
 
 func validateManifest(segments map[string]string) error {
@@ -53,6 +58,9 @@ func (sb *Superblock) encodeManifest() ([]byte, error) {
 		maps.Copy(segments, sb.segments)
 		delete(segments, snapshotSlot)
 	} else {
+		sb.changed = sb.changedSlots()
+		defer func() { sb.changed = nil }()
+		sb.reuseClean(segments)
 		plan := sb.pendingRemoval()
 		if err := stageSection(sb, segments, "blocks", sb.Blocks, plan.blockRecord); err != nil {
 			return nil, err
@@ -71,7 +79,8 @@ func (sb *Superblock) encodeManifest() ([]byte, error) {
 	}
 	var out bytes.Buffer
 	gz := gzip.NewWriter(&out)
-	err := json.NewEncoder(gz).Encode(manifest{sb.Version, sb.Generation, sb.LastUpdate, segments})
+	sb.directories = sb.directoryHints()
+	err := json.NewEncoder(gz).Encode(manifest{sb.directories, sb.Version, sb.Generation, sb.LastUpdate, segments})
 	if err := errors.Join(err, gz.Close()); err != nil {
 		return nil, err
 	}
@@ -88,6 +97,9 @@ func stageSection[T any](sb *Superblock, next map[string]string, section string,
 		}
 		if _, keep := selectRecord(key, record); keep {
 			name := slot(section, key)
+			if sb.changed != nil && section != "snapshots" && !sb.changed[name] {
+				continue
+			}
 			groups[name] = append(groups[name], key)
 		}
 	}
@@ -141,7 +153,11 @@ func readSegment[T any](sb *Superblock, name string) (map[string]T, error) {
 		return nil, nil
 	}
 	key := segmentKey(name, id)
-	data, err := readRawObject(sb.storage, key)
+	data := sb.cache.lookup(key)
+	var err error
+	if data == nil {
+		data, err = readRawObject(sb.storage, key)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", key, err)
 	}
@@ -151,6 +167,7 @@ func readSegment[T any](sb *Superblock, name string) (map[string]T, error) {
 	if indexDigest(data) != id {
 		return corrupt(errors.New("index segment SHA-256 mismatch"))
 	}
+	sb.cache.put(key, data)
 	gz, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return corrupt(err)

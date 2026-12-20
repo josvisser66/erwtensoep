@@ -79,6 +79,11 @@ func (sb *Superblock) beginTransaction(ctx context.Context) (*transaction, error
 				return nil, errors.Join(storage.ErrEncrypted, lock.Release())
 			}
 		}
+		if sb.options.Mode == CreateNew && !sb.readFromDisk {
+			if err := storage.RequireEmptyDestination(sb.storage); err != nil {
+				return nil, errors.Join(err, lock.Release())
+			}
+		}
 		if err := storage.BindEncryption(sb.storage); err != nil {
 			return nil, errors.Join(err, lock.Release())
 		}
@@ -100,6 +105,7 @@ func (sb *Superblock) beginTransaction(ctx context.Context) (*transaction, error
 	}
 	w := newSuperblock(sb.options)
 	w.storage, w.sbFile, w.tx = sb.storage, sb.sbFile, tx
+	w.directories = sb.directories
 	w.Version, w.segments, w.snapshots = sb.Version, sb.segments, sb.snapshots
 	w.Entries, w.Blobs, w.Blocks = sb.Entries, sb.Blobs, sb.Blocks
 	w.Generation, w.LastUpdate, w.readFromDisk, w.indexID = sb.Generation, sb.LastUpdate, sb.readFromDisk, sb.indexID
@@ -229,7 +235,7 @@ func (sb *Superblock) encodeIndex() ([]byte, error) {
 
 func (tx *transaction) publish(previous indexState, data []byte) error {
 	b := tx.live.storage
-	_, remote := storage.S3Writer(b)
+	remote := storage.Conditional(b)
 	// A conditional PUT closes the race between the backup and publication.
 	// Otherwise recheck the exact bytes under the writer lock at the last moment.
 	if remote && (previous.id == "" || previous.etag != "") {
@@ -312,6 +318,7 @@ func (tx *transaction) commit() error {
 	}
 	tx.published = true
 
+	sb.directories = w.directories
 	sb.Version, sb.segments, sb.snapshots = w.Version, w.segments, w.snapshots
 	sb.Entries, sb.Blobs, sb.Blocks = w.Entries, w.Blobs, w.Blocks
 	sb.refsValid = false

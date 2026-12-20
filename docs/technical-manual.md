@@ -91,12 +91,12 @@ Package `main` registers commands through `init` functions. Cobra's root
    command section. Flags explicitly set by the user retain precedence.
 2. Expand an `@name` using the top-level `repositories` map, then pass the
    resulting URL or bare path to `storage.ParseRepositoryLocation`.
-   The schemes `file`, `tar`, `s3`, and `memory` select the corresponding
+   The schemes `file`, `tar`, `tgz`, `zip`, `s3`, and `memory` select the corresponding
    backend. Bare paths default to directories. Existing regular files with a
    tar suffix keep their tar shorthand. Local and tar paths become absolute,
    and URL paths are percent-decoded once. The old `local` selector accepts
    all URL schemes like `auto`. The other selectors must agree with a URL.
-3. Check the effective read-only setting and the resolved tar backend before
+3. Check the effective read-only setting and the resolved packed backend before
    opening storage. Reject write commands and force check-only mode for fsck.
    Only a local directory backend can prompt to create a missing directory.
    Read-only mode, fsck and recovery require an existing repository. `hello` and
@@ -140,7 +140,8 @@ command-line overrides distinct from shared defaults, even for empty values.
 
 `config` bypasses normal startup. It reads the same file, decodes it with
 unknown-field checking and scans JSON tokens for duplicate keys and nulls.
-The ordinary loader remains permissive. Both paths share command section
+Ordinary execution uses the same strict decoder and checks supported options
+in the active section. Both paths share command section
 selection, scalar fields, alias resolution, S3 bucket merging and region
 selection. Inspection validates every section and explicit credential
 reference before writing output. It builds a separate report with redacted
@@ -176,6 +177,16 @@ counts, and the interactive shell catches command errors and keeps running;
 neither necessarily produces a failing process exit.
 
 ## Archive model and format
+
+### Repository opening and views
+
+The command policy in `cmd/repository.go` separates write access, snapshot
+support and opening intent. `OpenExisting` rejects a missing superblock.
+`OpenOrCreate` is for imports. `CreateNew` checks for an empty destination.
+`OpenForRecovery` permits explicit candidate inspection with a damaged
+or missing root. `init` writes an empty generation under the writer lock.
+The storage layer also enforces read-only access. A selected snapshot
+is immutable, including access through interactive commands.
 
 ### Entries, blobs, and blocks
 
@@ -261,13 +272,22 @@ schemas and sorted keys as the inline index. An empty repository has
 and `GetBlock`. The version 0 implementation uses validated in-memory maps.
 The version 1 implementation opens the manifest and, when present, the
 snapshot catalog. `Snapshots` lists that catalog. An exact lookup
-fetches at most one segment. A prefix listing scans entry segments and
-skips blob and block metadata. The `ls` command uses this interface.
+fetches at most one segment. A trailing-slash prefix can use an optional `directories` map in the live
+manifest. Each value is a 16-bit mask of the entry partitions containing
+descendants. The writer omits the map above 16,384 directories. Readers
+scan all entry partitions when hints are absent, including historical
+manifests. A scoped LRU holds compressed segment bytes. The default budget
+is 32 MiB and `--index-cache-bytes -1` disables caching. Each verification
+starts with a fresh view. Snapshot traversal skips duplicate segment maps. The `ls` command uses this interface.
 Point queries validate the requested records and the containing segment.
 Writers, interactive browsers, restore and full checks still materialize
-the complete typed index and validate cross-references.
+the complete typed index and validate cross-references. Ordinary version 1
+reads decode one raw partition at a time in block, blob, then entry order.
+Repair keeps the raw records available for diagnosis.
 
-On publication, the writer partitions keys, serializes one segment at a
+Append and removal transactions identify changed partitions and reuse the
+other manifest references. Unknown edit types fall back to recomputing all
+partitions. On publication, the writer serializes one changed segment at a
 time and compares each digest with the active manifest. It reuses unchanged
 segments without another storage request. A changed segment is uploaded
 only if its contents are absent. Writes use the existing journal, lock
@@ -277,7 +297,7 @@ objects. Recovery refuses to delete any segment in the active manifest.
 If no snapshot catalog exists, a missing root's version can be inferred
 from the object ID widths. Mixed
 formats prevent repair. Old segments stay available to backup manifests.
-There is currently no automatic collection of superseded segments.
+Run `gc` explicitly to collect unreachable segments.
 
 ### Named snapshots
 
@@ -352,7 +372,10 @@ ID also hashes a NUL byte followed by `revision:R:S:N:B`, where R is the
 decimal revision, S the full Unix seconds, N the fractional nanoseconds and B
 the blob ID. The optional JSON field is an unsigned 32-bit integer. Use an
 updated reader for these entries, especially before repair or rebuilding.
-Existing IDs and block and blob formats stay unchanged.
+Existing IDs and block and blob formats stay unchanged. A single optional
+`current` bit in the index resolves equal-time reversions to an already
+saved payload. It precedes the revision and ID tie breaks. This preference
+is omitted from immutable descriptors and has no effect on their IDs.
 
 Block sharing assumes equal CRC64 IDs identify equal data; there is no
 secondary cryptographic digest or content comparison on an existing ID. CRC64
@@ -415,13 +438,23 @@ wraps the compressed bytes.
 ### Repository encryption
 
 A storage adapter handles encryption independently of `config encrypt`.
-Opening an encrypted repository checks a 64-byte file named `erwtensoep.key`.
-It contains ASCII `ERWTENC1`, a random 16-byte salt, a random 24-byte
-nonce and a 16-byte authentication tag for empty plaintext. The associated
-data is the magic followed by the salt. Argon2id derives a 32-byte key
-from the password and salt with three passes, 64 MiB and four lanes.
-These parameters are fixed by the format. The header contains no plaintext
-key. The writer installs or rechecks it under the repository lock.
+`erwtensoep.key` supports two layouts. The legacy 64-byte layout contains
+`ERWTENC1`, a random 16-byte salt, a 24-byte nonce and a 16-byte tag for
+empty plaintext. Its password-derived key also encrypts the objects.
+
+New headers start with `ERWTENC1KEY2` and a random 16-byte identifier.
+One to eight password slots wrap a random 32-byte data key. Each slot
+stores a fresh 16-byte salt, 24-byte nonce, encrypted key and 16-byte tag.
+The associated data binds each slot to the prefix and identifier. A final
+nonce and tag authenticate the entire ordered header using the data key.
+The fixed password derivation uses Argon2id with three passes, 64 MiB and
+four lanes. A writer installs or rechecks the header under the lock.
+
+`passwd` rewraps the same object key under the new password. `--add`
+retains earlier slots. Converting a legacy header keeps the original object
+key. Rotation rechecks the exact original header and pending journal before
+the atomic replacement. Old header backups remain sensitive. A new data
+key requires copying the repository into a fresh encrypted destination.
 
 Each normal object stores `ERWTENC1`, a fresh 24-byte nonce and the
 XChaCha20-Poly1305 ciphertext with its 16-byte tag. Associated data is
@@ -498,9 +531,16 @@ stored lengths. Both operations work through a read-only view.
 development. It does not persist across executable invocations. Its thread
 safety does not make a `Superblock` safe for concurrent mutation.
 
+`BlobReader` is sufficient for validating individual objects. `ObjectReader`
+adds listing, and `ObjectWriter` groups mutations and locking. Optional
+interfaces cover native copy, conditional publication, transaction claims,
+journal append, streaming key enumeration and batch deletion. Encrypted
+adapters preserve conditional publication and transaction ownership while
+requiring client-side re-encryption when copying between repositories.
+
 ### Read-only capability
 
-`storage.IsReadOnly` queries an optional `ReadOnly() bool` capability. Tar
+`storage.IsReadOnly` queries an optional `ReadOnly() bool` capability. Packed
 storage reports it inherently. `storage.AsReadOnly` wraps any backend while
 preserving object reads, sorted listing, size queries, and physical inventory.
 It denies `PutBlob`, `DeleteBlob`, `RemoveInvalidArchivePath`, and directory
@@ -533,6 +573,18 @@ sizes. Listings and inventory validate the source and translate the same
 fan-out layout used by local and S3 backends. The tar must stay idle during use.
 Memory scales with member paths and metadata, not stored payload bytes; the
 superblock is still loaded into memory by ordinary repository commands.
+
+### ZIP and compressed tar storage
+
+The `zip://` backend indexes validated central-directory members. A shared
+open file provides independent member readers including ZIP checksum
+verification on complete reads. `tgz://` decompresses into a private
+temporary file, consumes the gzip trailer and indexes it as a plain tar.
+The name is removed before the backend is returned. The descriptor stays
+open until close, context cancellation or process exit. The containing
+file's identity, size and modification time are checked on subsequent reads.
+Neither backend creates member paths on disk. Physical comparison can
+walk ZIP files and stream gzip tars without staging the tar.
 
 ### S3-compatible storage
 
@@ -715,6 +767,28 @@ active index under the same lock. It refuses unexpected index changes,
 invalid object IDs and any replay that could delete an indexed object.
 If an interrupted repair left its original damaged index active, recovery
 preserves all objects for a new fsck inspection. Recovery preserves the active archive format.
+
+### Maintenance and recovery
+
+`recover --restore-index` opens a candidate using its own authenticated
+storage key, validates its index, then checks every referenced descriptor,
+block, and historical segment under the writer lock. A valid active root is
+saved under `superblock.json.gz.recovery.bak` before promotion.
+
+`reachable` computes the live and historical object union. `gc` adds all
+available backup roots and stops on an unreadable index. It only deletes
+canonical unreachable objects after confirming the generation. S3 uses
+batches of up to 1,000 keys, checks individual errors, and can fall back
+to single-key deletion. `prune` recomputes references after applying the
+version and snapshot policies, then publishes via the transaction journal.
+
+`heal` validates replacement bytes against the target descriptors. A donor
+segment can supply a missing partition only when it matches the requested
+digest. The command checks the entire proposed plan before applying
+independent atomic object replacements. `replicate` plans a union, preserves
+destination-only versions, copies missing historical segments, and publishes
+a merged catalog and live index together. It rechecks the source generation
+and pending journal before commit.
 
 ### Index serialization
 
@@ -1131,6 +1205,17 @@ descriptor structure. Version 0 relies on gzip integrity for stored objects.
 Use `fsck` for physical layout checks and full metadata reconciliation. “Unreferenced” here means absent from the corresponding index
 map, which is less comprehensive than checking reachability from entries.
 
+### Logical reads
+
+`history` loads the exact path partition once per distinct digest across the
+live view and catalog. `diff` compares selected versions and can pin both
+views to one manifest. Cross-format pairs hash checked file streams, caching
+one digest per distinct blob. `export` streams checked PAX tar data to a
+private sibling file and publishes with a no-clobber hard link. Stdout is
+streamed directly. `mount` builds a read-only FUSE tree of the selected view.
+Random reads skip preceding blocks using their indexed lengths and validate
+each accessed block before exposing its bytes, including version 0 blocks.
+
 ### Archive comparison
 
 `CompareArchives` compares two physical repositories independently of key
@@ -1351,6 +1436,8 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | `cmd/backup_safety_test.go`, `internal/fs/restore_atomic_test.go`, `internal/fs/versions_test.go` | Partial backup exit codes, atomic publication, overwrite policies, failed reads, symlink containment, same-second and preserved-time changes, revision persistence and hard links. |
 | `internal/fs/restore_collision_test.go`, `cmd/restore_collision_test.go` | Exact file versus directory restore, nested collisions, symlink ancestors, and rejection before prompts or output mutation. |
 | `cmd/version_selection_test.go` | Selected-version reads, size totals, restoration/listing, symlinks, skipped paths, cancellation, input/output errors, latest flags, and pager input boundaries. |
+| `cmd/lifecycle_test.go`, `internal/fs/lifecycle_test.go` | Repository lifecycle model, stopped writer, encrypted repair, legacy fixtures, packed archives, retention, logical export and FUSE node reads. |
+| `internal/storage/capabilities_test.go` | Scoped S3 batch requests and per-object failures. |
 | `cmd/integration_test.go` | Actual executable behavior and persistence across invocations. |
 
 When adding a command, register it with Cobra and document its options and

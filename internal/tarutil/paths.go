@@ -28,7 +28,7 @@ func Path(name string, directory bool) (string, error) {
 
 func DetectPrefix(name string, directory bool) string {
 	first, _, nested := strings.Cut(name, "/")
-	if name == "." || first == "blocks" || first == "blobs" || first == "entries" || strings.HasPrefix(first, "superblock.") {
+	if name == "." || first == "index" || first == "erwtensoep.key" || first == "blocks" || first == "blobs" || first == "entries" || strings.HasPrefix(first, "superblock.") {
 		return "."
 	}
 	if directory || nested {

@@ -129,7 +129,7 @@ func Recover(options *Options, abandoned string) (count int, err error) {
 		return 0, errors.New("cannot recover in dry-run mode")
 	}
 	if abandoned != "" {
-		s3, ok := storage.S3Writer(b)
+		s3, ok := storage.Claims(b)
 		if !ok {
 			return 0, errors.New("--release-lock only applies to S3 repositories")
 		}
@@ -170,7 +170,7 @@ func Recover(options *Options, abandoned string) (count int, err error) {
 		keys = plan.Retire
 	case sb.indexID == plan.Base:
 		keys = plan.Created
-		if s3, ok := storage.S3Writer(b); ok && plan.Target == "" {
+		if s3, ok := storage.Claims(b); ok && plan.Target == "" {
 			keys, err = s3.CreatedBy(plan.ID)
 			if err != nil {
 				return 0, err

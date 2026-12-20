@@ -35,7 +35,7 @@ func (r *checkedReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func readCheckedObject(backend storage.Backend, key string, decode func(io.Reader) error) error {
+func readCheckedObject(backend storage.BlobReader, key string, decode func(io.Reader) error) error {
 	file, err := backend.GetBlob(key)
 	if err != nil {
 		return err
@@ -66,13 +66,13 @@ func readCheckedObject(backend storage.Backend, key string, decode func(io.Reade
 	return nil
 }
 
-func readCheckedBlock(backend storage.Backend, key, id string) (*Block, error) {
+func readCheckedBlock(backend storage.BlobReader, key, id string) (*Block, error) {
 	return copyCheckedBlock(backend, key, id, io.Discard)
 }
 
 // Stream at most one block into a private restore file while validating it.
 // The caller publishes the file only after all its blocks have passed.
-func copyCheckedBlock(backend storage.Backend, key, id string, dst io.Writer) (*Block, error) {
+func copyCheckedBlock(backend storage.BlobReader, key, id string, dst io.Writer) (*Block, error) {
 	block := &Block{ID: id}
 	err := readCheckedObject(backend, key, func(r io.Reader) error {
 		h := archiveformat.NewHash(archiveformat.IDVersion(id))
@@ -97,7 +97,7 @@ func copyCheckedBlock(backend storage.Backend, key, id string, dst io.Writer) (*
 
 // Validate the gzip stream and descriptor before making it available to
 // rebuild, fsck or a merge that encountered a previously staged object.
-func readDescriptor[T any](backend storage.Backend, key, id string, parse func(json.RawMessage, string) (T, error)) (T, error) {
+func readDescriptor[T any](backend storage.BlobReader, key, id string, parse func(json.RawMessage, string) (T, error)) (T, error) {
 	var value T
 	err := readCheckedObject(backend, key, func(r io.Reader) error {
 		var raw json.RawMessage

@@ -9,6 +9,10 @@ import (
 )
 
 type Options struct {
+	Mode            OpenMode
+	VerifyTransfers bool
+	CacheBytes      int64
+	repositoryFile  string
 	// Context controls the lifetime of this invocation. Nil means no cancellation.
 	Context context.Context
 	// Progress receives synchronous events. A nil reporter keeps library calls silent.

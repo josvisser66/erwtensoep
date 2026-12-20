@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"josvisser.nl/erwtensoep/internal/fs"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
@@ -48,6 +48,20 @@ func (aliases repositoryAliases) resolve(location string) (namedRepository, erro
 }
 
 type config struct {
+	CacheBytes      *int64  `json:"index-cache-bytes"`
+	Encrypt         *bool   `json:"encrypt"`
+	VerifyTransfers *bool   `json:"verify-transfers"`
+	Init            *config `json:"init"`
+	Snapshot        *config `json:"snapshot"`
+	Passwd          *config `json:"passwd"`
+	Gc              *config `json:"gc"`
+	Prune           *config `json:"prune"`
+	Heal            *config `json:"heal"`
+	Replicate       *config `json:"replicate"`
+	Diff            *config `json:"diff"`
+	History         *config `json:"history"`
+	Export          *config `json:"export"`
+	Mount           *config `json:"mount"`
 	ArchiveDir      *string `json:"archive-dir"`
 	StorageBackend  *string `json:"storage-backend"`
 	EndpointURL     *string `json:"endpoint_url"`
@@ -114,11 +128,7 @@ func loadConfig() (*config, error) {
 	if err != nil || data == nil {
 		return nil, err
 	}
-	var cfg config
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return nil, err
-	}
-	return &cfg, nil
+	return decodeConfig(data)
 }
 
 // Return the top-level aliases for lookup after flags, command defaults and
@@ -137,10 +147,20 @@ func applyConfig(cmd *cobra.Command) (repositoryAliases, error) {
 
 	// Both repositories share one unlock, even with separate buckets.
 	key := &configKey{prompt: configPasswordPrompt(cmd)}
-	section := cfg.sections()[cmd.Name()]
+	section := cfg.sections()[commandKey(cmd)]
+	// Validate the settings used by this invocation. Unrelated credentials
+	// and aliases stay lazy, including credentials in another command.
+	if section != nil {
+		allowed := configDefaults(commandKey(cmd))
+		for name := range section.values() {
+			if _, ok := allowed[name]; !ok {
+				return nil, fmt.Errorf("%s does not support %s", commandKey(cmd), name)
+			}
+		}
+	}
 	cfg.deferEncryptedCredentials("", key)
 	if section != nil {
-		section.deferEncryptedCredentials(cmd.Name(), key)
+		section.deferEncryptedCredentials(commandKey(cmd), key)
 	}
 	applyConfigSection(cmd, cfg)
 	applyConfigSection(cmd, section)
@@ -150,6 +170,7 @@ func applyConfig(cmd *cobra.Command) (repositoryAliases, error) {
 // Keep command selection and the settings inspected by config in sync.
 func (cfg *config) sections() map[string]*config {
 	return map[string]*config{
+		"init": cfg.Init, "snapshot": cfg.Snapshot, "passwd": cfg.Passwd, "gc": cfg.Gc, "prune": cfg.Prune, "heal": cfg.Heal, "replicate": cfg.Replicate, "diff": cfg.Diff, "history": cfg.History, "export": cfg.Export, "mount": cfg.Mount,
 		"merge": cfg.Merge, "merge_repo": cfg.MergeRepo, "migrate": cfg.Migrate, "ls": cfg.Ls, "cli": cfg.Cli, "mc": cfg.MC,
 		"rm": cfg.Rm, "restore": cfg.Restore, "verify": cfg.Verify,
 		"compare": cfg.Compare, "fsck": cfg.Fsck, "stats": cfg.Stats,
@@ -206,6 +227,9 @@ func (cfg *config) values() map[string]any {
 	addValue(v, "region", cfg.Region)
 	addValue(v, "change-detection", cfg.ChangeDetection)
 	addValue(v, "overwrite", cfg.Overwrite)
+	addValue(v, "index-cache-bytes", cfg.CacheBytes)
+	addValue(v, "encrypt", cfg.Encrypt)
+	addValue(v, "verify-transfers", cfg.VerifyTransfers)
 	addValue(v, "min-size", cfg.MinSize)
 	addValue(v, "max-size", cfg.MaxSize)
 	addValue(v, "dry-run", cfg.DryRun)
@@ -244,10 +268,13 @@ func ensureArchiveDir(cmd *cobra.Command, dir string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if options.ReadOnly || cmd.Name() == "fsck" || cmd.Name() == "recover" {
+	if cmd.Name() == "init" {
+		return os.MkdirAll(dir, 0700)
+	}
+	if options.ReadOnly || policyFor(cmd).mode == fs.OpenExisting || policyFor(cmd).mode == fs.OpenForRecovery {
 		return fmt.Errorf("archive directory %q does not exist", dir)
 	}
-	if options.DryRun && (cmd.Name() == "merge" || cmd.Name() == "merge_repo" || cmd.Name() == "migrate") {
+	if options.DryRun && (cmd.Name() == "merge" || cmd.Name() == "merge_repo" || cmd.Name() == "migrate" || cmd.Name() == "replicate") {
 		// Preview a new destination without prompting or creating it.
 		return nil
 	}

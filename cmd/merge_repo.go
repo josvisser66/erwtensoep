@@ -36,11 +36,10 @@ func init() {
 		Args:              cobra.ExactArgs(1),
 		PersistentPreRunE: repositorySource(&source),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			backend, err := source.Open(options.S3, tarOptions(cmd))
+			src, err := sourceOptions(cmd, source)
 			if err != nil {
-				return fmt.Errorf("source: %w", err)
+				return err
 			}
-			src := fs.Options{ArchiveDir: source.Path, StorageBackend: source.Backend, Storage: backend, ReadOnly: true, Password: repositoryPassword(cmd, true)}
 			report, err := fs.MergeRepositories(options, src, copyBlocks, nil)
 			if err != nil {
 				return err
@@ -65,6 +64,7 @@ func init() {
 	command.Flags().BoolVar(&options.DryRun, "dry-run", false, "Preview additions and transfer sizes without writing to either repository")
 	addWorkersFlag(command)
 	addEncryptionFlags(command, true)
+	command.Flags().BoolVar(&options.VerifyTransfers, "verify-transfers", false, "Validate transferred blocks at the destination before publishing (automatic with encryption)")
 	rootCmd.AddCommand(command)
 }
 

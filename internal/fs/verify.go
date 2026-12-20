@@ -79,7 +79,7 @@ func (sb *Superblock) Verify(shallow bool) error {
 			scanned++
 			return report("verify_scan", prefix, scanned, -1)
 		}
-		err := sb.storage.ListBlobs(prefix+"/", func(key string) error {
+		err := storage.StreamKeys(sb.storage, prefix+"/", func(key string) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}

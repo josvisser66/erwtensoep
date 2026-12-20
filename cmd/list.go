@@ -32,13 +32,28 @@ var lsCmd = &cobra.Command{
 		}
 		var names []string
 		matches := make(map[string]fs.Versions)
-		if err := index.List("", func(name string, versions fs.Versions) error {
+		visit := func(name string, versions fs.Versions) error {
 			if matchesAny(name, args) {
 				names = append(names, name)
 				matches[name] = versions
 			}
 			return nil
-		}); err != nil {
+		}
+		if len(args) == 1 && args[0] != "" && !strings.ContainsAny(args[0], "*?[") {
+			name := strings.TrimSuffix(filepath.ToSlash(args[0]), "/")
+			exact, err := index.Lookup(name)
+			if err != nil {
+				return err
+			}
+			if len(exact) > 0 {
+				if err := visit(name, exact); err != nil {
+					return err
+				}
+			}
+			if err := index.List(name+"/", visit); err != nil {
+				return err
+			}
+		} else if err := index.List("", visit); err != nil {
 			return err
 		}
 		v := newVersionSelector(matches, bufio.NewReader(commandInput(cmd)), cmd.OutOrStdout(), latest)
@@ -95,7 +110,7 @@ func matchesAny(path string, patterns []string) bool {
 			}
 			continue
 		}
-		if path == p || strings.HasPrefix(path, p+"/") {
+		if path == p || strings.HasPrefix(path, strings.TrimSuffix(p, "/")+"/") {
 			return true
 		}
 	}

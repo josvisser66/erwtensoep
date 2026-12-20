@@ -87,11 +87,15 @@ func init() {
 	// The repository location flag is inherited by all archive commands.
 	addArchiveDirFlag(rootCmd)
 	addBackendFlag(rootCmd)
+	rootCmd.PersistentFlags().Int64Var(&options.CacheBytes, "index-cache-bytes", 32<<20, "Bound compressed index cache per operation in bytes (-1 disables)")
 	rootCmd.PersistentFlags().StringVar(&passwordFile, "password-file", "", "Read the repository password from a file instead of a terminal")
-	rootCmd.PersistentFlags().StringVar(&options.Snapshot, "snapshot", "", "Open a named snapshot read-only (ls, restore, stats, verify, cli, mc)")
+	rootCmd.PersistentFlags().StringVar(&options.Snapshot, "snapshot", "", "Open a named snapshot read-only (ls, restore, stats, verify, cli, mc, diff, export, mount)")
 }
 
 func configureRepository(cmd *cobra.Command) error {
+	if options.CacheBytes < -1 {
+		return errors.New("index-cache-bytes must be -1 or nonnegative")
+	}
 	loc, err := storage.ParseRepositoryLocation(options.ArchiveDir, options.StorageBackend)
 	if err != nil {
 		return err
@@ -124,32 +128,35 @@ func tarOptions(cmd *cobra.Command) storage.TarOptions {
 // Reject commands that write before opening/indexing the repository or asking
 // to create it. Checks on a read-only repository never offer to apply repairs.
 func checkRepositoryAccess(cmd *cobra.Command, loc storage.RepositoryLocation) error {
+	policy := policyFor(cmd)
+	options.Mode = policy.mode
+	if loc.Backend == "memory" && policy.mode == fs.OpenExisting {
+		options.Mode = fs.OpenOrCreate
+	}
 	if cmd.Flags().Changed("snapshot") && options.Snapshot == "" {
 		return fmt.Errorf("snapshot name cannot be empty")
 	}
 	if options.Snapshot != "" {
-		switch cmd.Name() {
-		case "ls", "restore", "stats", "verify", "cli", "mc":
-			options.ReadOnly = true
-		default:
+		if !policy.historical {
 			return fmt.Errorf("%s cannot use a read-only snapshot", cmd.Name())
 		}
+		options.ReadOnly = true
 	}
 	if cmd.Parent() != nil && cmd.Parent().Name() == "snapshot" {
 		if cmd.Name() == "list" {
 			options.ReadOnly = true
 		}
-		if (options.ReadOnly || loc.Backend == "tar") && cmd.Name() != "list" {
+		if (options.ReadOnly || storage.Packed(loc.Backend)) && cmd.Name() != "list" {
 			return fmt.Errorf("snapshot %s requires write access: %w", cmd.Name(), storage.ErrReadOnly)
 		}
 	}
-	if !options.ReadOnly && loc.Backend != "tar" {
+	if !options.ReadOnly && !storage.Packed(loc.Backend) {
 		return nil
 	}
-	switch cmd.Name() {
-	case "merge", "merge_repo", "migrate", "rm", "rebuild", "recover":
+	if policy.writes {
 		return fmt.Errorf("%s requires write access: %w", cmd.Name(), storage.ErrReadOnly)
-	case "fsck":
+	}
+	if cmd.Name() == "fsck" {
 		yes, _ := cmd.Flags().GetBool("yes")
 		if yes {
 			return fmt.Errorf("fsck --yes requires write access: %w", storage.ErrReadOnly)

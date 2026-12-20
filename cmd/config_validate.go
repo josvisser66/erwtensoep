@@ -15,7 +15,7 @@ import (
 	"josvisser.nl/erwtensoep/internal/tarutil"
 )
 
-// Normal commands retain the permissive loader. Inspection also catches
+// Both command execution and inspection reject
 // typos, duplicate keys and nulls that encoding/json would silently ignore.
 func decodeConfig(data []byte) (*config, error) {
 	return decodeConfigFields(data, nil)
@@ -118,8 +118,11 @@ func (cfg *config) validateSection(command string, aliases repositoryAliases) er
 			return fmt.Errorf("repositories.%q.url: invalid repository location", name)
 		}
 	}
+	if cfg.CacheBytes != nil && *cfg.CacheBytes < -1 {
+		return errors.New("index-cache-bytes must be -1 or nonnegative")
+	}
 	if cfg.StorageBackend != nil && !storage.ValidBackend(*cfg.StorageBackend) {
-		return errors.New("storage-backend must be auto, local, tar, s3 or memory")
+		return errors.New("storage-backend must be auto, local, tar, zip, tgz, s3 or memory")
 	}
 	if cfg.ArchiveDir != nil {
 		if _, err := resolveConfigLocation(aliases, *cfg.ArchiveDir, "auto"); err != nil {

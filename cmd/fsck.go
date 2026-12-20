@@ -44,7 +44,7 @@ func runFSCK(options *fs.Options, in io.Reader, out, progressOut io.Writer, yes,
 		if err != nil {
 			return err
 		}
-		if options.ReadOnly || storage.IsReadOnly(options.Storage) || (options.Storage == nil && loc.Backend == "tar") {
+		if options.ReadOnly || storage.IsReadOnly(options.Storage) || (options.Storage == nil && storage.Packed(loc.Backend)) {
 			return fmt.Errorf("fsck --yes requires write access: %w", storage.ErrReadOnly)
 		}
 	}

@@ -85,7 +85,7 @@ func (t *tarImport) finish(members []*tarMember) (int, error) {
 			sb.addEntry(id, entry)
 		}
 	}
-	return changes, nil
+	return changes + sb.selectTarContents(members), nil
 }
 
 func (t *tarImport) addMember(member *tarMember) (int, error) {

@@ -18,7 +18,7 @@ func init() {
 	command := &cobra.Command{
 		Use:   "compare [LEFT] RIGHT",
 		Short: "Compare two repositories in both directions",
-		Long: "Compare every physical file in two directory, tar/gzip, or S3 archives.\n" +
+		Long: "Compare every physical file in two directory, tar/gzip, ZIP, or S3 archives.\n" +
 			"Report files only on either side, different contents, types or link targets,\n" +
 			"and duplicate or unsupported members. Includes blocks, blobs, entries,\n" +
 			"superblocks, backups and unindexed files, without loading a superblock.\n" +
@@ -26,7 +26,7 @@ func init() {
 			"Ignore directories, timestamps, ownership and permissions. Never extract\n" +
 			"or modify input files. Keep both inputs idle throughout the comparison.\n" +
 			"Large comparisons use temporary disk space for sorted file metadata.\n" +
-			"Use @name, a directory path, file:///dir, tar:///file, or s3://bucket/prefix on either side.\n" +
+			"Use @name, a directory path, file:///dir, tar:///file, zip:///file, tgz:///file, or s3://bucket/prefix on either side.\n" +
 			"Bare regular files are also accepted as tar inputs. Compare requires persistent storage.\n" +
 			"Supply LEFT as the first argument or use --archive-dir / -a.\n" +
 			"Global backend selection applies to LEFT. RIGHT defaults to auto detection.\n" +
@@ -129,7 +129,7 @@ func init() {
 	command.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show progress on stderr")
 	command.Flags().StringVar(&leftPrefix, "left-tar-prefix", "", "Override --tar-prefix for LEFT (use . for none)")
 	command.Flags().StringVar(&rightPrefix, "right-tar-prefix", "", "Override --tar-prefix for RIGHT (use . for none)")
-	command.Flags().StringVar(&rightBackend, "right-backend", "auto", "RIGHT storage backend (auto, local, tar, s3)")
+	command.Flags().StringVar(&rightBackend, "right-backend", "auto", "RIGHT storage backend (auto, local, tar, zip, tgz, s3)")
 	command.Flags().StringVar(&rightEndpoint, "right-endpoint-url", "", "Override the S3 server URL for RIGHT only")
 	command.Flags().StringVar(&rightRegion, "right-region", "", "Override the S3 signing region for RIGHT only")
 	rootCmd.AddCommand(command)

@@ -21,6 +21,15 @@ func (sb *Superblock) OpenRegularFile(file *RegularFile) (io.ReadCloser, error) 
 // OpenRegularFileAt starts at an uncompressed byte offset. Skip whole blocks
 // using their metadata so a backward page on S3 only reopens the needed block.
 func (sb *Superblock) OpenRegularFileAt(file *RegularFile, offset int64) (io.ReadCloser, error) {
+	return sb.openFileAt(file, offset, sb.Version == archiveformat.SegmentedVersion)
+}
+
+// OpenCheckedFileAt validates every block touched, even in version 0.
+func (sb *Superblock) OpenCheckedFileAt(file *RegularFile, offset int64) (io.ReadCloser, error) {
+	return sb.openFileAt(file, offset, true)
+}
+
+func (sb *Superblock) openFileAt(file *RegularFile, offset int64, verify bool) (io.ReadCloser, error) {
 	if err := sb.options.ctx().Err(); err != nil {
 		return nil, err
 	}
@@ -31,7 +40,7 @@ func (sb *Superblock) OpenRegularFileAt(file *RegularFile, offset int64) (io.Rea
 	if !ok {
 		return nil, fmt.Errorf("%s: blob %s: %w", file.Path, file.BlobID, os.ErrNotExist)
 	}
-	r := &fileReader{sb: sb, blocks: blob.Blocks}
+	r := &fileReader{verify: verify, sb: sb, blocks: blob.Blocks}
 	for offset > 0 {
 		if len(r.blocks) == 0 {
 			return nil, io.ErrUnexpectedEOF
@@ -54,6 +63,7 @@ func (sb *Superblock) OpenRegularFileAt(file *RegularFile, offset int64) (io.Rea
 }
 
 type fileReader struct {
+	verify  bool
 	sb      *Superblock
 	blocks  []string
 	checked bytes.Buffer // One verified version 1 block at a time.
@@ -72,7 +82,7 @@ func (r *fileReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	if r.sb.Version == archiveformat.SegmentedVersion {
+	if r.verify {
 		return r.readVerified(p)
 	}
 	for {
