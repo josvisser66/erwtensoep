@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -78,6 +79,17 @@ func (b *S3Backend) LockWriter(ctx context.Context) (*WriterLock, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	scoped := *b
+	scoped.ctx = ctx
+	b = &scoped
+	// A canceled request must still be able to check and release its own claim.
+	cleanup := func(fn func(*S3Backend) error) error {
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		clone := *b
+		clone.ctx = c
+		return fn(&clone)
+	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
@@ -85,7 +97,7 @@ func (b *S3Backend) LockWriter(ctx context.Context) (*WriterLock, error) {
 	token := hex.EncodeToString(nonce[:])
 	key := writerPrefix + token
 	unlock := func() error {
-		if err := b.DeleteBlob(key); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := cleanup(func(client *S3Backend) error { return client.DeleteBlob(key) }); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("release S3 writer %s: %w", token, err)
 		}
 		return nil
@@ -107,7 +119,12 @@ func (b *S3Backend) LockWriter(ctx context.Context) (*WriterLock, error) {
 	if err != nil {
 		return nil, errors.Join(err, unlock())
 	}
-	return &WriterLock{Check: func() error { return b.checkWriter(token) }, Release: unlock}, nil
+	return &WriterLock{Check: func() error {
+		if ctx.Err() != nil {
+			return cleanup(func(client *S3Backend) error { return client.checkWriter(token) })
+		}
+		return b.checkWriter(token)
+	}, Release: unlock}, nil
 }
 
 func (b *S3Backend) checkWriter(token string) error {

@@ -40,7 +40,7 @@ func openStoredSuperblock(b storage.Backend) (io.ReadCloser, string, error) {
 // Fingerprint the exact stored bytes, including malformed input that fsck
 // can repair. A storage failure must never become a repairable format problem.
 func (sb *Superblock) readStoredIndex(reader io.ReadCloser, key string) (*archiveformat.Index, error) {
-	source := &checkedReader{Reader: reader}
+	source := &checkedReader{Reader: storage.ContextReader{Context: sb.options.ctx(), Reader: reader}}
 	h := sha256.New()
 	input := io.TeeReader(source, h)
 	idx, err := archiveformat.DecodeIndex(input, key == "superblock.json.gz")

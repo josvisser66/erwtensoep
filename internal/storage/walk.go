@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+
 	"josvisser.nl/erwtensoep/internal/tarutil"
 )
 
@@ -43,6 +44,7 @@ type ArchiveWalker interface {
 }
 
 type ArchiveWalkOptions struct {
+	Context            context.Context
 	Backend, TarPrefix string
 	S3                 S3Options
 }
@@ -60,6 +62,12 @@ func (loc RepositoryLocation) ComparisonBackend(info os.FileInfo) string {
 // loading its superblock. Explicit file URLs select directories. Bare regular
 // files retain the comparison shorthand for plain or gzip tars of any suffix.
 func OpenArchiveWalker(location string, options ArchiveWalkOptions) (ArchiveWalker, error) {
+	if options.Context == nil {
+		options.Context = context.Background()
+	}
+	if err := options.Context.Err(); err != nil {
+		return nil, err
+	}
 	loc, err := ParseRepositoryLocation(location, options.Backend)
 	if err != nil {
 		return nil, err
@@ -72,7 +80,7 @@ func OpenArchiveWalker(location string, options ArchiveWalkOptions) (ArchiveWalk
 		if err != nil {
 			return nil, err
 		}
-		return AsReadOnly(b).(ArchiveWalker), nil
+		return AsReadOnly(WithContext(options.Context, b)).(ArchiveWalker), nil
 	}
 	name := loc.Path
 	info, err := os.Stat(name)
@@ -83,7 +91,7 @@ func OpenArchiveWalker(location string, options ArchiveWalkOptions) (ArchiveWalk
 		if !info.IsDir() {
 			return nil, fmt.Errorf("archive %q is not a directory", name)
 		}
-		return AsReadOnly(NewLocalBackend(name)).(ArchiveWalker), nil
+		return AsReadOnly(WithContext(options.Context, NewLocalBackend(name))).(ArchiveWalker), nil
 	}
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("archive %q must be a directory or a regular tar file", location)
@@ -96,7 +104,7 @@ func OpenArchiveWalker(location string, options ArchiveWalkOptions) (ArchiveWalk
 			return nil, err
 		}
 	}
-	return &tarArchiveWalker{filename: name, prefix: options.TarPrefix}, nil
+	return &tarArchiveWalker{ctx: options.Context, filename: name, prefix: options.TarPrefix}, nil
 }
 
 func (b *LocalBackend) WalkArchive(visit func(ArchiveObject) error) (string, error) {
@@ -112,6 +120,9 @@ func (b *LocalBackend) WalkArchive(visit func(ArchiveObject) error) (string, err
 		return "", fmt.Errorf("archive %q is not a directory", b.root)
 	}
 	err = filepath.WalkDir(root, func(full string, d os.DirEntry, err error) error {
+		if err := b.ctx.Err(); err != nil {
+			return err
+		}
 		if err != nil {
 			return err
 		}
@@ -146,7 +157,10 @@ func (b *LocalBackend) WalkArchive(visit func(ArchiveObject) error) (string, err
 	return "", err
 }
 
-type tarArchiveWalker struct{ filename, prefix string }
+type tarArchiveWalker struct {
+	ctx              context.Context
+	filename, prefix string
+}
 
 func (b *tarArchiveWalker) WalkArchive(visit func(ArchiveObject) error) (string, error) {
 	source, err := os.Open(b.filename)
@@ -172,7 +186,7 @@ func (b *tarArchiveWalker) WalkArchive(visit func(ArchiveObject) error) (string,
 			return "", err
 		}
 		defer gz.Close()
-		input = gz
+		input = ContextReader{b.ctx, gz}
 	}
 	prefix := b.prefix
 	if prefix != "" {
@@ -183,6 +197,9 @@ func (b *tarArchiveWalker) WalkArchive(visit func(ArchiveObject) error) (string,
 	}
 	reader := tar.NewReader(input)
 	for {
+		if err := b.ctx.Err(); err != nil {
+			return "", err
+		}
 		h, err := reader.Next()
 		if errors.Is(err, io.EOF) {
 			break
@@ -233,7 +250,7 @@ func (b *tarArchiveWalker) WalkArchive(visit func(ArchiveObject) error) (string,
 			return "", err
 		}
 	}
-	if err := tarutil.CheckPadding(input, make([]byte, 256*1024)); err != nil {
+	if err := tarutil.CheckPadding(ContextReader{b.ctx, input}, make([]byte, 256*1024)); err != nil {
 		return "", err
 	}
 	after, err := source.Stat()
@@ -259,7 +276,7 @@ func (b *S3Backend) WalkArchive(visit func(ArchiveObject) error) (string, error)
 			// Use the literal physical key, including misplaced objects. GetBlob
 			// would normalize canonical fanout keys and omit those distinctions.
 			key := b.prefix + name
-			result, err := b.client.GetObject(context.Background(), &s3.GetObjectInput{Bucket: &b.bucket, Key: &key})
+			result, err := b.client.GetObject(b.ctx, &s3.GetObjectInput{Bucket: &b.bucket, Key: &key})
 			if err != nil {
 				return nil, s3ObjectError("get", name, err)
 			}

@@ -131,6 +131,9 @@ func (sb *Superblock) checkEntryReference(entry Entry) error {
 func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
 	sb.Generation, sb.LastUpdate = index.Generation, index.LastUpdate
 	for id, raw := range index.Blocks {
+		if err := sb.options.ctx().Err(); err != nil {
+			return err
+		}
 		block, err := parseCheckedBlock(raw, id)
 		if err != nil {
 			return fmt.Errorf("block %q: %w", id, err)
@@ -138,6 +141,9 @@ func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
 		sb.Blocks[id] = block
 	}
 	for id, raw := range index.Blobs {
+		if err := sb.options.ctx().Err(); err != nil {
+			return err
+		}
 		blob, err := parseCheckedBlob(raw, id)
 		if err != nil {
 			return fmt.Errorf("blob %q: %w", id, err)
@@ -152,6 +158,9 @@ func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
 		}
 	}
 	for name, versions := range index.Entries {
+		if err := sb.options.ctx().Err(); err != nil {
+			return err
+		}
 		if len(versions) == 0 {
 			return fmt.Errorf("entry %q: empty version group", name)
 		}

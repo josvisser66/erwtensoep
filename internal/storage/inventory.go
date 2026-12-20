@@ -51,6 +51,9 @@ func (b *LocalBackend) InspectArchive() (*Inventory, error) {
 	result := &Inventory{}
 	var walk func(string, string) (bool, error)
 	walk = func(prefix, rel string) (bool, error) {
+		if err := b.ctx.Err(); err != nil {
+			return false, err
+		}
 		full := filepath.Join(b.root, rel)
 		info, err := os.Lstat(full)
 		if err != nil {
@@ -133,6 +136,9 @@ func (b *LocalBackend) PruneEmptyArchiveDirs() (int, error) {
 	// InspectArchive lists children before parents. rmdir also checks that each
 	// directory is still empty, so new objects can never be removed by the sweep.
 	for _, name := range inventory.EmptyDirs {
+		if err := b.ctx.Err(); err != nil {
+			return 0, err
+		}
 		err := syscall.Rmdir(filepath.Join(b.root, filepath.FromSlash(name)))
 		if err == nil {
 			n++

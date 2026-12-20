@@ -3,6 +3,7 @@ package fs
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"reflect"
@@ -90,6 +91,9 @@ func TestMergeTarSinglePassRollback(t *testing.T) {
 			newCheckFixture(t, opts.Storage).block("orphan")
 			before := snapshotObjects(t, opts.Storage)
 			beforeBytes := sb.bytesWritten
+			var cancel context.CancelFunc
+			opts.Context, cancel = context.WithCancel(context.Background())
+			defer cancel()
 			var writes int
 			injected := errors.New("entry write failed")
 			sb.storage = &tarWriteBackend{Backend: opts.Storage, beforeWrite: func(key string) error {
@@ -98,7 +102,7 @@ func TestMergeTarSinglePassRollback(t *testing.T) {
 					t.Fatal("wrote an index before the tar succeeded")
 				}
 				if failure == "interrupt" {
-					sb.sigReceived.Store(true)
+					cancel()
 				}
 				if failure == "entry write" && strings.HasPrefix(key, "entries/") {
 					return injected

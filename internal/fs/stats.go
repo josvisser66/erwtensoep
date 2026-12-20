@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
@@ -30,9 +31,15 @@ type dataUsage struct {
 // and compression of the remaining unique blocks. Local storage uses file sizes
 // without reading or decompressing block contents.
 func (sb *Superblock) Stats() (*ArchiveStats, error) {
+	if err := sb.options.ctx().Err(); err != nil {
+		return nil, err
+	}
 	s := &ArchiveStats{Paths: len(sb.Entries)}
 	blobs := make(map[string]*dataUsage)
 	for path, versions := range sb.Entries {
+		if err := sb.options.ctx().Err(); err != nil {
+			return nil, err
+		}
 		s.Versions += len(versions)
 		s.MaxVersions = max(s.MaxVersions, len(versions))
 		for _, version := range versions {
@@ -73,6 +80,9 @@ func (sb *Superblock) Stats() (*ArchiveStats, error) {
 
 	blocks := make(map[string]*dataUsage)
 	for blobID, blobUsage := range blobs {
+		if err := sb.options.ctx().Err(); err != nil {
+			return nil, err
+		}
 		blob := sb.Blobs[blobID]
 		var blockBytes int64
 		for _, blockID := range blob.Blocks {
@@ -95,7 +105,13 @@ func (sb *Superblock) Stats() (*ArchiveStats, error) {
 		}
 	}
 
+	var count int64
 	for blockID, usage := range blocks {
+		count++
+		sb.options.Progress.Emit(progress.Event{Operation: "stats", Phase: "stored_size", Path: blockID, Count: count, Total: int64(len(blocks))})
+		if err := sb.options.ctx().Err(); err != nil {
+			return nil, err
+		}
 		n, err := storage.BlobSize(sb.storage, blobKey(sb.blocksDir, blockID))
 		if err != nil {
 			return nil, fmt.Errorf("stats: measuring stored block %s: %w", blockID, err)

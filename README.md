@@ -30,6 +30,23 @@ symlinks in parent directories inside the output tree.
 For automated backups, check the [exit status](docs/user-manual.md#exit-status).
 A partial merge returns 2 and preserves successfully archived entries.
 
+## Progress and cancellation
+
+Use `-q` to hide progress while keeping results, warnings and errors.
+Use `--progress=json` to send one JSON event per line to standard error
+and keep the command's results on standard output.
+
+```sh
+erwtensoep -a /backup/work -q merge /data/work
+erwtensoep -a /backup/work --progress=json fsck -n 2>events.jsonl
+```
+
+Press Ctrl+C once to cancel an operation and allow cleanup. Published
+checkpoints remain available. If the command reports an unfinished
+transaction, see [recovery](#recovering-an-interrupted-write).
+The [user manual](docs/user-manual.md#progress-and-cancellation) describes
+event fields, exit status and what happens to interrupted writes.
+
 ## Check your configuration
 
 Run `erwtensoep config` to validate `~/.erwtensoep.json` and inspect the

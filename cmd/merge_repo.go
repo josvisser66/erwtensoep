@@ -3,10 +3,10 @@ package main
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
+
 	"josvisser.nl/erwtensoep/internal/fs"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
@@ -50,33 +50,7 @@ func init() {
 				return fmt.Errorf("source: %w", err)
 			}
 			src := fs.Options{ArchiveDir: source.Path, StorageBackend: source.Backend, Storage: backend, ReadOnly: true}
-			out := cmd.ErrOrStderr()
-			fmt.Fprintln(out, "Reading repository indexes and checking saved versions...")
-			action := "Merging"
-			var last time.Time
-			if options.DryRun {
-				action = "Dry run: would merge"
-				last = time.Now()
-			}
-			report, err := fs.MergeRepositories(options, src, copyBlocks, func(r fs.MergeRepoProgress) {
-				if entry := r.Entry; entry != nil {
-					if link, ok := entry.(*fs.Symlink); ok {
-						fmt.Fprintf(out, "%s %q -> %q [version %s]\n", action, link.Path, link.Target, r.VersionID)
-					} else {
-						fmt.Fprintf(out, "%s %q [%s, version %s]\n", action, entry.GetPath(),
-							mergeBytes(uint64(entry.GetFileStats().SizeBytes())), r.VersionID)
-					}
-					return
-				}
-				if time.Since(last) >= 2*time.Second {
-					if options.DryRun {
-						fmt.Fprintf(out, "Dry run: checked %s so far\n", mergeCount(r.Blocks, "block"))
-					} else {
-						fmt.Fprintf(out, "Transferred %s (%s)\n", mergeCount(r.Blocks, "block"), blockBytes(r.Bytes))
-					}
-					last = time.Now()
-				}
-			})
+			report, err := fs.MergeRepositories(options, src, copyBlocks, nil)
 			if err != nil {
 				return err
 			}

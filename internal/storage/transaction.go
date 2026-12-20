@@ -2,7 +2,6 @@ package storage
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -53,7 +52,7 @@ func (b *S3Backend) CreatedBy(id string) ([]string, error) {
 			if err != nil {
 				return err
 			}
-			out, err := b.client.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: &b.bucket, Key: &object})
+			out, err := b.client.HeadObject(b.ctx, &s3.HeadObjectInput{Bucket: &b.bucket, Key: &object})
 			if err != nil {
 				return s3ObjectError("inspect staged object", key, err)
 			}
@@ -96,7 +95,7 @@ func (b *S3Backend) PublishIndex(key string, data []byte, exists bool, etag stri
 	} else if etag != "" {
 		in.IfMatch = &etag
 	}
-	_, err = b.client.PutObject(context.Background(), in)
+	_, err = b.client.PutObject(b.ctx, in)
 	var response *smithyhttp.ResponseError
 	if errors.As(err, &response) {
 		switch response.HTTPStatusCode() {

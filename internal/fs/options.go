@@ -1,12 +1,18 @@
 package fs
 
 import (
+	"context"
 	"fmt"
 
+	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
 type Options struct {
+	// Context controls the lifetime of this invocation. Nil means no cancellation.
+	Context context.Context
+	// Progress receives synchronous events. A nil reporter keeps library calls silent.
+	Progress progress.Reporter
 	// ArchiveDir accepts a repository URL or a bare filesystem path.
 	ArchiveDir               string
 	StorageBackend           string
@@ -20,8 +26,6 @@ type Options struct {
 	SinglePass               bool // Stage blocks while reading explicit tar merge sources.
 	ReadOnly                 bool
 	TarPrefix                string
-	// QuietIndex suppresses index progress messages while a TUI owns the terminal.
-	QuietIndex bool
 	// Storage optionally supplies an already-open backend.
 	Storage storage.Backend
 
@@ -44,4 +48,11 @@ func ValidateOverwrite(policy string) error {
 		return nil
 	}
 	return fmt.Errorf("invalid overwrite policy %q (use replace, skip or error)", policy)
+}
+
+func (o *Options) ctx() context.Context {
+	if o == nil || o.Context == nil {
+		return context.Background()
+	}
+	return o.Context
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/dustin/go-humanize"
@@ -15,6 +17,7 @@ import (
 	"github.com/rivo/tview"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+
 	"josvisser.nl/erwtensoep/internal/fs"
 )
 
@@ -35,13 +38,21 @@ var mcCmd = &cobra.Command{
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		opts := options
-		opts.QuietIndex = true
+		opts.Progress = nil
 		sb, err := fs.GetSuperblock(&opts)
 		if err != nil {
 			return err
 		}
 		m := newMC(sb, &opts)
+		if normalProgress() {
+			opts.Progress = m.editProgress
+		}
 		defer m.closeViewer()
+		stop := context.AfterFunc(cmd.Context(), m.app.Stop)
+		defer stop()
+		if err := cmd.Context().Err(); err != nil {
+			return err
+		}
 		err = m.app.Run()
 		return errors.Join(err, m.fatal)
 	},
@@ -119,16 +130,17 @@ func (p *mcPane) open(dir *archiveNode, row int) {
 }
 
 type mcBrowser struct {
-	app     *tview.Application
-	sb      *fs.Superblock
-	options *fs.Options
-	nodes   map[string]*archiveNode
-	browser *tview.Flex
-	status  *tview.TextView
-	panes   [2]mcPane
-	active  int
-	viewer  io.Closer
-	fatal   error
+	lastProgress time.Time
+	app          *tview.Application
+	sb           *fs.Superblock
+	options      *fs.Options
+	nodes        map[string]*archiveNode
+	browser      *tview.Flex
+	status       *tview.TextView
+	panes        [2]mcPane
+	active       int
+	viewer       io.Closer
+	fatal        error
 }
 
 func newMC(sb *fs.Superblock, opts *fs.Options) *mcBrowser {

@@ -1,7 +1,6 @@
 package fs
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,6 +10,7 @@ import (
 	"strings"
 
 	"josvisser.nl/erwtensoep/internal/archiveformat"
+	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
@@ -70,6 +70,9 @@ func (sb *Superblock) MovePath(source, dest string, directory bool) (result erro
 	newRecords := make(map[string]Entry)
 	var oldIDs []string
 	for _, name := range names {
+		if err := sb.options.ctx().Err(); err != nil {
+			return err
+		}
 		target := dest + strings.TrimPrefix(name, source)
 		versions := make(Versions, len(sb.Entries[name]))
 		for id, original := range sb.Entries[name] {
@@ -104,12 +107,18 @@ func (sb *Superblock) MovePath(source, dest string, directory bool) (result erro
 		return nil
 	}
 
-	tx, err := sb.beginTransaction(context.Background())
+	tx, err := sb.beginTransaction(sb.options.ctx())
 	if err != nil {
 		return err
 	}
 	defer func() { result = tx.finish(result) }()
+	var count int64
 	for id, entry := range newRecords {
+		count++
+		sb.options.Progress.Emit(progress.Event{Operation: "move", Phase: "move", Path: entry.GetPath(), Count: count, Total: int64(len(newRecords))})
+		if err := tx.ctx.Err(); err != nil {
+			return err
+		}
 		// Do not overwrite an unindexed object or take ownership of it.
 		key := blobKey(sb.entriesDir, id)
 		_, err := storage.BlobSize(sb.storage, key)

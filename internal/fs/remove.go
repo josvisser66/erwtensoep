@@ -1,7 +1,6 @@
 package fs
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -58,6 +57,9 @@ func (sb *Superblock) removeVersions(selected map[string][]string) (int, int, er
 	var garbage []string
 	pathsRemoved, versionsRemoved := 0, 0
 	for name, ids := range selected {
+		if err := sb.options.ctx().Err(); err != nil {
+			return 0, 0, err
+		}
 		// Clone the nested map too: a failed index write must leave every
 		// version in the live index intact, not just restore the outer map.
 		versions := maps.Clone(entries[name])
@@ -89,6 +91,9 @@ func (sb *Superblock) removeVersions(selected map[string][]string) (int, int, er
 	blockRefs := make(map[string]bool)
 	entryRefs := make(map[string]bool)
 	for _, versions := range entries {
+		if err := sb.options.ctx().Err(); err != nil {
+			return 0, 0, err
+		}
 		for id, v := range versions {
 			entryRefs[blobKey(sb.entriesDir, id)] = true
 			if rf, ok := v.(*RegularFile); ok {
@@ -123,7 +128,7 @@ func (sb *Superblock) removeVersions(selected map[string][]string) (int, int, er
 		}
 	}
 
-	tx, err := sb.beginTransaction(context.Background())
+	tx, err := sb.beginTransaction(sb.options.ctx())
 	if err != nil {
 		return 0, 0, err
 	}

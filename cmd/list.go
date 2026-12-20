@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
 	"josvisser.nl/erwtensoep/internal/fs"
 )
 
@@ -29,7 +30,7 @@ var lsCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		v := newVersionSelector(sb, bufio.NewReader(cmd.InOrStdin()), cmd.OutOrStdout(), latest)
+		v := newVersionSelector(sb, bufio.NewReader(commandInput(cmd)), cmd.OutOrStdout(), latest)
 		var names []string
 		for name := range sb.Entries {
 			if matchesAny(name, args) {

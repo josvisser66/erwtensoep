@@ -8,6 +8,8 @@ import (
 	"maps"
 	"os"
 	"strings"
+
+	"josvisser.nl/erwtensoep/internal/progress"
 )
 
 // Candidate blocks are streamed to their normal keys. Blob and entry
@@ -36,7 +38,7 @@ func (sb *Superblock) mergeTarSinglePass(input io.Reader, compressed bool) (chan
 func (t *tarImport) readFile(file *RegularFile, data io.Reader) error {
 	// A later hard link can need this exact payload even if the path is
 	// excluded, or matches the metadata of a version already in the index.
-	fmt.Print("Staging ")
+	t.dst.mergeEvent(progress.Event{Phase: "stage", Path: file.Path})
 	blob, err := file.readBlob(t.dst, data, t.storeBlock)
 	if err != nil {
 		return err
@@ -73,8 +75,8 @@ func (t *tarImport) finish(members []*tarMember) (int, error) {
 	changes := 0
 	for _, links := range []bool{false, true} {
 		for _, member := range members {
-			if sb.sigReceived.Load() {
-				return 0, ErrInterrupted
+			if err := sb.options.ctx().Err(); err != nil {
+				return 0, err
 			}
 			if !member.include || (member.header.Typeflag == tar.TypeLink) != links {
 				continue
@@ -89,8 +91,8 @@ func (t *tarImport) finish(members []*tarMember) (int, error) {
 	if err := t.discardUnusedBlocks(); err != nil {
 		return 0, err
 	}
-	if sb.sigReceived.Load() {
-		return 0, ErrInterrupted
+	if err := sb.options.ctx().Err(); err != nil {
+		return 0, err
 	}
 
 	// Make this source eligible for publication only after validation.
@@ -125,7 +127,7 @@ func (t *tarImport) addMember(member *tarMember) (int, error) {
 	case h.Typeflag == tar.TypeDir:
 		return 0, nil
 	default:
-		fmt.Fprintf(os.Stderr, "WARNING: skipping unsupported tar member %q (type %q).\n", h.Name, h.Typeflag)
+		t.dst.mergeEvent(progress.Event{Phase: "unsupported_member", Level: "warning", Path: h.Name, Detail: string(h.Typeflag)})
 		return 0, nil
 	}
 
@@ -142,12 +144,12 @@ func (t *tarImport) addMember(member *tarMember) (int, error) {
 			return 0, err
 		}
 		if member.target != nil {
-			fmt.Printf("%q -> %q (tar hard link)\n", name, member.target.name)
+			t.dst.mergeEvent(progress.Event{Phase: "hardlink", Path: name, Target: member.target.name})
 		} else {
-			fmt.Printf("Adding %q [version %s]\n", name, id)
+			t.dst.mergeEvent(progress.Event{Phase: "add", Path: name, Version: id})
 		}
 	} else {
-		fmt.Printf("%s -> %s\n", name, h.Linkname)
+		t.dst.mergeEvent(progress.Event{Phase: "symlink", Path: name, Target: h.Linkname})
 	}
 	if err := t.stageDescriptor(t.dst.entriesDir, id, entry); err != nil {
 		return 0, err

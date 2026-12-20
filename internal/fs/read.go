@@ -18,6 +18,9 @@ func (sb *Superblock) OpenRegularFile(file *RegularFile) (io.ReadCloser, error) 
 // OpenRegularFileAt starts at an uncompressed byte offset. Skip whole blocks
 // using their metadata so a backward page on S3 only reopens the needed block.
 func (sb *Superblock) OpenRegularFileAt(file *RegularFile, offset int64) (io.ReadCloser, error) {
+	if err := sb.options.ctx().Err(); err != nil {
+		return nil, err
+	}
 	if offset < 0 {
 		return nil, fmt.Errorf("%s: negative offset", file.Path)
 	}
@@ -58,6 +61,9 @@ type fileReader struct {
 func (r *fileReader) Read(p []byte) (int, error) {
 	if r.closed {
 		return 0, os.ErrClosed
+	}
+	if err := r.sb.options.ctx().Err(); err != nil {
+		return 0, err
 	}
 	if len(p) == 0 {
 		return 0, nil

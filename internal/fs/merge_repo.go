@@ -2,10 +2,10 @@ package fs
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"slices"
 
+	p "josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
@@ -72,11 +72,17 @@ func (m *repoMerge) plan() error {
 	m.blobs = make(map[string]*Blob)
 	known := make(map[string]Entry)
 	for _, versions := range m.dst.Entries {
+		if err := m.dst.options.ctx().Err(); err != nil {
+			return err
+		}
 		for id, value := range versions {
 			known[id] = value
 		}
 	}
 	for name, versions := range m.src.Entries {
+		if err := m.dst.options.ctx().Err(); err != nil {
+			return err
+		}
 		for id, entry := range versions {
 			if old := known[id]; old != nil {
 				if !sameRepoVersion(old, entry) {
@@ -99,6 +105,9 @@ func (m *repoMerge) plan() error {
 			}
 			m.blobs[blob.ID] = blob
 			for _, blockID := range blob.Blocks {
+				if err := m.dst.options.ctx().Err(); err != nil {
+					return err
+				}
 				block := m.src.Blocks[blockID]
 				if old := m.dst.Blocks[blockID]; old != nil && old.Size != block.Size {
 					return fmt.Errorf("conflicting block %s for %q", blockID, name)
@@ -118,6 +127,9 @@ func (m *repoMerge) plan() error {
 
 func (m *repoMerge) stageBlob(blob *Blob, copier *storage.BlockCopier, report *MergeRepoReport, progress func(MergeRepoProgress)) error {
 	for _, id := range blob.Blocks {
+		if err := m.dst.options.ctx().Err(); err != nil {
+			return err
+		}
 		// The destination index also tracks blocks staged earlier in this
 		// invocation, including repeated blocks in the same file.
 		if m.dst.Blocks[id] != nil {
@@ -160,6 +172,7 @@ func (m *repoMerge) stageBlob(blob *Blob, copier *storage.BlockCopier, report *M
 			}
 			report.Blocks++
 			report.Bytes += uint64(block.Size)
+			m.dst.options.Progress.Emit(report.event("transfer", m.dst.options.DryRun))
 			if progress != nil {
 				progress(MergeRepoProgress{MergeRepoReport: *report})
 			}
@@ -184,6 +197,13 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 	if storage.IsReadOnly(destination.Storage) {
 		return report, storage.ErrReadOnly
 	}
+	if destination.Context != nil {
+		source.Context = destination.Context
+	}
+	destination.Progress.Emit(p.Event{Operation: "merge_repo", Phase: "plan", DryRun: destination.DryRun})
+	if source.Progress == nil {
+		source.Progress = destination.Progress
+	}
 	source.ReadOnly = true
 	if err := ensureStorage(&source); err != nil {
 		return report, fmt.Errorf("source: %w", err)
@@ -197,10 +217,17 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 	if err != nil {
 		return report, fmt.Errorf("destination: %w", err)
 	}
-	if err := m.plan(); err != nil || len(m.entries) == 0 {
+	if err := m.plan(); err != nil {
 		return report, err
 	}
-	tx, err := m.dst.beginTransaction(context.Background())
+	if err := destination.ctx().Err(); err != nil {
+		return report, err
+	}
+	if len(m.entries) == 0 {
+		destination.Progress.Emit(report.event("complete", destination.DryRun))
+		return report, nil
+	}
+	tx, err := m.dst.beginTransaction(m.dst.options.ctx())
 	if err != nil {
 		return report, err
 	}
@@ -210,8 +237,17 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 	copier := storage.NewBlockCopier(m.dst.storage, m.src.storage, copyBlocks)
 	for _, version := range m.entries {
 		id, entry := version.id, version.entry
+		event := report.event("version", destination.DryRun)
+		event.Path, event.Version, event.Total = entry.GetPath(), id, entry.GetFileStats().SizeBytes()
+		if link, ok := entry.(*Symlink); ok {
+			event.Target = link.Target
+		}
+		destination.Progress.Emit(event)
 		if progress != nil {
 			progress(MergeRepoProgress{MergeRepoReport: report, Entry: entry, VersionID: id})
+		}
+		if err := destination.ctx().Err(); err != nil {
+			return report, err
 		}
 		if file, ok := entry.(*RegularFile); ok {
 			if blob := m.blobs[file.BlobID]; blob != nil {
@@ -227,5 +263,16 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 		m.dst.addEntry(id, entry)
 		report.Entries++
 	}
-	return report, tx.commit()
+	if err := destination.ctx().Err(); err != nil {
+		return report, err
+	}
+	if err := tx.commit(); err != nil {
+		return report, err
+	}
+	destination.Progress.Emit(report.event("complete", destination.DryRun))
+	return report, nil
+}
+
+func (r MergeRepoReport) event(phase string, dry bool) p.Event {
+	return p.Event{Operation: "merge_repo", Phase: phase, DryRun: dry, Entries: uint64(r.Entries), Blobs: uint64(r.Blobs), Blocks: uint64(r.Blocks), Bytes: r.Bytes}
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
 	"josvisser.nl/erwtensoep/internal/fs"
 )
 
@@ -44,7 +45,7 @@ var removeCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		reader := bufio.NewReader(cmd.InOrStdin())
+		reader := bufio.NewReader(commandInput(cmd))
 		choices, err := selectRemovalVersions(sb, targets, reader, out, allVersions, false)
 		if err != nil {
 			return err

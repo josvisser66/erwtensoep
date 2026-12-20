@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -13,12 +14,13 @@ import (
 )
 
 type LocalBackend struct {
+	ctx  context.Context
 	root string
 }
 
 // NewLocalBackend returns a filesystem-backed storage implementation.
 func NewLocalBackend(root string) *LocalBackend {
-	return &LocalBackend{root: filepath.Clean(root)}
+	return &LocalBackend{ctx: context.Background(), root: filepath.Clean(root)}
 }
 
 func (b *LocalBackend) GetBlob(key string) (io.ReadCloser, error) {
@@ -183,6 +185,9 @@ func (b *LocalBackend) ListBlobs(prefix string, fn func(key string) error) error
 	if isFanoutPrefix(normalizedPrefix) {
 		var keys []string
 		err := filepath.WalkDir(fullPrefix, func(path string, d os.DirEntry, err error) error {
+			if err := b.ctx.Err(); err != nil {
+				return err
+			}
 			if err != nil {
 				return err
 			}
@@ -205,6 +210,9 @@ func (b *LocalBackend) ListBlobs(prefix string, fn func(key string) error) error
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
+			if err := b.ctx.Err(); err != nil {
+				return err
+			}
 			if err := fn(key); err != nil {
 				return err
 			}
@@ -214,6 +222,9 @@ func (b *LocalBackend) ListBlobs(prefix string, fn func(key string) error) error
 
 	var keys []string
 	err = filepath.WalkDir(fullPrefix, func(path string, d os.DirEntry, err error) error {
+		if err := b.ctx.Err(); err != nil {
+			return err
+		}
 		if err != nil {
 			return err
 		}
@@ -232,6 +243,9 @@ func (b *LocalBackend) ListBlobs(prefix string, fn func(key string) error) error
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
+		if err := b.ctx.Err(); err != nil {
+			return err
+		}
 		if strings.HasPrefix(key, normalizedPrefix) {
 			if err := fn(key); err != nil {
 				return err

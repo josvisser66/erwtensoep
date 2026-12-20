@@ -1,16 +1,19 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"strings"
-	"time"
+	"os/signal"
+	"syscall"
 
-	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
 	"josvisser.nl/erwtensoep/internal/fs"
+	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
@@ -104,20 +107,7 @@ func configureRepository(cmd *cobra.Command) error {
 }
 
 func tarOptions(cmd *cobra.Command) storage.TarOptions {
-	var lastUpdate time.Time
-	return storage.TarOptions{
-		Prefix: options.TarPrefix,
-		Progress: func(paths, bytes int64) {
-			if paths == 0 {
-				fmt.Fprintln(cmd.ErrOrStderr(), "Indexing tar...")
-				lastUpdate = time.Now()
-			} else if time.Since(lastUpdate) >= 2*time.Second {
-				size := strings.TrimSpace(strings.TrimSuffix(humanize.IBytes(uint64(bytes)), "B"))
-				fmt.Fprintf(cmd.ErrOrStderr(), "Indexing tar: %s paths, %s file bytes\n", humanize.Comma(paths), size)
-				lastUpdate = time.Now()
-			}
-		},
-	}
+	return storage.TarOptions{Prefix: options.TarPrefix, Context: cmd.Context(), Events: options.Progress}
 }
 
 // Reject commands that write before opening/indexing the repository or asking
@@ -150,10 +140,11 @@ func exitCode(err error) int {
 	switch {
 	case err == nil:
 		return 0
+	case errors.Is(err, context.Canceled):
+		return 130
 	case errors.Is(err, errSaveFailed):
 		return 1
-	case errors.Is(err, fs.ErrInterrupted):
-		return 130
+
 	case errors.Is(err, errPartial):
 		return 2
 	case errors.Is(err, errArchivesDiffer), errors.Is(err, errFSCKUnrepaired), errors.Is(err, fs.ErrVerification):
@@ -164,8 +155,26 @@ func exitCode(err error) int {
 }
 
 func main() {
-	// Execute the CLI root command.
-	if err := rootCmd.Execute(); err != nil {
-		os.Exit(exitCode(err))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// Restore the default signal behavior after the first interrupt so a
+	// second interrupt can stop a blocked prompt or unresponsive device.
+	defer stop()
+	context.AfterFunc(ctx, stop)
+	rootCmd.SilenceErrors = true
+	cmd, err := rootCmd.ExecuteContextC(ctx)
+	if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
+		err = errors.Join(ctx.Err(), err)
 	}
+	if err == nil {
+		if progressMode == "json" {
+			options.Progress.Emit(progress.Event{Operation: cmd.Name(), Phase: "finished"})
+		}
+		return
+	}
+	if progressMode == "json" {
+		_ = json.NewEncoder(cmd.ErrOrStderr()).Encode(progress.Event{Operation: cmd.Name(), Phase: "error", Level: "error", Detail: err.Error()})
+	} else {
+		fmt.Fprintln(cmd.ErrOrStderr(), "Error:", err)
+	}
+	os.Exit(exitCode(err))
 }

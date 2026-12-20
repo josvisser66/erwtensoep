@@ -3,17 +3,15 @@ package fs
 import (
 	"bytes"
 	"compress/gzip"
-	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync/atomic"
 	"time"
 
 	"josvisser.nl/erwtensoep/internal/archiveformat"
+	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
-	"josvisser.nl/erwtensoep/internal/utils"
 )
 
 type Entry interface {
@@ -46,12 +44,10 @@ type Superblock struct {
 
 	bytesWritten      uint64
 	totalBytesWritten uint64
-
-	sigReceived *atomic.Bool
 }
 
 func (sb *Superblock) Write() error {
-	tx, err := sb.beginTransaction(context.Background())
+	tx, err := sb.beginTransaction(sb.options.ctx())
 	if err != nil {
 		return err
 	}
@@ -81,19 +77,19 @@ func (sb *Superblock) maybeWrite() error {
 
 func newSuperblock(options *Options) *Superblock {
 	return &Superblock{
-		options:     options,
-		sigReceived: new(atomic.Bool),
-		Version:     archiveformat.Version,
-		Generation:  0,
-		Entries:     make(map[string]Versions),
-		Blobs:       make(map[string]*Blob),
-		Blocks:      make(map[string]*Block),
-		LastUpdate:  time.Time{},
-		storage:     options.Storage,
-		sbFile:      "superblock.json.gz",
-		blocksDir:   "blocks",
-		entriesDir:  "entries",
-		blobsDir:    "blobs",
+		options: options,
+
+		Version:    archiveformat.Version,
+		Generation: 0,
+		Entries:    make(map[string]Versions),
+		Blobs:      make(map[string]*Blob),
+		Blocks:     make(map[string]*Block),
+		LastUpdate: time.Time{},
+		storage:    options.Storage,
+		sbFile:     "superblock.json.gz",
+		blocksDir:  "blocks",
+		entriesDir: "entries",
+		blobsDir:   "blobs",
 	}
 }
 
@@ -102,9 +98,7 @@ func GetSuperblock(options *Options) (*Superblock, error) {
 		return nil, errors.New("archive-dir is required")
 	}
 
-	if !options.QuietIndex {
-		defer utils.NewStopwatch("Reading the superblock").Stop()
-	}
+	defer options.Progress.Measure("index", "read_index", options.ArchiveDir)()
 
 	if err := ensureStorage(options); err != nil {
 		return nil, err
@@ -113,8 +107,8 @@ func GetSuperblock(options *Options) (*Superblock, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !sb.readFromDisk && !options.QuietIndex {
-		fmt.Println("Creating new super block in", options.ArchiveDir)
+	if !sb.readFromDisk {
+		options.Progress.Emit(progress.Event{Operation: "index", Phase: "new_index", Path: options.ArchiveDir})
 	}
 	return sb, nil
 }

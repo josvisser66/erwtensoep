@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"golang.org/x/term"
+
 	"josvisser.nl/erwtensoep/internal/fs"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
@@ -29,7 +30,9 @@ var cliCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return newArchiveShell(sb, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()).run()
+		shell := newArchiveShell(sb, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+		shell.in = bufio.NewReader(commandInput(cmd))
+		return shell.run()
 	},
 }
 

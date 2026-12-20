@@ -5,10 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"strings"
-	"sync/atomic"
-	"time"
+
+	"josvisser.nl/erwtensoep/internal/progress"
+	"josvisser.nl/erwtensoep/internal/storage"
 )
 
 var ErrVerification = errors.New("verify failed")
@@ -17,10 +16,17 @@ var ErrVerification = errors.New("verify failed")
 // It runs in two phases: scan stored blobs (optional decompression) and then
 // compare the stored sets with the superblock references.
 func (sb *Superblock) Verify(shallow bool) error {
+	ctx := sb.options.ctx()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	report := func(phase, section string, count, total int64) error {
+		sb.options.Progress.Emit(progress.Event{Operation: "verify", Phase: phase, Section: section, Count: count, Total: total})
+		return ctx.Err()
+	}
 	type verifyIssue struct {
 		key     string
 		prefix  string
-		id      string
 		detail  string
 		matches []string
 	}
@@ -35,6 +41,9 @@ func (sb *Superblock) Verify(shallow bool) error {
 	blockRefs := make(map[string][]string)
 	blobRefs := make(map[string][]string)
 	for path, versions := range sb.Entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		for _, v := range versions {
 			if rf, ok := v.(*RegularFile); ok {
 				blobRefs[rf.BlobID] = append(blobRefs[rf.BlobID], path)
@@ -42,6 +51,9 @@ func (sb *Superblock) Verify(shallow bool) error {
 		}
 	}
 	for blobID, blob := range sb.Blobs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		for _, blockID := range blob.Blocks {
 			blockRefs[blockID] = append(blockRefs[blockID], blobRefs[blobID]...)
 		}
@@ -61,7 +73,6 @@ func (sb *Superblock) Verify(shallow bool) error {
 		*dst = append(*dst, verifyIssue{
 			key:     key,
 			prefix:  prefix,
-			id:      id,
 			detail:  detail,
 			matches: matches,
 		})
@@ -70,54 +81,31 @@ func (sb *Superblock) Verify(shallow bool) error {
 	// verifyStored scans stored blobs under a prefix and records their IDs.
 	// When shallow is false, it also fully decompresses each blob to detect corruption.
 	verifyStored := func(prefix string, stored map[string]struct{}) error {
-		var scanned uint64
-		done := make(chan struct{})
-		fmt.Fprintf(os.Stderr, "\rVerify scan (%s): 0", prefix)
-		go func() {
-			ticker := time.NewTicker(5 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ticker.C:
-					fmt.Fprintf(os.Stderr, "\rVerify scan (%s): %d", prefix, atomic.LoadUint64(&scanned))
-				case <-done:
-					return
-				}
-			}
-		}()
-
+		var scanned int64
+		if err := report("verify_scan", prefix, 0, -1); err != nil {
+			return err
+		}
 		err := sb.storage.ListBlobs(prefix+"/", func(key string) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			id := key[len(prefix)+1:]
 			stored[id] = struct{}{}
-
 			if !shallow {
-				// Read and decompress to verify blob integrity.
-				rdr, err := sb.storage.GetBlob(key)
-				if err != nil {
-					addIssue(&corrupt, prefix, id, err.Error())
-					atomic.AddUint64(&scanned, 1)
-					return nil
-				}
-				gzr, err := gzip.NewReader(rdr)
-				if err != nil {
-					_ = rdr.Close()
-					addIssue(&corrupt, prefix, id, err.Error())
-					atomic.AddUint64(&scanned, 1)
-					return nil
-				}
-				if _, err := io.Copy(io.Discard, gzr); err != nil {
+				if err := sb.verifyObject(key); err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
 					addIssue(&corrupt, prefix, id, err.Error())
 				}
-				_ = gzr.Close()
-				_ = rdr.Close()
 			}
-			atomic.AddUint64(&scanned, 1)
-			return nil
+			scanned++
+			return report("verify_scan", prefix, scanned, -1)
 		})
-
-		close(done)
-		fmt.Fprintf(os.Stderr, "\rVerify scan (%s): %d\n", prefix, atomic.LoadUint64(&scanned))
-		return err
+		if err != nil {
+			return err
+		}
+		return report("verify_scan", prefix, scanned, scanned)
 	}
 
 	storedBlocks := make(map[string]struct{})
@@ -133,121 +121,81 @@ func (sb *Superblock) Verify(shallow bool) error {
 		return err
 	}
 
-	var total uint64
-	var checked uint64
-	progressDone := make(chan struct{})
-	// Progress for reference checks against the superblock.
-	printProgress := func(d, total uint64) {
-		if total == 0 {
-			fmt.Fprint(os.Stderr, "\rVerify references: 100.0% (0/0)")
-			return
-		}
-		fmt.Fprintf(os.Stderr, "\rVerify references: %.1f%% (%d/%d)", float64(d)/float64(total)*100, d, total)
-	}
-	printProgress(atomic.LoadUint64(&checked), atomic.LoadUint64(&total))
-	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				printProgress(atomic.LoadUint64(&checked), atomic.LoadUint64(&total))
-			case <-progressDone:
-				return
-			}
-		}
-	}()
-
 	blockIDs := make([]string, 0, len(sb.Blocks))
 	for id := range sb.Blocks {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		blockIDs = append(blockIDs, id)
 	}
 	blobIDs := make([]string, 0, len(sb.Blobs))
 	for id := range sb.Blobs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		blobIDs = append(blobIDs, id)
 	}
 	entryIDs := make([]string, 0, len(sb.Entries))
 	for _, versions := range sb.Entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		for id := range versions {
 			entryIDs = append(entryIDs, id)
 		}
 	}
-	atomic.StoreUint64(&total, uint64(len(blockIDs)+len(blobIDs)+len(entryIDs)))
-
-	// checkRefs records missing blobs referenced by the superblock.
-	checkRefs := func(prefix string, ids []string, stored map[string]struct{}) {
-		for _, id := range ids {
-			if _, ok := stored[id]; !ok {
-				addIssue(&missing, prefix, id, "missing")
-			}
-			atomic.AddUint64(&checked, 1)
-		}
+	total := int64(len(blockIDs) + len(blobIDs) + len(entryIDs))
+	var checked int64
+	if err := report("references", "", 0, total); err != nil {
+		return err
 	}
-
-	checkRefs("blocks", blockIDs, storedBlocks)
-	checkRefs("blobs", blobIDs, storedBlobs)
-	checkRefs("entries", entryIDs, storedEntries)
-
-	referencedEntries := make(map[string]struct{}, len(entryIDs))
+	entries := make(map[string]struct{}, len(entryIDs))
 	for _, id := range entryIDs {
-		referencedEntries[id] = struct{}{}
+		entries[id] = struct{}{}
 	}
-
-	// Orphan scan checks stored blobs that are not referenced by the superblock.
-	var orphanTotal uint64
-	orphanTotal += uint64(len(storedBlocks))
-	orphanTotal += uint64(len(storedBlobs))
-	orphanTotal += uint64(len(storedEntries))
-	var orphanChecked uint64
-	orphanDone := make(chan struct{})
-	printOrphanProgress := func(d, total uint64) {
-		if total == 0 {
-			fmt.Fprint(os.Stderr, "\rVerify orphans: 100.0% (0/0)")
-			return
-		}
-		fmt.Fprintf(os.Stderr, "\rVerify orphans: %.1f%% (%d/%d)", float64(d)/float64(total)*100, d, total)
+	sections := []struct {
+		prefix string
+		ids    []string
+		stored map[string]struct{}
+	}{
+		{"blocks", blockIDs, storedBlocks}, {"blobs", blobIDs, storedBlobs}, {"entries", entryIDs, storedEntries},
 	}
-	printOrphanProgress(atomic.LoadUint64(&orphanChecked), orphanTotal)
-	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				printOrphanProgress(atomic.LoadUint64(&orphanChecked), orphanTotal)
-			case <-orphanDone:
-				return
+	for _, section := range sections {
+		for _, id := range section.ids {
+			if _, ok := section.stored[id]; !ok {
+				addIssue(&missing, section.prefix, id, "missing")
+			}
+			checked++
+			if err := report("references", section.prefix, checked, total); err != nil {
+				return err
 			}
 		}
-	}()
-
-	for id := range storedBlocks {
-		if _, ok := sb.Blocks[id]; !ok {
-			orphans = append(orphans, blobKey("blocks", id))
-		}
-		atomic.AddUint64(&orphanChecked, 1)
 	}
-	for id := range storedBlobs {
-		if _, ok := sb.Blobs[id]; !ok {
-			orphans = append(orphans, blobKey("blobs", id))
-		}
-		atomic.AddUint64(&orphanChecked, 1)
+	total = int64(len(storedBlocks) + len(storedBlobs) + len(storedEntries))
+	checked = 0
+	if err := report("orphans", "", 0, total); err != nil {
+		return err
 	}
-	for id := range storedEntries {
-		if _, ok := referencedEntries[id]; !ok {
-			orphans = append(orphans, blobKey("entries", id))
+	for _, section := range sections {
+		for id := range section.stored {
+			var indexed bool
+			switch section.prefix {
+			case "blocks":
+				_, indexed = sb.Blocks[id]
+			case "blobs":
+				_, indexed = sb.Blobs[id]
+			case "entries":
+				_, indexed = entries[id]
+			}
+			if !indexed {
+				orphans = append(orphans, blobKey(section.prefix, id))
+			}
+			checked++
+			if err := report("orphans", section.prefix, checked, total); err != nil {
+				return err
+			}
 		}
-		atomic.AddUint64(&orphanChecked, 1)
 	}
-
-	close(orphanDone)
-	printOrphanProgress(atomic.LoadUint64(&orphanChecked), orphanTotal)
-	fmt.Fprintln(os.Stderr)
-
-	close(progressDone)
-	printProgress(atomic.LoadUint64(&checked), atomic.LoadUint64(&total))
-	fmt.Fprintln(os.Stderr)
-
 	if len(missing) == 0 && len(orphans) == 0 && len(corrupt) == 0 {
 		return nil
 	}
@@ -262,20 +210,30 @@ func (sb *Superblock) Verify(shallow bool) error {
 	if len(corrupt) > 0 {
 		msg += fmt.Sprintf(": %d corrupt", len(corrupt))
 	}
-	for _, issue := range missing {
-		fmt.Fprintf(os.Stderr, "Missing %s: %s\n", issue.prefix, issue.key)
-		if len(issue.matches) > 0 {
-			fmt.Fprintf(os.Stderr, "  Referenced by: %s\n", strings.Join(issue.matches, ", "))
-		}
-	}
-	for _, issue := range corrupt {
-		fmt.Fprintf(os.Stderr, "Corrupt %s: %s (%s)\n", issue.prefix, issue.key, issue.detail)
-		if len(issue.matches) > 0 {
-			fmt.Fprintf(os.Stderr, "  Referenced by: %s\n", strings.Join(issue.matches, ", "))
+	for _, group := range []struct {
+		phase  string
+		issues []verifyIssue
+	}{{"missing", missing}, {"corrupt", corrupt}} {
+		for _, issue := range group.issues {
+			sb.options.Progress.Emit(progress.Event{Operation: "verify", Phase: group.phase, Level: "error", Section: issue.prefix, Path: issue.key, Detail: issue.detail, Related: issue.matches})
 		}
 	}
 	for _, key := range orphans {
-		fmt.Fprintf(os.Stderr, "Unreferenced: %s\n", key)
+		sb.options.Progress.Emit(progress.Event{Operation: "verify", Phase: "unreferenced", Level: "error", Path: key})
 	}
 	return fmt.Errorf("%w%s", ErrVerification, msg)
+}
+
+func (sb *Superblock) verifyObject(key string) (err error) {
+	r, err := sb.storage.GetBlob(key)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, r.Close()) }()
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(io.Discard, storage.ContextReader{Context: sb.options.ctx(), Reader: gz})
+	return errors.Join(err, gz.Close())
 }

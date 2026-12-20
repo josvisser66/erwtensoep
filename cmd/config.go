@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
@@ -120,6 +122,9 @@ func loadConfig() (*config, error) {
 // Return the top-level aliases for lookup after flags, command defaults and
 // positional compare arguments have selected the actual repository operands.
 func applyConfig(cmd *cobra.Command) (repositoryAliases, error) {
+	if err := prepareOperation(cmd); err != nil {
+		return nil, err
+	}
 	options.S3.Buckets = nil
 	options.S3.OverrideEndpoint = cmd.Flags().Changed("endpoint-url")
 	options.S3.OverrideRegion = cmd.Flags().Changed("region")
@@ -244,9 +249,12 @@ func ensureArchiveDir(cmd *cobra.Command, dir string) error {
 		return nil
 	}
 
-	fmt.Fprintf(os.Stderr, "Archive directory %q does not exist. Create it? [y/N]: ", dir)
-	reader := bufio.NewReader(os.Stdin)
-	answer, _ := reader.ReadString('\n')
+	writePrompt(cmd, fmt.Sprintf("Archive directory %q does not exist. Create it? [y/N]: ", dir))
+	reader := bufio.NewReader(commandInput(cmd))
+	answer, readErr := reader.ReadString('\n')
+	if errors.Is(readErr, context.Canceled) {
+		return readErr
+	}
 	answer = strings.TrimSpace(strings.ToLower(answer))
 	if answer != "y" && answer != "yes" {
 		return errors.New("archive directory does not exist")

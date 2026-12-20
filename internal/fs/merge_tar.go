@@ -12,11 +12,10 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
-	"github.com/dustin/go-humanize"
 	"josvisser.nl/erwtensoep/internal/archiveformat"
+	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/tarutil"
 )
 
@@ -58,12 +57,12 @@ func tarStats(h *tar.Header) FileStats {
 		Mode: h.FileInfo().Mode(), MTime: h.ModTime}
 }
 
-func tarIgnored(name string, patterns map[string][]string) bool {
+func (sb *Superblock) tarIgnored(name string, patterns map[string][]string) bool {
 	var inherited *ignorePatterns
 	dir := "."
 	for _, component := range strings.Split(name, "/") {
 		inherited = &ignorePatterns{patterns: patterns[dir], prev: inherited}
-		if inherited.match(component) {
+		if inherited.match(component, sb) {
 			return true
 		}
 		dir = path.Join(dir, component)
@@ -76,25 +75,25 @@ type mergeSourceReader struct {
 	sb            *Superblock
 	phase, member string
 	scanned       uint64
-	last          time.Time
+	nextReport    uint64
 }
 
-// Report progress within large members as well as between files.
 func (r *mergeSourceReader) progress() {
-	if r.member != "" && time.Since(r.last) >= 2*time.Second {
-		fmt.Fprintf(os.Stderr, "%s tar: %q (%s scanned)\n", r.phase, r.member,
-			strings.ReplaceAll(humanize.Bytes(r.scanned), "kB", "KB"))
-		r.last = time.Now()
+	if r.member != "" {
+		r.sb.mergeEvent(progress.Event{Phase: "tar_scan", Section: r.phase, Path: r.member, Bytes: r.scanned})
+		r.nextReport = r.scanned + BlockSize
 	}
 }
 
 func (r *mergeSourceReader) Read(p []byte) (int, error) {
-	if r.sb.sigReceived.Load() {
-		return 0, ErrInterrupted
+	if err := r.sb.options.ctx().Err(); err != nil {
+		return 0, err
 	}
 	n, err := r.Reader.Read(p)
 	r.scanned += uint64(n)
-	r.progress()
+	if r.scanned >= r.nextReport {
+		r.progress()
+	}
 	return n, err
 }
 
@@ -187,7 +186,7 @@ func (sb *Superblock) mergeTar(filename string) (changes, failures int, resultEr
 		case h.Typeflag == tar.TypeSymlink:
 			n, err = sb.mergeSymlinkEntry(&Symlink{Path: member.name, Target: h.Linkname, FileStats: tarStats(h)})
 		default:
-			fmt.Fprintf(os.Stderr, "WARNING: skipping unsupported tar member %q (type %q).\n", h.Name, h.Typeflag)
+			sb.mergeEvent(progress.Event{Phase: "unsupported_member", Level: "warning", Path: h.Name, Detail: string(h.Typeflag)})
 		}
 		changes += n
 		if err != nil {
@@ -205,6 +204,9 @@ func (sb *Superblock) mergeTar(filename string) (changes, failures int, resultEr
 		return changes, 0, errors.New("tar source changed between validation and import")
 	}
 	for _, member := range members {
+		if err := sb.options.ctx().Err(); err != nil {
+			return changes, 0, err
+		}
 		if member.header.Typeflag != tar.TypeLink || !member.include {
 			continue
 		}
@@ -216,7 +218,7 @@ func (sb *Superblock) mergeTar(filename string) (changes, failures int, resultEr
 			return blob, nil
 		})
 		if n != 0 {
-			fmt.Printf("%q -> %q (tar hard link)\n", member.name, member.target.name)
+			sb.mergeEvent(progress.Event{Phase: "hardlink", Path: member.name, Target: member.target.name})
 		}
 		changes += n
 		if err != nil {
@@ -302,13 +304,19 @@ func (sb *Superblock) scanTar(input io.Reader, compressed bool, stage func(*Regu
 		return nil, err
 	}
 	for _, member := range members {
+		if err := sb.options.ctx().Err(); err != nil {
+			return nil, err
+		}
 		h := member.header
-		member.include = member.name != "" && !tarIgnored(member.name, patterns)
+		member.include = member.name != "" && !sb.tarIgnored(member.name, patterns)
 		if tarRegular(h) {
 			member.needed = member.include && h.Size >= sb.options.MinSize && h.Size <= sb.options.MaxSize
 		}
 	}
 	for _, member := range members {
+		if err := sb.options.ctx().Err(); err != nil {
+			return nil, err
+		}
 		if member.header.Typeflag != tar.TypeLink || !member.include {
 			continue
 		}

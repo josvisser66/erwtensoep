@@ -24,6 +24,7 @@ import (
 // S3Backend stores the same relative object layout as LocalBackend under a
 // bucket prefix. S3 keys have no real directories to create or prune.
 type S3Backend struct {
+	ctx           context.Context
 	transactionID string
 	client        *s3.Client
 	endpoint      string // Server-side copies require the same S3 service.
@@ -228,7 +229,7 @@ func newS3Backend(location string, options S3Options) (*S3Backend, error) {
 	if prefix != "" {
 		prefix += "/"
 	}
-	return &S3Backend{client: client, endpoint: endpoint, bucket: bucket, prefix: prefix}, nil
+	return &S3Backend{ctx: context.Background(), client: client, endpoint: endpoint, bucket: bucket, prefix: prefix}, nil
 }
 
 func (b *S3Backend) objectKey(key string) (string, error) {
@@ -265,7 +266,7 @@ func (b *S3Backend) GetBlob(key string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	result, err := b.client.GetObject(context.Background(), &s3.GetObjectInput{Bucket: &b.bucket, Key: &object})
+	result, err := b.client.GetObject(b.ctx, &s3.GetObjectInput{Bucket: &b.bucket, Key: &object})
 	if err != nil {
 		return nil, s3ObjectError("get", key, err)
 	}
@@ -277,7 +278,7 @@ func (b *S3Backend) PutBlob(key string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	_, err = b.client.PutObject(context.Background(), &s3.PutObjectInput{
+	_, err = b.client.PutObject(b.ctx, &s3.PutObjectInput{
 		Bucket: &b.bucket, Key: &object, Body: bytes.NewReader(data), Metadata: b.metadataFor(key), ContentLength: aws.Int64(int64(len(data))),
 	})
 	return s3ObjectError("put", key, err)
@@ -288,7 +289,7 @@ func (b *S3Backend) DeleteBlob(key string) error {
 	if err != nil {
 		return err
 	}
-	_, err = b.client.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: &b.bucket, Key: &object})
+	_, err = b.client.DeleteObject(b.ctx, &s3.DeleteObjectInput{Bucket: &b.bucket, Key: &object})
 	return s3ObjectError("delete", key, err)
 }
 
@@ -297,7 +298,7 @@ func (b *S3Backend) BlobSize(key string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	result, err := b.client.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: &b.bucket, Key: &object})
+	result, err := b.client.HeadObject(b.ctx, &s3.HeadObjectInput{Bucket: &b.bucket, Key: &object})
 	if err != nil {
 		return 0, s3ObjectError("stat", key, err)
 	}
@@ -314,11 +315,14 @@ func (b *S3Backend) listPhysical(prefix string, fn func(string, *int64) error) e
 	input := &s3.ListObjectsV2Input{Bucket: &b.bucket, Prefix: &requestPrefix}
 	tokens := make(map[string]bool)
 	for {
-		page, err := b.client.ListObjectsV2(context.Background(), input)
+		page, err := b.client.ListObjectsV2(b.ctx, input)
 		if err != nil {
 			return fmt.Errorf("list S3 archive: %w", err)
 		}
 		for _, object := range page.Contents {
+			if err := b.ctx.Err(); err != nil {
+				return err
+			}
 			if object.Key == nil || !strings.HasPrefix(*object.Key, requestPrefix) {
 				return fmt.Errorf("S3 listing returned an object outside the requested prefix")
 			}
@@ -403,7 +407,7 @@ func (b *S3Backend) RemoveInvalidArchivePath(name string) error {
 	// Do not path.Clean this name: S3 permits literal dot components and repeated
 	// slashes. Delete precisely the invalid object returned by the inventory.
 	object := b.prefix + name
-	_, err := b.client.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: &b.bucket, Key: &object})
+	_, err := b.client.DeleteObject(b.ctx, &s3.DeleteObjectInput{Bucket: &b.bucket, Key: &object})
 	return s3ObjectError("repair", name, err)
 }
 

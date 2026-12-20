@@ -5,18 +5,22 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
 	"path"
 	"path/filepath"
 	"strings"
-	"syscall"
 
-	"github.com/dustin/go-humanize"
 	"josvisser.nl/erwtensoep/internal/archiveformat"
-	"josvisser.nl/erwtensoep/internal/utils"
+	"josvisser.nl/erwtensoep/internal/progress"
 )
 
-var ErrInterrupted = errors.New("merge interrupted")
+// ErrInterrupted remains an alias for callers checking interrupted merges.
+var ErrInterrupted = context.Canceled
+
+func (sb *Superblock) mergeEvent(e progress.Event) {
+	e.Operation = "merge"
+	e.DryRun = sb.options.DryRun
+	sb.options.Progress.Emit(e)
+}
 
 func (sb *Superblock) merge(fullPath string, info os.FileInfo) (int, error) {
 	if info == nil {
@@ -54,12 +58,12 @@ type ignorePatterns struct {
 	prev     *ignorePatterns
 }
 
-func (ip *ignorePatterns) match(name string) bool {
+func (ip *ignorePatterns) match(name string, sb *Superblock) bool {
 	// Patterns are inherited from parent directories.
 	for ip != nil {
 		for _, pattern := range ip.patterns {
 			if m, err := path.Match(pattern, name); err != nil {
-				fmt.Println("Bad match pattern", pattern)
+				sb.mergeEvent(progress.Event{Phase: "bad_pattern", Level: "warning", Path: pattern})
 				continue
 			} else if m {
 				return true
@@ -72,7 +76,7 @@ func (ip *ignorePatterns) match(name string) bool {
 	return false
 }
 
-func readIgnorePatterns(fullPath string, prev *ignorePatterns) (*ignorePatterns, error) {
+func (sb *Superblock) readIgnorePatterns(fullPath string, prev *ignorePatterns) (*ignorePatterns, error) {
 	ip := &ignorePatterns{prev: prev}
 	filename := path.Join(fullPath, ".erwtensoep")
 	data, err := os.ReadFile(filename)
@@ -83,9 +87,8 @@ func readIgnorePatterns(fullPath string, prev *ignorePatterns) (*ignorePatterns,
 		return nil, err
 	}
 
-	fmt.Println("Reading", filename)
 	ip.patterns = strings.Split(string(data), "\n")
-	fmt.Println("Patterns", ip.patterns)
+	sb.mergeEvent(progress.Event{Phase: "patterns", Path: filename, Related: ip.patterns})
 	return ip, nil
 }
 
@@ -93,14 +96,14 @@ func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int,
 	// Skip the archive directory to avoid self-ingesting metadata.
 	root := sb.options.localArchiveDir
 	if root != "" && (fullPath == root || strings.HasPrefix(fullPath, strings.TrimSuffix(root, "/")+"/")) {
-		fmt.Println("WARNING: the archive directory is in the source directory (skipped)")
+		sb.mergeEvent(progress.Event{Phase: "skip_archive", Path: fullPath, Level: "warning"})
 		return
 	}
 
-	ip, err = readIgnorePatterns(fullPath, ip)
+	ip, err = sb.readIgnorePatterns(fullPath, ip)
 	if err != nil {
 		// An unreadable rules file must never cause excluded files to leak.
-		fmt.Fprintf(os.Stderr, "Skipping %s: %v\n", fullPath, err)
+		sb.mergeEvent(progress.Event{Phase: "skip_directory", Level: "error", Path: fullPath, Detail: err.Error()})
 		return 0, 1, nil
 	}
 
@@ -109,19 +112,17 @@ func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int,
 	de, err = os.ReadDir(fullPath)
 	if err != nil {
 		if os.IsPermission(err) {
-			fmt.Fprintf(os.Stderr, "Skipping %s: %v\n", fullPath, err)
+			sb.mergeEvent(progress.Event{Phase: "skip_directory", Level: "error", Path: fullPath, Detail: err.Error()})
 			return 0, 1, nil
 		}
 		return
 	}
 
 	for _, e := range de {
-		if sb.sigReceived.Load() {
-			return changes, errors, ErrInterrupted
+		if sb.options.ctx().Err() != nil {
+			return changes, errors, sb.options.ctx().Err()
 		}
-		if ip.match(e.Name()) {
-			// Maybe for verbose option?
-			// fmt.Println("Skipping", e.Name())
+		if ip.match(e.Name(), sb) {
 			continue
 		}
 
@@ -140,7 +141,7 @@ func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int,
 		info, err := e.Info()
 		if err != nil {
 			errors++
-			fmt.Fprintf(os.Stderr, "Error reading file info for %s: %v\n", newFullPath, err)
+			sb.mergeEvent(progress.Event{Phase: "stat_failed", Level: "error", Path: newFullPath, Detail: err.Error()})
 		} else {
 			n, err := sb.merge(newFullPath, info)
 			changes += n
@@ -149,16 +150,16 @@ func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int,
 					return changes, errors, sb.tx.checkpointErr
 				}
 				// Do not carry a failed file into the next checkpoint.
+				if sb.options.ctx().Err() != nil {
+					return changes, errors, sb.options.ctx().Err()
+				}
 				if sb.tx != nil && !sb.options.DryRun {
 					if cleanupErr := sb.tx.discardIncomplete(); cleanupErr != nil {
 						return changes, errors, fmt.Errorf("%w: cleaning up failed file %q: %w", ErrCommit, newFullPath, cleanupErr)
 					}
 				}
-				if sb.sigReceived.Load() {
-					return changes, errors, ErrInterrupted
-				}
 				errors++
-				fmt.Fprintf(os.Stderr, "Error processing file %s: %v\n", newFullPath, err)
+				sb.mergeEvent(progress.Event{Phase: "file_failed", Level: "error", Path: newFullPath, Detail: err.Error()})
 			}
 		}
 	}
@@ -169,7 +170,17 @@ func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int,
 // Merge publishes completed work for this source before releasing the writer.
 // Each checkpoint is a durable boundary for rollback and interruption.
 func (sb *Superblock) Merge(srcDir string) (int, int, error) {
-	return sb.runMerge(func(work *Superblock) (int, int, error) { return work.mergeSource(srcDir) })
+	var summary progress.Event
+	n, failures, err := sb.runMerge(func(work *Superblock) (int, int, error) {
+		blobs, blocks, written := len(work.Blobs), len(work.Blocks), work.totalBytesWritten
+		changes, failed, err := work.mergeSource(srcDir)
+		summary = progress.Event{Phase: "complete", Path: srcDir, Entries: uint64(changes), Blobs: uint64(len(work.Blobs) - blobs), Blocks: uint64(len(work.Blocks) - blocks), Bytes: work.totalBytesWritten - written}
+		return changes, failed, err
+	})
+	if err == nil && failures == 0 {
+		sb.mergeEvent(summary)
+	}
+	return n, failures, err
 }
 
 func (sb *Superblock) runMerge(importSource func(*Superblock) (int, int, error)) (changes, failures int, err error) {
@@ -177,13 +188,19 @@ func (sb *Superblock) runMerge(importSource func(*Superblock) (int, int, error))
 	if sb.options.DryRun && sb.preview != nil {
 		base = sb.preview
 	}
-	tx, err := base.beginTransaction(context.Background())
+	tx, err := base.beginTransaction(base.options.ctx())
 	if err != nil {
 		return 0, 1, err
 	}
 	defer func() { err = tx.finish(err) }()
 	tx.detach()
 	changes, failures, err = importSource(tx.work)
+	if canceled := tx.ctx.Err(); canceled != nil {
+		if !errors.Is(err, canceled) {
+			err = errors.Join(canceled, err)
+		}
+		return changes, failures, err
+	}
 	if sb.options.DryRun {
 		// Successive sources in one preview deduplicate against the same view.
 		tx.work.tx = nil
@@ -213,9 +230,11 @@ func (sb *Superblock) mergeSource(srcDir string) (changes int, errors int, err e
 	if err := ValidateChangeDetection(sb.options.ChangeDetection); err != nil {
 		return 0, 1, err
 	}
-	sw := utils.NewStopwatch(fmt.Sprintf("Merging of %s", srcDir))
-	defer sw.Stop()
-
+	defer sb.options.Progress.Measure("merge", "source_time", srcDir)()
+	sb.mergeEvent(progress.Event{Phase: "source", Path: srcDir})
+	if err := sb.options.ctx().Err(); err != nil {
+		return 0, 0, err
+	}
 	sb.srcDir, err = filepath.Abs(srcDir)
 	if err != nil {
 		return 0, 1, err
@@ -229,35 +248,14 @@ func (sb *Superblock) mergeSource(srcDir string) (changes int, errors int, err e
 		return 0, 1, fmt.Errorf("%s: source must be a directory or a .tar, .tar.gz, or .tgz file", srcDir)
 	}
 	if tarSource {
-		fmt.Fprintf(os.Stderr, "WARNING: merging files from tar archive %q; the tar file itself will not be archived.\n", srcDir)
+		sb.mergeEvent(progress.Event{Phase: "tar_source", Level: "warning", Path: srcDir})
 	}
 
 	defer func() {
-		fmt.Printf("Total bytes written: %s\n", humanize.Comma(int64(sb.totalBytesWritten)))
+		sb.mergeEvent(progress.Event{Phase: "source_read", Path: srcDir, Bytes: sb.totalBytesWritten, Entries: uint64(changes)})
 	}()
-
-	// Stop processing cleanly on SIGINT/SIGTERM to reduce archive corruption risk.
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
-	done := make(chan struct{})
-	defer func() { signal.Stop(ch); close(done) }()
-
-	go func() {
-		select {
-		case sig := <-ch:
-			fmt.Println("\nReceived signal:", sig)
-			fmt.Println("Please wait for the program to end to prevent archive corruption...")
-			sb.sigReceived.Store(true)
-		case <-done:
-		}
-	}()
-
 	if tarSource {
 		return sb.mergeTar(sb.srcDir)
 	}
-	changes, errors, err = sb.walkDir(sb.srcDir, nil)
-	if sb.sigReceived.Load() && err == nil {
-		err = ErrInterrupted
-	}
-	return
+	return sb.walkDir(sb.srcDir, nil)
 }

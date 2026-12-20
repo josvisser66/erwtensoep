@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+
 	"josvisser.nl/erwtensoep/internal/fs"
 )
 
@@ -44,16 +45,19 @@ var mergeCmd = &cobra.Command{
 
 		var totalChanges, totalErrors int
 		for _, arg := range args {
-			fmt.Println(arg)
+
 			c, e, err := sb.Merge(arg)
+			if errors.Is(err, fs.ErrInterrupted) {
+				return err
+			}
 			totalChanges += c
 			totalErrors += e
-			fmt.Printf("Result for %s: %d changes, %d errors\n", arg, c, e)
+			fmt.Fprintf(cmd.OutOrStdout(), "Result for %s: %d changes, %d errors\n", arg, c, e)
 			if err != nil {
 				if errors.Is(err, fs.ErrCommit) {
 					return fmt.Errorf("%w: %w", errSaveFailed, err)
 				}
-				if totalChanges > 0 && !errors.Is(err, fs.ErrInterrupted) {
+				if totalChanges > 0 {
 					return fmt.Errorf("%w: %w", errPartial, err)
 				}
 				return err
@@ -61,7 +65,7 @@ var mergeCmd = &cobra.Command{
 		}
 
 		if len(args) > 1 {
-			fmt.Printf("Overall result: %d changes, %d errors\n", totalChanges, totalErrors)
+			fmt.Fprintf(cmd.OutOrStdout(), "Overall result: %d changes, %d errors\n", totalChanges, totalErrors)
 		}
 
 		if totalErrors != 0 {

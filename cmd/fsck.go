@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
 	"josvisser.nl/erwtensoep/internal/fs"
+	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
@@ -24,7 +26,7 @@ func init() {
 			"storage directories. Keep the archive idle throughout checking and repair.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runFSCK(&options, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), yes, no, verbose)
+			return runFSCK(&options, commandInput(cmd), cmd.OutOrStdout(), cmd.ErrOrStderr(), yes, no, verbose && normalProgress())
 		},
 	}
 	command.Flags().BoolVarP(&yes, "yes", "y", false, "Apply the listed repairs without asking for confirmation")
@@ -50,9 +52,14 @@ func runFSCK(options *fs.Options, in io.Reader, out, progressOut io.Writer, yes,
 	lastCount := 0
 	lastTotal := 0
 	lastUpdate := time.Time{}
-	var progress func(string, int, int)
+	opts := *options
 	if verbose {
-		progress = func(phase string, count, total int) {
+		opts.Progress = func(e progress.Event) {
+			options.Progress.Emit(e)
+			if e.Phase != "check" {
+				return
+			}
+			phase, count, total := e.Section, int(e.Count), int(e.Total)
 			if phase != lastPhase || time.Since(lastUpdate) >= 2*time.Second {
 				if phase != lastPhase && lastPhase != "" {
 					fmt.Fprintf(progressOut, "\rChecked %s: %s\n", lastPhase, fsckProgressCount(lastCount, lastTotal))
@@ -63,7 +70,7 @@ func runFSCK(options *fs.Options, in io.Reader, out, progressOut io.Writer, yes,
 			lastPhase, lastCount, lastTotal = phase, count, total
 		}
 	}
-	report, err := fs.CheckArchive(options, progress)
+	report, err := fs.CheckArchive(&opts, nil)
 	if lastPhase != "" {
 		fmt.Fprintf(progressOut, "\rChecked %s: %s\n", lastPhase, fsckProgressCount(lastCount, lastTotal))
 	}

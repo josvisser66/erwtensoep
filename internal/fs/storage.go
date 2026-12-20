@@ -6,17 +6,21 @@ import "josvisser.nl/erwtensoep/internal/storage"
 // as the CLI. An injected backend is reused, including a tar already indexed by
 // the CLI or a memory repository opened earlier in this process.
 func ensureStorage(options *Options) error {
+	if err := options.ctx().Err(); err != nil {
+		return err
+	}
 	loc, err := storage.ParseRepositoryLocation(options.ArchiveDir, options.StorageBackend)
 	if err != nil {
 		return err
 	}
 	if options.Storage == nil {
-		b, err := loc.Open(options.S3, storage.TarOptions{Prefix: options.TarPrefix})
+		b, err := loc.Open(options.S3, storage.TarOptions{Prefix: options.TarPrefix, Context: options.ctx(), Events: options.Progress})
 		if err != nil {
 			return err
 		}
 		options.Storage = b
 	}
+	options.Storage = storage.WithContext(options.ctx(), options.Storage)
 	if options.ReadOnly {
 		options.Storage = storage.AsReadOnly(options.Storage)
 	}

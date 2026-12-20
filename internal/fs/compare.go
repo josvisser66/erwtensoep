@@ -1,16 +1,20 @@
 package fs
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"sort"
 
+	p "josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
 type CompareOptions struct {
+	Context     context.Context
+	Events      p.Reporter
 	Shallow     bool
 	Left, Right storage.ArchiveWalkOptions
 	Issue       func(CompareIssue) error
@@ -43,6 +47,11 @@ type archiveFingerprint struct {
 // superblocks and storage layout validation. Neither source is ever written or
 // extracted. Directories and filesystem metadata do not participate.
 func CompareArchives(left, right string, options CompareOptions) (*CompareReport, error) {
+	ctx := options.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	options.Left.Context, options.Right.Context = ctx, ctx
 	// Validate both locations before starting a potentially large scan.
 	leftSource, err := storage.OpenArchiveWalker(left, options.Left)
 	if err != nil {
@@ -74,14 +83,21 @@ func CompareArchives(left, right string, options CompareOptions) (*CompareReport
 		members := make(map[string]archiveFingerprint)
 		var count, size int64
 		progress := func() {
+			options.Events.Emit(p.Event{Operation: "compare", Phase: "scan", Section: side, Count: count, Bytes: uint64(size)})
 			if options.Progress != nil {
 				options.Progress(side, count, size)
 			}
 		}
 		progress()
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
 		prefix, err := source.WalkArchive(func(object storage.ArchiveObject) error {
 			count++
 			progress()
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if object.Type == storage.ArchiveDirectory {
 				return nil
 			}
@@ -96,7 +112,7 @@ func CompareArchives(left, right string, options CompareOptions) (*CompareReport
 						return err
 					}
 					hash := sha256.New()
-					n, readErr := io.CopyBuffer(hash, reader, buf)
+					n, readErr := io.CopyBuffer(hash, storage.ContextReader{Context: ctx, Reader: reader}, buf)
 					if err := errors.Join(readErr, reader.Close()); err != nil {
 						return fmt.Errorf("%q: %w", object.Name, err)
 					}
@@ -117,6 +133,9 @@ func CompareArchives(left, right string, options CompareOptions) (*CompareReport
 			return nil
 		})
 		if err != nil {
+			return nil, "", err
+		}
+		if err := ctx.Err(); err != nil {
 			return nil, "", err
 		}
 		if err := resolveCompareLinks(members); err != nil {
@@ -141,6 +160,9 @@ func CompareArchives(left, right string, options CompareOptions) (*CompareReport
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		a := leftMembers[key]
 		b, exists := rightMembers[key]
 		if !exists {
@@ -179,9 +201,15 @@ func CompareArchives(left, right string, options CompareOptions) (*CompareReport
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if err := issue("right only", "", key, "absent from left archive"); err != nil {
 			return nil, err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return r, nil
 }

@@ -12,6 +12,7 @@ For command syntax and everyday workflows, use the user manual.
 - [Program initialization](#program-initialization)
 - [Archive model and format](#archive-model-and-format)
 - [Storage abstraction](#storage-abstraction)
+- [Structured progress and cancellation](#structured-progress-and-cancellation)
 - [Repository transactions and recovery](#repository-transactions-and-recovery)
 - [Merge pipeline](#merge-pipeline)
 - [Reading, browsing, and restoring](#reading-browsing-and-restoring)
@@ -34,7 +35,7 @@ erwtensoep/
 │   ├── fs/              Archive model, operations, validation, tests
 │   ├── storage/         Object-storage interface and backends, tests
 │   ├── testutil/s3test/  Local S3 HTTP fixture shared by tests
-│   └── utils/           Stopwatch/output helper
+│   └── progress/        Synchronous operation events and timing
 ├── docs/                User and technical manuals
 ├── bin/                 Local build output; ignored by Git
 ├── erwtensoep.json      Example configuration with named repositories
@@ -495,6 +496,46 @@ with path-style access and the operations above. S3 Express directory buckets,
 access-point routing, and provider-specific authentication modes are not part
 of this backend.
 
+## Structured progress and cancellation
+
+[`progress.Event`](../internal/progress/progress.go) describes a phase and
+its counters independently of output formatting. Set `fs.Options.Context`
+and `fs.Options.Progress` for repository operations. Physical comparison
+and tar indexing accept `Context` and `Events` on their respective options.
+For instance, a caller can stop after a file reaches a size threshold.
+
+```go
+ctx, cancel := context.WithCancel(context.Background())
+defer cancel()
+opts.Context = ctx
+opts.Progress = func(e progress.Event) {
+    if e.Phase == "read" && e.Bytes >= limit {
+        cancel()
+    }
+}
+```
+
+Set the context before opening the repository. A nil context defaults to
+`context.Background()` and a nil reporter produces no output. Callbacks
+run synchronously. They should return promptly and avoid reentering the
+operation. The command layer owns terminal formatting, throttling, JSON
+encoding, process signals and exit codes. During edits `mc` uses its status
+line for move and cleanup counts. See [CLI event fields](user-manual.md#progress-and-cancellation).
+
+`storage.WithContext` scopes a backend to the operation while preserving
+the concrete implementation for locking, hard links and native S3 copies.
+S3 reads, writes, listings, server-side copies and conditional index PUTs
+receive the operation context. Directory walks, streaming comparisons,
+tar scans, file reads and validation loops check for cancellation between
+units of work. A blocking local system call may have to return first.
+
+Cancellation stops normal work. An ambiguous PUT still requires index
+readback. Rollback, final journal removal and release of the S3 claim use
+independent, bounded contexts so the canceled request cannot prevent cleanup.
+Pending cleanup after publication remains recoverable. Readers can test
+`errors.Is(err, context.Canceled)` even when another error occurred during
+cleanup.
+
 ## Repository transactions and recovery
 
 [`transaction.go`](../internal/fs/transaction.go) coordinates index writers.
@@ -575,7 +616,7 @@ An unreadable directory or exclusion file skips the affected subtree and
 counts as a processing failure. The command saves completed work and returns
 status 2 on partial success. Failure to save the final index returns 1.
 `exitCode` maps wrapped errors to statuses, including 3 for detected
-discrepancies and 130 for an interrupted merge.
+discrepancies and 130 for a canceled archive command.
 
 ### Tar sources
 
@@ -645,12 +686,10 @@ these checkpoints until the stream validates. The default CLI threshold is
 byte counter and starts a fresh rollback plan under the same writer lock.
 Each source commits any outstanding completed work before returning.
 
-Dry-run mode changes in-memory working state but suppresses object/index
-writes. SIGINT/SIGTERM sets an atomic cancellation flag checked by directory,
-file, and tar-read loops. Each `Merge` unregisters its signal channel and stops
-its signal-waiting goroutine on return. A single-pass tar attempts to roll
-back its current source on cancellation. Other imports can retain partial results.
-A failed checkpoint stops the import. Earlier committed checkpoints remain.
+Dry runs use an isolated working view and suppress object and index writes.
+Interruptions and checkpoint failures stop the import and roll back the
+unpublished staging set. Earlier checkpoints remain committed. Recoverable
+file errors can still produce a partial successful import with status 2.
 
 ### Repository merges
 
@@ -896,7 +935,7 @@ requests rather than content reads.
 blocks, blobs, and entries; full mode decompresses objects into `io.Discard`,
 while shallow mode only enumerates them. It then compares index membership
 against stored IDs, reports missing/unindexed/corrupt objects, and returns an
-error when issues exist. Ticker-driven progress goes to stderr.
+error when issues exist. Structured scan, reference and orphan events drive a throttled terminal display. Verification issues remain visible in quiet mode.
 
 This verifier does not perform fsck's schema, CRC64-name, path, or physical
 layout checks. “Unreferenced” here means absent from the corresponding index
@@ -980,9 +1019,9 @@ Names use numeric suffixes on collision; a file or symlink occupying
 The optional progress callback receives `(phase, completed, total)`. Directory
 discovery begins with total `-1`; later totals come from the stored inventory,
 including corrupt and unindexed objects. Each object-validation phase starts
-at zero and advances once per inspected object. The command passes a callback
-only with `-v`, throttles display to phase changes/about two seconds, and
-formats percentages per phase. Zero-length phases are complete. Reference
+at zero and advances once per inspected object. In the default output mode, `-v` enables a
+terminal display that updates on phase changes or about every two seconds
+and formats percentages per phase. Zero-length phases are complete. Reference
 reconciliation and repair do not currently have separate percentage callbacks.
 
 ### Fsck repair
@@ -1079,6 +1118,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | `internal/archiveformat/index_test.go`, `internal/fs/metadata_test.go`, `cmd/metadata_test.go` | Damaged indexes, unsupported versions, typed entry round trips, safe refusal, rebuild validation and recovery. |
 | `internal/fs/backup_test.go`, `restore_test.go`, `rebuild_test.go` | Versions, sharing, restoration patterns, independent index reconstruction. |
 | `internal/fs/merge_tar_test.go`, `internal/fs/merge_tar_single_test.go`, `cmd/merge_tar_test.go` | Both tar import modes, forward-only reads, rollback, metadata, hard links, exclusion order, size limits, dry runs, damaged/unsafe sources, fixed block boundaries, warnings, mixed sources and local/S3 round trips. |
+| `internal/fs/progress_test.go`, `cmd/progress_test.go` | Event counts, quiet and JSON output, blocked S3 calls, signals, checkpoints, rollback and restore cancellation. |
 | `internal/fs/transaction_test.go`, `cmd/recover_test.go` | Competing writers, interrupted staging, conditional publication, lost responses, cleanup and recovery. |
 | `internal/fs/merge_repo_test.go`, `cmd/merge_repo_test.go` | Version union, dry-run counts and transfer estimates, block reuse, conflicts, rollback, inode identity, source protection, tar import, S3 copy requests and cross-backend fallback. |
 | `internal/storage/tar_test.go`, `readonly_test.go`, `internal/fs/readonly_test.go`, `cmd/tar_backend_test.go` | Tar offset reads, bounds, hard links, malformed/replaced inputs, modern/legacy indexes, read-only API enforcement, early command rejection, configuration overrides, and S3 reads without write requests. |

@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"josvisser.nl/erwtensoep/internal/archiveformat"
+	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
-	"josvisser.nl/erwtensoep/internal/utils"
 )
 
 var (
@@ -42,6 +42,9 @@ type transaction struct {
 }
 
 func (sb *Superblock) beginTransaction(ctx context.Context) (*transaction, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := sb.requireWritable(); err != nil {
 		return nil, err
 	}
@@ -67,7 +70,7 @@ func (sb *Superblock) beginTransaction(ctx context.Context) (*transaction, error
 	w.Entries, w.Blobs, w.Blocks = sb.Entries, sb.Blobs, sb.Blocks
 	w.Generation, w.LastUpdate, w.readFromDisk, w.indexID = sb.Generation, sb.LastUpdate, sb.readFromDisk, sb.indexID
 	w.bytesWritten, w.totalBytesWritten = sb.bytesWritten, sb.totalBytesWritten
-	w.sigReceived = sb.sigReceived
+
 	tx.work = w
 	if err := tx.reset(); err != nil {
 		return nil, tx.finish(err)
@@ -211,13 +214,14 @@ func (tx *transaction) commit() error {
 		return err
 	}
 	w, sb := tx.work, tx.live
-	if !w.options.QuietIndex {
-		defer utils.NewStopwatch("Writing the super block").Stop()
-	}
+	defer w.options.Progress.Measure("index", "write_index", w.options.ArchiveDir)()
 	w.Generation++
 	w.LastUpdate = time.Now()
 	data, err := w.encodeIndex()
 	if err != nil {
+		return err
+	}
+	if err := tx.ctx.Err(); err != nil {
 		return err
 	}
 	previous, err := tx.current(true)
@@ -237,7 +241,10 @@ func (tx *transaction) commit() error {
 		return err
 	}
 	if err := tx.publish(previous, data); err != nil {
-		current, readErr := readIndexState(sb.storage, false)
+		// A canceled PUT may already be durable. Probe it independently.
+		probe, cancel := context.WithTimeout(context.WithoutCancel(tx.ctx), 30*time.Second)
+		defer cancel()
+		current, readErr := readIndexState(storage.WithContext(probe, sb.storage), false)
 		switch {
 		case readErr != nil || (current.id != previous.id && current.id != tx.plan.Target):
 			tx.uncertain = true
@@ -248,6 +255,7 @@ func (tx *transaction) commit() error {
 		// The exact bytes were accepted despite the failed acknowledgement.
 	}
 	tx.published = true
+
 	sb.Entries, sb.Blobs, sb.Blocks = w.Entries, w.Blobs, w.Blocks
 	sb.Generation, sb.LastUpdate = w.Generation, w.LastUpdate
 	sb.indexID, w.indexID = tx.plan.Target, tx.plan.Target
@@ -255,20 +263,32 @@ func (tx *transaction) commit() error {
 	sb.bytesWritten, w.bytesWritten = 0, 0
 	sb.totalBytesWritten = w.totalBytesWritten
 	sb.preview = nil
+	sb.options.Progress.Emit(progress.Event{Operation: "index", Phase: "published", Count: int64(w.Generation)})
 	if len(tx.plan.Retire) > 0 {
 		if _, err := tx.current(false); err != nil {
 			return fmt.Errorf("index committed, cleanup deferred: %w", err)
 		}
-		if err := deleteObjects(sb.storage, tx.plan.Retire); err != nil {
+		if err := deleteWithProgress(tx.ctx, sb.storage, tx.plan.Retire, sb.options.Progress, "index"); err != nil {
 			return fmt.Errorf("index committed, cleanup failed: %w", err)
 		}
 	}
-	return tx.clearJournal()
+	// Publication is confirmed. A late interrupt must not strand a clean journal.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(tx.ctx), 30*time.Second)
+	defer cancel()
+	return tx.clearJournal(storage.WithContext(ctx, sb.storage))
 }
 
 func deleteObjects(b storage.Backend, keys []string) error {
+	return deleteWithProgress(context.Background(), b, keys, nil, "")
+}
+
+func deleteWithProgress(ctx context.Context, b storage.Backend, keys []string, events progress.Reporter, operation string) error {
 	var failures []error
-	for _, key := range keys {
+	for i, key := range keys {
+		events.Emit(progress.Event{Operation: operation, Phase: "retire", Path: key, Count: int64(i + 1), Total: int64(len(keys))})
+		if err := ctx.Err(); err != nil {
+			return errors.Join(err, errors.Join(failures...))
+		}
 		if err := b.DeleteBlob(key); err != nil && !errors.Is(err, os.ErrNotExist) {
 			failures = append(failures, fmt.Errorf("delete %s: %w", key, err))
 		}
@@ -283,12 +303,23 @@ func (tx *transaction) finish(result error) error {
 		return result
 	}
 	if !tx.published && !tx.uncertain && tx.started {
-		_, err := tx.current(false)
+		// Cancellation applies to the operation, never to its rollback.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(tx.ctx), time.Minute)
+		defer cancel()
+		b := storage.WithContext(ctx, tx.live.storage)
+		err := tx.lock.Check()
 		if err == nil {
-			err = deleteObjects(tx.live.storage, tx.plan.Created)
+			var current indexState
+			current, err = readIndexState(b, false)
+			if err == nil && current.id != tx.live.indexID {
+				err = ErrChanged
+			}
 		}
 		if err == nil {
-			err = tx.clearJournal()
+			err = deleteWithProgress(ctx, b, tx.plan.Created, nil, "")
+		}
+		if err == nil {
+			err = tx.clearJournal(b)
 		}
 		if err != nil {
 			result = errors.Join(result, fmt.Errorf("rollback incomplete: %w", err))

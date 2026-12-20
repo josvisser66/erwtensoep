@@ -143,6 +143,8 @@ func (c *BlockCopier) Copy(key string) (BlockTransfer, error) {
 			// client's own credentials for the ordinary GET and PUT below.
 			if err := to.copyFrom(from, key); err == nil {
 				return BlockServerCopied, nil
+			} else if to.ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return 0, err
 			}
 			// Avoid a failing extra request per block on this route.
 			c.skipServerCopy = true
@@ -198,7 +200,7 @@ func (dst *S3Backend) copyFrom(src *S3Backend, key string) error {
 		input.MetadataDirective = types.MetadataDirectiveReplace
 		input.Metadata = metadata
 	}
-	result, err := dst.client.CopyObject(context.Background(), input)
+	result, err := dst.client.CopyObject(dst.ctx, input)
 	if err != nil {
 		return err
 	}

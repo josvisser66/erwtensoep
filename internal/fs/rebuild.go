@@ -2,7 +2,6 @@ package fs
 
 import (
 	"compress/gzip"
-	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,8 +9,8 @@ import (
 	"time"
 
 	"josvisser.nl/erwtensoep/internal/archiveformat"
+	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
-	"josvisser.nl/erwtensoep/internal/utils"
 )
 
 // Rebuild needs only the original length of each unique block. Full payload
@@ -41,7 +40,7 @@ func (sb *Superblock) readBlockHeader(id string) (*Block, error) {
 // RebuildSuperblock constructs a separate candidate even when the active
 // index is missing or damaged. Publish it only after every reference checks out.
 func RebuildSuperblock(options *Options) (result error) {
-	defer utils.NewStopwatch("Rebuilding the super block").Stop()
+	defer options.Progress.Measure("rebuild", "rebuild_time", options.ArchiveDir)()
 	if err := ensureStorage(options); err != nil {
 		return err
 	}
@@ -51,7 +50,7 @@ func RebuildSuperblock(options *Options) (result error) {
 	var lock *storage.WriterLock
 	if !options.DryRun {
 		var err error
-		lock, err = options.Storage.LockWriter(context.Background())
+		lock, err = options.Storage.LockWriter(options.ctx())
 		if err != nil {
 			return err
 		}
@@ -63,14 +62,20 @@ func RebuildSuperblock(options *Options) (result error) {
 	sb := newSuperblock(options)
 	sb.sbFile = "rebuilt_superblock.json"
 
-	fmt.Println("Parsing blobs")
+	options.Progress.Emit(progress.Event{Operation: "rebuild", Phase: "blobs"})
 	if err := sb.storage.ListBlobs("blobs/", func(key string) error {
+		if err := options.ctx().Err(); err != nil {
+			return err
+		}
 		id := strings.TrimPrefix(key, "blobs/")
 		blob, err := readDescriptor(sb.storage, key, id, parseCheckedBlob)
 		if err != nil {
 			return err
 		}
 		for _, blockID := range blob.Blocks {
+			if err := options.ctx().Err(); err != nil {
+				return err
+			}
 			if sb.Blocks[blockID] != nil {
 				continue
 			}
@@ -84,15 +89,18 @@ func RebuildSuperblock(options *Options) (result error) {
 			return fmt.Errorf("%s: %w", key, err)
 		}
 		sb.Blobs[id] = blob
-		fmt.Printf("%s %7d\r", id, len(sb.Blobs))
+		options.Progress.Emit(progress.Event{Operation: "rebuild", Phase: "blobs", Path: id, Blobs: uint64(len(sb.Blobs)), Blocks: uint64(len(sb.Blocks))})
 		return nil
 	}); err != nil {
 		return err
 	}
 
 	n := 0
-	fmt.Println("\nParsing entries")
+	options.Progress.Emit(progress.Event{Operation: "rebuild", Phase: "entries"})
 	if err := sb.storage.ListBlobs("entries/", func(key string) error {
+		if err := options.ctx().Err(); err != nil {
+			return err
+		}
 		id := strings.TrimPrefix(key, "entries/")
 		entry, err := readDescriptor(sb.storage, key, id, parseCheckedEntry)
 		if err != nil {
@@ -103,13 +111,15 @@ func RebuildSuperblock(options *Options) (result error) {
 		}
 		sb.addEntry(id, entry)
 		n++
-		fmt.Printf("%s %7d\r", id, n)
+		options.Progress.Emit(progress.Event{Operation: "rebuild", Phase: "entries", Path: id, Entries: uint64(n)})
 		return nil
 	}); err != nil {
 		return err
 	}
 
-	fmt.Println()
+	if err := options.ctx().Err(); err != nil {
+		return err
+	}
 	if options.DryRun {
 		return nil
 	}
@@ -117,6 +127,9 @@ func RebuildSuperblock(options *Options) (result error) {
 	sb.LastUpdate = time.Now()
 	data, err := sb.encodeIndex()
 	if err != nil {
+		return err
+	}
+	if err := options.ctx().Err(); err != nil {
 		return err
 	}
 	if err := lock.Check(); err != nil {

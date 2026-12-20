@@ -49,6 +49,8 @@ erwtensoep --archive-dir ARCHIVE SUBCOMMAND [OPTIONS] [ARGUMENTS...]
 | `-a`, `--archive-dir LOCATION` | Repository `@name`, URL or bare path. Supply it here or in configuration for archive operations. |
 | `--storage-backend NAME` | `auto` selects storage from the location. Also accepts `local`, `tar`, `s3`, and `memory`. See the selection rules below. |
 | `--read-only` | Treat any repository as read-only. Write commands fail before repository access; interactive removal and repairs are also denied. Tar repositories are always read-only. |
+| `-q`, `--quiet` | Suppress progress and timings. Keep results, warnings and errors. |
+| `--progress MODE` | Choose `auto` (default), `quiet` or `json`. See [progress and cancellation](#progress-and-cancellation). |
 | `--tar-prefix PREFIX` | Enclosing repository directory inside a tar. Default: detect from the first member; `.` disables prefix removal. |
 | `--endpoint-url URL`, `--endpoint_url URL` | Override the configured S3 server. Every S3 bucket needs a service endpoint, including AWS buckets. |
 | `--region REGION` | Override the configured signing region. Without a configured region, S3 uses `AWS_REGION`, then `AWS_DEFAULT_REGION`, then `us-east-1`. |
@@ -379,6 +381,56 @@ Use the updated program for all writers, verification and repair tools on
 repositories with these versions. Older releases cannot validate revised
 entry IDs. No conversion of existing files is needed.
 
+### Progress and cancellation
+
+By default each command uses its usual terminal output. To keep only results
+and diagnostics, use `-q` or `--progress=quiet`. For automation, save JSON
+progress separately from the command's results.
+
+```sh
+erwtensoep -a @work --progress=json merge /data/work 2>merge.jsonl
+erwtensoep --progress=json compare @work @replica >differences.txt 2>check.jsonl
+```
+
+Choose one progress mode per invocation. JSON mode emits one object per
+line on standard error, including progress normally shown only with `-v`.
+The ordinary result or summary remains on standard output. The flag does
+not answer prompts. Use the usual noninteractive options when scripting.
+For example, `fsck -n` always checks without applying repairs.
+
+A typical block update looks like this.
+
+```json
+{"operation":"merge","phase":"read","path":"photos/sky.jpg","blocks":1,"bytes":1048576,"total":1800000}
+```
+
+- `operation` identifies the command and `phase` identifies the current step.
+  The optional `path`, `section` and `version` identify the item being processed.
+- `bytes` counts bytes in the current phase. A merge `read` event counts
+  bytes within one file. A tar scan counts uncompressed stream bytes.
+  A successful merge `complete` event reports new entries, blobs and blocks
+  for that source and uncompressed bytes written, including descriptors.
+- `count` and `total` describe progress within a phase. A total of `-1`
+  means the total is still unknown. Zero-valued fields can be omitted.
+  Elapsed times use nanoseconds. `dry_run` marks previews.
+- `level` and `detail` carry diagnostics. A `published` event confirms an
+  index generation. A final `finished` or `error` event reports command
+  completion. Always check the process exit status. Logs can contain private
+  file names, link targets and exclusion rules.
+
+Ctrl+C or SIGTERM requests cancellation, including an in-flight S3 request.
+Wait for cleanup to finish. A second signal can terminate the process
+immediately. In the interactive shell and `mc`, the terminal's normal
+keyboard controls still apply.
+
+A canceled merge rolls back additions since the last committed checkpoint.
+Earlier sources and published checkpoints remain. A single-pass tar and
+`merge_repo` each publish only once. An interrupted restore keeps files
+already restored and removes the current temporary file. If cancellation
+arrives after index publication, the change remains committed. When
+erwtensoep reports unfinished cleanup, use [`recover`](#recover) after
+the writer has stopped.
+
 ### Exit status
 
 | Code | Meaning |
@@ -387,7 +439,7 @@ entry IDs. No conversion of existing files is needed.
 | 1 | Fatal error, such as an invalid option, missing input or failed final index save. |
 | 2 | Incomplete operation. A merge reported processing errors, or a merge or restore failed after completing earlier work. |
 | 3 | `compare` found differences, `verify` found integrity issues or `fsck` left discrepancies unrepaired. |
-| 130 | Interrupted merge or keyboard interrupt. |
+| 130 | Archive command canceled by Ctrl+C or SIGTERM. |
 
 Check the exit status even if some files were saved. A failed final index
 save takes precedence over a partial result.
@@ -1105,8 +1157,7 @@ or target, or an invalid UTF-8 owner or group name.
 | `--sb-write-threshold BYTES` | `1000000000` | Flush the index after this many uncompressed object bytes. Checkpoints are deferred during a single-pass tar import. |
 
 Each source saves its completed changes before the next source starts.
-An interruption can leave earlier checkpoints and completed files in the
-archive. The threshold counts uncompressed object bytes. See [merge tasks](#create-an-archive-and-add-files)
+Cancellation preserves previously committed checkpoints and sources. The threshold counts uncompressed object bytes. See [merge tasks](#create-an-archive-and-add-files)
 and [exclusion rules](#preview-or-limit-a-merge).
 
 ### `merge_repo SOURCE`

@@ -2,7 +2,6 @@ package fs
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"josvisser.nl/erwtensoep/internal/archiveformat"
+	p "josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
@@ -76,15 +76,21 @@ func (r *CheckReport) readIndex() (*archiveformat.Index, error) {
 }
 
 // CheckArchive validates all stored objects, including objects absent from the
-// superblock. It never mutates storage. progress may be nil; otherwise it receives
+// superblock. It never mutates storage. onCount may be nil. It receives
 // the phase, completed object count, and total (-1 while discovering the layout).
-func CheckArchive(options *Options, progress func(phase string, count, total int)) (*CheckReport, error) {
+func CheckArchive(options *Options, onCount func(phase string, count, total int)) (*CheckReport, error) {
 	if options.ArchiveDir == "" {
 		return nil, fmt.Errorf("archive-dir is required")
 	}
 	opts := *options
 	if err := ensureStorage(&opts); err != nil {
 		return nil, err
+	}
+	progress := func(section string, count, total int) {
+		opts.Progress.Emit(p.Event{Operation: "fsck", Phase: "check", Section: section, Count: int64(count), Total: int64(total)})
+		if onCount != nil {
+			onCount(section, count, total)
+		}
 	}
 	r := &CheckReport{sb: newSuperblock(&opts), newEntries: make(map[string]Entry), remove: make(map[string]bool)}
 	if err := checkPending(opts.Storage); err != nil {
@@ -98,8 +104,9 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 	if err != nil {
 		return nil, err
 	}
-	if progress != nil {
-		progress("directory layout", 0, -1)
+	progress("directory layout", 0, -1)
+	if err := opts.ctx().Err(); err != nil {
+		return nil, err
 	}
 	inventory, err := storage.InspectArchive(opts.Storage)
 	if err != nil {
@@ -107,16 +114,22 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 	}
 	r.inventory = inventory
 	totals := make(map[string]int)
-	if progress != nil {
+	if onCount != nil || opts.Progress != nil {
 		count := len(inventory.Objects) + len(inventory.InvalidPaths) + len(inventory.EmptyDirs)
 		progress("directory layout", count, count)
 		for _, key := range inventory.Objects {
+			if err := opts.ctx().Err(); err != nil {
+				return nil, err
+			}
 			section, _, _ := strings.Cut(key, "/")
 			totals[section]++
 		}
 	}
 	seen := make(map[string]bool)
 	for _, physical := range inventory.InvalidPaths {
+		if err := opts.ctx().Err(); err != nil {
+			return nil, err
+		}
 		r.invalidPaths = append(r.invalidPaths, physical)
 		r.add("invalid layout", physical, "not a regular object at a valid storage location", "remove object without following symlinks")
 		parts := strings.Split(physical, "/")
@@ -131,10 +144,11 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 	entries := make(map[string]Entry)
 	for _, section := range []string{"blocks", "blobs", "entries"} {
 		count := 0
-		if progress != nil {
-			progress(section, count, totals[section])
-		}
+		progress(section, count, totals[section])
 		for _, key := range inventory.Objects {
+			if err := opts.ctx().Err(); err != nil {
+				return nil, err
+			}
 			if !strings.HasPrefix(key, section+"/") {
 				continue
 			}
@@ -177,9 +191,7 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 				}
 			}
 			count++
-			if progress != nil {
-				progress(section, count, totals[section])
-			}
+			progress(section, count, totals[section])
 		}
 	}
 
@@ -253,6 +265,9 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 	}
 
 	for id, entry := range entries {
+		if err := opts.ctx().Err(); err != nil {
+			return nil, err
+		}
 		r.sb.addEntry(id, entry)
 	}
 	if err := r.recoverBlobs(entries); err != nil {
@@ -294,6 +309,9 @@ func CheckArchive(options *Options, progress func(phase string, count, total int
 		}
 		return a.Detail < b.Detail
 	})
+	if err := opts.ctx().Err(); err != nil {
+		return nil, err
+	}
 	return r, nil
 }
 
@@ -367,7 +385,7 @@ func (r *CheckReport) Repair() (result error) {
 	if len(r.Issues) == 0 {
 		return nil
 	}
-	tx, err := r.sb.beginTransaction(context.Background())
+	tx, err := r.sb.beginTransaction(r.sb.options.ctx())
 	if err != nil {
 		return err
 	}
@@ -389,6 +407,9 @@ func (r *CheckReport) Repair() (result error) {
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
+		if err := r.sb.options.ctx().Err(); err != nil {
+			return err
+		}
 		key := blobKey("entries", id)
 		if _, err := storage.BlobSize(r.sb.storage, key); !errors.Is(err, os.ErrNotExist) {
 			if err != nil {
@@ -412,6 +433,9 @@ func (r *CheckReport) Repair() (result error) {
 	var errs []error
 	if inspector, ok := r.sb.storage.(storage.ArchiveInspector); ok {
 		for _, physical := range r.invalidPaths {
+			if err := r.sb.options.ctx().Err(); err != nil {
+				return err
+			}
 			if err := inspector.RemoveInvalidArchivePath(physical); err != nil && !errors.Is(err, os.ErrNotExist) {
 				errs = append(errs, err)
 			}

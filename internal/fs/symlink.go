@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"josvisser.nl/erwtensoep/internal/archiveformat"
+	"josvisser.nl/erwtensoep/internal/progress"
 )
 
 type Symlink struct {
@@ -54,7 +55,7 @@ func (sb *Superblock) mergeSymlinkEntry(sl *Symlink) (int, error) {
 		return 0, nil
 	}
 
-	fmt.Printf("%s -> %s\n", sl.Path, sl.Target)
+	sb.mergeEvent(progress.Event{Phase: "symlink", Path: sl.Path, Target: sl.Target})
 	if err := (&mergeStage{dst: sb}).stageDescriptor(sb.entriesDir, h, sl); err != nil {
 		return 0, err
 	}

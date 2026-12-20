@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/term"
+
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
@@ -55,9 +56,11 @@ func configPasswordPrompt(cmd *cobra.Command) passwordPrompt {
 				os.Exit(128 + int(sig.(syscall.Signal)))
 			}
 		}()
-		fmt.Fprint(cmd.ErrOrStderr(), label)
+		writePrompt(cmd, label)
 		password, err := term.ReadPassword(fd)
-		fmt.Fprintln(cmd.ErrOrStderr())
+		if progressMode != "json" {
+			fmt.Fprintln(cmd.ErrOrStderr())
+		}
 		if err != nil {
 			clear(password)
 			return nil, fmt.Errorf("reading configuration password: %w", err)

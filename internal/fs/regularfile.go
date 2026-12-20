@@ -5,11 +5,10 @@ import (
 	"hash/crc64"
 	"io"
 	"os"
-	"strings"
 	"sync"
+	"time"
 
-	"github.com/dustin/go-humanize"
-	"josvisser.nl/erwtensoep/internal/utils"
+	"josvisser.nl/erwtensoep/internal/progress"
 )
 
 type RegularFile struct {
@@ -89,7 +88,7 @@ func (sb *Superblock) storeBlock(id string, data []byte) error {
 			return err
 		}
 	} else {
-		fmt.Printf("Block already exists on disk: %v\n", block)
+		sb.mergeEvent(progress.Event{Phase: "reuse", Path: id, Bytes: uint64(block.Size)})
 	}
 	sb.Blocks[id] = block
 	return nil
@@ -99,9 +98,8 @@ func (sb *Superblock) storeBlock(id string, data []byte) error {
 // chunk sizes (local files, gzip streams, or tar members).
 // The caller controls when to publish the blocks and blob descriptor.
 func (rf *RegularFile) readBlob(sb *Superblock, source io.Reader, store func(string, []byte) error) (*Blob, error) {
-	sw := utils.NewStopwatch("")
-	fmt.Printf("%s [%s bytes]\n", rf.Path, humanize.Comma(rf.size))
-
+	start := time.Now()
+	sb.mergeEvent(progress.Event{Phase: "file", Path: rf.Path, Total: rf.size})
 	buf := bufPool.Get()
 	defer bufPool.Put(buf)
 
@@ -116,10 +114,9 @@ func (rf *RegularFile) readBlob(sb *Superblock, source io.Reader, store func(str
 	var countBytesRead int64
 
 	for {
-		if sb.sigReceived.Load() {
-			return nil, ErrInterrupted
+		if err := sb.options.ctx().Err(); err != nil {
+			return nil, err
 		}
-		fmt.Printf("%-12s\r", strings.ReplaceAll(humanize.Bytes(uint64(countBytesRead)), "kB", "KB"))
 		n, err := io.ReadFull(source, buf)
 		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 			return nil, err
@@ -137,6 +134,10 @@ func (rf *RegularFile) readBlob(sb *Superblock, source io.Reader, store func(str
 			return nil, err
 		}
 		blob.Blocks = append(blob.Blocks, id)
+		sb.mergeEvent(progress.Event{Phase: "read", Path: rf.Path, Bytes: uint64(countBytesRead), Total: rf.size, Blocks: uint64(len(blob.Blocks))})
+		if err := sb.options.ctx().Err(); err != nil {
+			return nil, err
+		}
 		blobIDHash.Write([]byte(id))
 		if err != nil {
 			break
@@ -146,7 +147,7 @@ func (rf *RegularFile) readBlob(sb *Superblock, source io.Reader, store func(str
 		return nil, fmt.Errorf("%s: read %d bytes, expected %d", rf.Path, countBytesRead, rf.size)
 	}
 
-	fmt.Printf("%d bytes took %s (%s/sec)\n", countBytesRead, sw.Elapsed(), humanize.Bytes(uint64(float64(countBytesRead)/sw.Elapsed().Seconds())))
+	sb.mergeEvent(progress.Event{Phase: "file_done", Path: rf.Path, Bytes: uint64(countBytesRead), Blocks: uint64(len(blob.Blocks)), Elapsed: time.Since(start)})
 	blob.ID = fmt.Sprintf("%016x", blobIDHash.Sum64())
 	return blob, nil
 }
@@ -172,7 +173,7 @@ func (sb *Superblock) mergeRegularfile(fullPath string, info os.FileInfo, relati
 
 func (sb *Superblock) inSizeRange(rf *RegularFile) bool {
 	if rf.size < sb.options.MinSize || rf.size > sb.options.MaxSize {
-		fmt.Printf("%s skipped: Size %d not in [%d, %d]\n", rf.Path, rf.size, sb.options.MinSize, sb.options.MaxSize)
+		sb.mergeEvent(progress.Event{Phase: "size_skip", Path: rf.Path, Total: rf.size})
 		return false
 	}
 	return true

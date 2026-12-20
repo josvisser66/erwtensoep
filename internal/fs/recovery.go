@@ -2,7 +2,6 @@ package fs
 
 import (
 	"bytes"
-	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -72,9 +71,9 @@ func (tx *transaction) prepareJournal() error {
 	return tx.writeJournal()
 }
 
-func (tx *transaction) clearJournal() error {
+func (tx *transaction) clearJournal(b storage.Backend) error {
 	if tx.started && tx.durable() {
-		if err := tx.live.storage.DeleteBlob(storage.JournalKey); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := b.DeleteBlob(storage.JournalKey); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("could not finish transaction journal: %w", err)
 		}
 	}
@@ -145,7 +144,7 @@ func Recover(options *Options, abandoned string) (count int, err error) {
 			return 0, err
 		}
 	}
-	lock, err := b.LockWriter(context.Background())
+	lock, err := b.LockWriter(options.ctx())
 	if err != nil {
 		return 0, err
 	}
@@ -195,6 +194,9 @@ func Recover(options *Options, abandoned string) (count int, err error) {
 	}
 	removable := keys[:0]
 	for _, key := range keys {
+		if err := options.ctx().Err(); err != nil {
+			return 0, err
+		}
 		section, id, _ := strings.Cut(key, "/")
 		if !archiveformat.ValidID(id) {
 			return 0, fmt.Errorf("invalid journal object %q", key)
@@ -233,7 +235,7 @@ func Recover(options *Options, abandoned string) (count int, err error) {
 	if current.id != sb.indexID {
 		return 0, ErrChanged
 	}
-	if err := deleteObjects(b, removable); err != nil {
+	if err := deleteWithProgress(options.ctx(), b, removable, options.Progress, "recover"); err != nil {
 		return 0, err
 	}
 	if err := b.DeleteBlob(storage.JournalKey); err != nil {

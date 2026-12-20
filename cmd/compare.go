@@ -3,11 +3,10 @@ package main
 import (
 	"errors"
 	"fmt"
-	"strings"
-	"time"
 
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
+
 	"josvisser.nl/erwtensoep/internal/fs"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
@@ -81,7 +80,7 @@ func init() {
 				right.S3.Region = rightRegion
 				right.S3.OverrideRegion = true
 			}
-			compareOptions := fs.CompareOptions{Shallow: shallow, Left: left, Right: right,
+			compareOptions := fs.CompareOptions{Context: options.Context, Events: options.Progress, Shallow: shallow, Left: left, Right: right,
 				Issue: func(issue fs.CompareIssue) error {
 					label := issue.Kind
 					if issue.Side != "" {
@@ -90,17 +89,6 @@ func init() {
 					_, err := fmt.Fprintf(cmd.OutOrStdout(), "[%s] %q: %s\n", label, issue.Path, issue.Detail)
 					return err
 				},
-			}
-			if verbose {
-				var lastPhase string
-				var lastUpdate time.Time
-				compareOptions.Progress = func(side string, paths, bytes int64) {
-					if side != lastPhase || time.Since(lastUpdate) >= 2*time.Second {
-						size := strings.TrimSpace(strings.TrimSuffix(humanize.IBytes(uint64(bytes)), "B"))
-						fmt.Fprintf(cmd.ErrOrStderr(), "Checking %s: %s paths, %s file bytes\n", side, humanize.Comma(paths), size)
-						lastPhase, lastUpdate = side, time.Now()
-					}
-				}
 			}
 			report, err := fs.CompareArchives(leftArchive, rightArchive, compareOptions)
 			if err != nil {

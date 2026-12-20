@@ -2,6 +2,7 @@ package storage
 
 import (
 	"archive/tar"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,10 +12,13 @@ import (
 	"sort"
 	"strings"
 
+	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/tarutil"
 )
 
 type TarOptions struct {
+	Context  context.Context
+	Events   progress.Reporter
 	Prefix   string // Empty detects an enclosing directory; "." means none.
 	Progress func(paths, bytes int64)
 }
@@ -23,6 +27,7 @@ type TarOptions struct {
 // on demand. It owns no long-lived file descriptors or extracted object files.
 // The source must remain unchanged while the backend is in use.
 type TarBackend struct {
+	ctx      context.Context
 	filename string
 	info     os.FileInfo
 	members  map[string]tarObject // Physical paths relative to the repository root.
@@ -47,6 +52,12 @@ func IsTarArchive(location string) bool {
 }
 
 func NewTarBackend(filename string, options TarOptions) (*TarBackend, error) {
+	if options.Context == nil {
+		options.Context = context.Background()
+	}
+	if err := options.Context.Err(); err != nil {
+		return nil, err
+	}
 	filename, err := filepath.Abs(filename)
 	if err != nil {
 		return nil, err
@@ -77,7 +88,7 @@ func NewTarBackend(filename string, options TarOptions) (*TarBackend, error) {
 	if magic == [2]byte{0x1f, 0x8b} {
 		return nil, errors.New("tar repositories require an uncompressed .tar file; decompress the tar container first (stored objects remain compressed)")
 	}
-	b := &TarBackend{filename: filename, info: info, members: make(map[string]tarObject)}
+	b := &TarBackend{ctx: options.Context, filename: filename, info: info, members: make(map[string]tarObject)}
 	prefix := options.Prefix
 	if prefix != "" {
 		prefix, err = tarutil.Path(prefix, true)
@@ -86,14 +97,18 @@ func NewTarBackend(filename string, options TarOptions) (*TarBackend, error) {
 		}
 	}
 	var count, bytes int64
-	progress := func() {
+	report := func() {
+		options.Events.Emit(progress.Event{Operation: "index", Phase: "tar_index", Path: filename, Count: count, Bytes: uint64(bytes)})
 		if options.Progress != nil {
 			options.Progress(count, bytes)
 		}
 	}
-	progress()
+	report()
 	reader := tar.NewReader(source) // Keep Seek available to skip stored payloads.
 	for {
+		if err := b.ctx.Err(); err != nil {
+			return nil, err
+		}
 		h, err := reader.Next()
 		if errors.Is(err, io.EOF) {
 			break
@@ -116,7 +131,7 @@ func NewTarBackend(filename string, options TarOptions) (*TarBackend, error) {
 			return nil, err
 		}
 		count++
-		progress()
+		report()
 		if h.Typeflag == tar.TypeDir {
 			continue
 		}
@@ -156,7 +171,7 @@ func NewTarBackend(filename string, options TarOptions) (*TarBackend, error) {
 		b.members[name] = object
 		bytes += h.Size
 	}
-	if err := tarutil.CheckPadding(source, make([]byte, 256*1024)); err != nil {
+	if err := tarutil.CheckPadding(ContextReader{b.ctx, source}, make([]byte, 256*1024)); err != nil {
 		return nil, err
 	}
 	if err := b.resolveLinks(); err != nil {
@@ -165,12 +180,18 @@ func NewTarBackend(filename string, options TarOptions) (*TarBackend, error) {
 	if err := b.unchanged(); err != nil {
 		return nil, err
 	}
-	progress()
+	report()
+	if err := b.ctx.Err(); err != nil {
+		return nil, err
+	}
 	return b, nil
 }
 
 func (b *TarBackend) resolveLinks() error {
 	for name, member := range b.members {
+		if err := b.ctx.Err(); err != nil {
+			return err
+		}
 		if member.kind != tar.TypeLink {
 			continue
 		}
@@ -284,6 +305,9 @@ func (b *TarBackend) ListBlobs(prefix string, fn func(string) error) error {
 	}
 	var keys []string
 	for physical, member := range b.members {
+		if err := b.ctx.Err(); err != nil {
+			return err
+		}
 		if !strings.HasPrefix(physical, prefix) || member.kind != tar.TypeReg {
 			continue
 		}
@@ -306,6 +330,9 @@ func (b *TarBackend) InspectArchive() (*Inventory, error) {
 	}
 	result := &Inventory{}
 	for physical, member := range b.members {
+		if err := b.ctx.Err(); err != nil {
+			return nil, err
+		}
 		section, _, _ := strings.Cut(physical, "/")
 		if !archiveSection(section) {
 			continue

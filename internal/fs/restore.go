@@ -10,7 +10,9 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
 	"josvisser.nl/erwtensoep/internal/archiveformat"
+	"josvisser.nl/erwtensoep/internal/progress"
 )
 
 // Restore extracts the newest versions matching patterns into outDir, without
@@ -86,6 +88,9 @@ func (sb *Superblock) matchingPaths(patterns []string) []string {
 // Validate the entire selection before writing any output. Selection and
 // cancellation belong to the caller; library operations never prompt.
 func (sb *Superblock) RestoreVersions(selected map[string]string, outDir string) (int, error) {
+	if err := sb.options.ctx().Err(); err != nil {
+		return 0, err
+	}
 	if outDir == "" {
 		return 0, errors.New("output directory not specified")
 	}
@@ -98,6 +103,9 @@ func (sb *Superblock) RestoreVersions(selected map[string]string, outDir string)
 	paths := make([]string, 0, len(selected))
 	entries := make(map[string]Entry, len(selected))
 	for p, id := range selected {
+		if err := sb.options.ctx().Err(); err != nil {
+			return 0, err
+		}
 		entry := sb.Entries[p][id]
 		if entry == nil || entry.GetPath() != p {
 			return 0, fmt.Errorf("%s: invalid saved version %s", p, id)
@@ -128,6 +136,10 @@ func (sb *Superblock) RestoreVersions(selected map[string]string, outDir string)
 	defer unix.Close(root)
 	restored := 0
 	for _, p := range paths {
+		sb.options.Progress.Emit(progress.Event{Operation: "restore", Phase: "restore_entry", Path: p, Entries: uint64(restored), Total: int64(len(paths))})
+		if err := sb.options.ctx().Err(); err != nil {
+			return restored, err
+		}
 		written, err := sb.restoreEntry(root, entries[p])
 		if written {
 			restored++
@@ -136,6 +148,7 @@ func (sb *Superblock) RestoreVersions(selected map[string]string, outDir string)
 			return restored, fmt.Errorf("restore %q: %w", p, err)
 		}
 	}
+	sb.options.Progress.Emit(progress.Event{Operation: "restore", Phase: "complete", Entries: uint64(restored), Total: int64(len(paths))})
 	return restored, nil
 }
 
@@ -250,6 +263,9 @@ func (sb *Superblock) restoreEntry(root int, entry Entry) (written bool, err err
 		return false, errors.New("unknown entry type")
 	}
 
+	if err := sb.options.ctx().Err(); err != nil {
+		return false, errors.Join(err, unix.Unlinkat(dir, temp, 0))
+	}
 	// Rename replaces a file or the link itself atomically. Linkat publishes
 	// without clobbering an entry created after the existence check.
 	if policy == "skip" || policy == "error" {
@@ -278,7 +294,10 @@ func (sb *Superblock) writeRestoredFile(file *os.File, dir int, rf *RegularFile)
 		return err
 	}
 	var written int64
-	for _, id := range blob.Blocks {
+	for i, id := range blob.Blocks {
+		if err := sb.options.ctx().Err(); err != nil {
+			return err
+		}
 		expected := sb.Blocks[id]
 		if expected == nil || expected.ID != id || archiveformat.CheckBlock(id, expected.Size) != nil {
 			return fmt.Errorf("invalid or missing block %s", id)
@@ -291,6 +310,10 @@ func (sb *Superblock) writeRestoredFile(file *os.File, dir int, rf *RegularFile)
 			return fmt.Errorf("block %s size mismatch", id)
 		}
 		written += int64(block.Size)
+		sb.options.Progress.Emit(progress.Event{Operation: "restore", Phase: "restore_block", Path: rf.Path, Blocks: uint64(i + 1), Bytes: uint64(written), Total: rf.size})
+		if err := sb.options.ctx().Err(); err != nil {
+			return err
+		}
 	}
 	if written != rf.size {
 		return fmt.Errorf("file size mismatch: wrote %d bytes, expected %d", written, rf.size)

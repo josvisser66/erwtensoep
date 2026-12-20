@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+
 	"josvisser.nl/erwtensoep/internal/fs"
 )
 
@@ -41,7 +42,7 @@ var restoreCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		v := newVersionSelector(sb, bufio.NewReader(cmd.InOrStdin()), cmd.OutOrStdout(), latest)
+		v := newVersionSelector(sb, bufio.NewReader(commandInput(cmd)), cmd.OutOrStdout(), latest)
 		selected := make(map[string]string)
 		for _, name := range targets {
 			choice, err := v.choose(name)
