@@ -33,10 +33,14 @@ const (
 type passwordPrompt func(label string) ([]byte, error)
 
 func configPasswordPrompt(cmd *cobra.Command) passwordPrompt {
+	return terminalPasswordPrompt(cmd, "configuration")
+}
+
+func terminalPasswordPrompt(cmd *cobra.Command, subject string) passwordPrompt {
 	return func(label string) ([]byte, error) {
 		in, ok := cmd.InOrStdin().(*os.File)
 		if !ok || !term.IsTerminal(int(in.Fd())) {
-			return nil, errors.New("configuration password required but stdin is not a terminal")
+			return nil, fmt.Errorf("%s password required but stdin is not a terminal", subject)
 		}
 		fd := int(in.Fd())
 		state, err := term.GetState(fd)
@@ -63,10 +67,10 @@ func configPasswordPrompt(cmd *cobra.Command) passwordPrompt {
 		}
 		if err != nil {
 			clear(password)
-			return nil, fmt.Errorf("reading configuration password: %w", err)
+			return nil, fmt.Errorf("reading %s password: %w", subject, err)
 		}
 		if len(password) == 0 {
-			return nil, errors.New("configuration password cannot be empty")
+			return nil, fmt.Errorf("%s password cannot be empty", subject)
 		}
 		return password, nil
 	}

@@ -28,7 +28,7 @@ func (b *LocalBackend) GetBlob(key string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	if key == JournalKey {
+	if key == JournalKey || key == EncryptionHeader {
 		return os.OpenFile(full, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	}
 	return os.Open(full)
@@ -40,7 +40,7 @@ func (b *LocalBackend) BlobSize(key string) (int64, error) {
 		return 0, err
 	}
 	stat := os.Stat
-	if key == JournalKey {
+	if key == JournalKey || key == EncryptionHeader {
 		stat = os.Lstat
 	}
 	info, err := stat(full)
@@ -101,13 +101,16 @@ func (b *LocalBackend) DeleteBlob(key string) error {
 	if prefix, id, ok := splitFanoutKey(key); ok {
 		return b.deleteObject(fanoutPath(prefix, id))
 	}
-	if id, ok := strings.CutPrefix(key, "index/"); ok && len(id) == 64 && !strings.Contains(id, "/") {
-		return b.deleteObject(filepath.Join("index", id))
+	if id, ok := strings.CutPrefix(key, "index/"); ok {
+		id = strings.TrimPrefix(id, "snapshots/")
+		if len(id) == 64 && !strings.Contains(id, "/") {
+			return b.deleteObject(filepath.FromSlash(key))
+		}
 	}
 	if err := os.Remove(full); err != nil {
 		return err
 	}
-	if key == JournalKey {
+	if key == JournalKey || key == EncryptionHeader {
 		return b.syncRoot()
 	}
 	return b.pruneParents(full)

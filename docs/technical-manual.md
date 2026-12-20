@@ -63,6 +63,8 @@ erwtensoep/
 | `cmd/merge_repo.go`, `internal/fs/merge_repo.go`, `internal/storage/transfer.go` | Repository version union, block reuse, hard links, server-side copies and fallback transfers. |
 | [`internal/archiveformat`](../internal/archiveformat), [`internal/fs/metadata.go`](../internal/fs/metadata.go), [`objects.go`](../internal/fs/objects.go) | Shared index decoding, record validation, reference checks and compressed object readers. |
 | [`internal/fs/fsck.go`](../internal/fs/fsck.go) | Inspection, repair planning and repair execution. |
+| [`cmd/snapshot.go`](../cmd/snapshot.go), [`internal/fs/snapshot.go`](../internal/fs/snapshot.go) | Snapshot catalog, historical views and object retention. |
+| [`cmd/repository_password.go`](../cmd/repository_password.go), [`internal/storage/encryption.go`](../internal/storage/encryption.go) | Repository password input, authenticated object encryption and transaction support. |
 | `internal/fs/verify.go`, `rebuild.go` | Object verification and separate index reconstruction. |
 | [`index.go`](../internal/fs/index.go), [`segments.go`](../internal/fs/segments.go) | Index query interface and version 1 segment storage. |
 | [`migrate.go`](../internal/fs/migrate.go), [`identity.go`](../internal/fs/identity.go) | Version conversion and object identity. |
@@ -73,8 +75,9 @@ erwtensoep/
 Direct dependencies declared in [go.mod](../go.mod) are Cobra and pflag for
 commands/options, `go-humanize` for formatted sizes, and `golang.org/x/term` for
 terminal editing and paging. AWS SDK for Go v2 supplies the S3 client, endpoint
-resolution, signing, and retries; Smithy supplies API/HTTP error types. `x/sys`,
-`mousetrap`, and SDK support modules are indirect dependencies. Gzip, JSON,
+resolution, signing, and retries; Smithy supplies API/HTTP error types. `x/crypto` provides Argon2id
+and XChaCha20-Poly1305, and `x/sys` supplies Unix system calls. `mousetrap`
+and SDK support modules are indirect dependencies. Gzip, JSON,
 hashing, filesystem access, and concurrency primitives come from the Go standard
 library. The module declares Go 1.23.2; the selected SDK versions preserve that
 requirement. Exact dependency versions are recorded in the module files.
@@ -256,7 +259,8 @@ schemas and sorted keys as the inline index. An empty repository has
 
 [`fs.Index`](../internal/fs/index.go) provides `Lookup`, `List`, `GetBlob`
 and `GetBlock`. The version 0 implementation uses validated in-memory maps.
-The version 1 implementation opens just the manifest. An exact lookup
+The version 1 implementation opens the manifest and, when present, the
+snapshot catalog. `Snapshots` lists that catalog. An exact lookup
 fetches at most one segment. A prefix listing scans entry segments and
 skips blob and block metadata. The `ls` command uses this interface.
 Point queries validate the requested records and the containing segment.
@@ -270,9 +274,38 @@ only if its contents are absent. Writes use the existing journal, lock
 and conditional root publication. A failed publication rolls back staged
 objects. Recovery refuses to delete any segment in the active manifest.
 `fsck` can reconstruct missing or corrupt segments from stored descriptors.
-A missing root can be reconstructed from the object ID widths. Mixed
+If no snapshot catalog exists, a missing root's version can be inferred
+from the object ID widths. Mixed
 formats prevent repair. Old segments stay available to backup manifests.
 There is currently no automatic collection of superseded segments.
+
+### Named snapshots
+
+Version 1 reserves the manifest slot `snapshots/0`. Its digest identifies a
+gzip-compressed JSON map at `index/snapshots/<digest>`. Every value records
+the captured `generation`, `last_update`, creation time (`created`), and
+the immutable data `segments` map, excluding the catalog itself. Readers
+validate names, reject nested catalogs and verify segment digests. Version 1
+binaries predating snapshots reject the unknown slot.
+
+Creation and deletion use the normal writer lock, generation check, journal
+and atomic root publication. They reuse the data segment IDs. Selecting a
+snapshot substitutes its saved manifest and wraps the backend read-only.
+A live removal or move filters its planned deletions against every saved
+graph before publication. Deleting a snapshot starts with its referenced
+objects and subtracts live references and those of the remaining snapshots.
+Recovery also checks historical references before removing objects. Scanning
+multiple snapshots for cleanup loads one historical index at a time.
+
+Live `verify` checks the union of all reachable objects. A selected view
+restricts the inventory to that generation. `fsck` checks snapshot-only
+objects independently and excludes them from live reconstruction and
+orphan recovery. Damaged historical data can block repair. If a root is
+missing or malformed, the separate catalog directory signals that a blind
+rebuild could resurrect historical entries. Even a superseded catalog
+causes a conservative refusal until a valid manifest is restored. Old
+segments and catalogs are retained, but only current snapshot references
+protect file data against reclamation.
 
 ### Record schemas
 
@@ -376,7 +409,42 @@ checks the decoded length against them. The superblock uses a separate gzip
 JSON writer and does not use this custom field.
 
 Gzip trailers provide their own checksum and length check, separate from
-the object's CRC64 or SHA-256 identity. The archive data is unencrypted.
+the object's CRC64 or SHA-256 identity. Optional repository encryption
+wraps the compressed bytes.
+
+### Repository encryption
+
+A storage adapter handles encryption independently of `config encrypt`.
+Opening an encrypted repository checks a 64-byte file named `erwtensoep.key`.
+It contains ASCII `ERWTENC1`, a random 16-byte salt, a random 24-byte
+nonce and a 16-byte authentication tag for empty plaintext. The associated
+data is the magic followed by the salt. Argon2id derives a 32-byte key
+from the password and salt with three passes, 64 MiB and four lanes.
+These parameters are fixed by the format. The header contains no plaintext
+key. The writer installs or rechecks it under the repository lock.
+
+Each normal object stores `ERWTENC1`, a fresh 24-byte nonce and the
+XChaCha20-Poly1305 ciphertext with its 16-byte tag. Associated data is
+`ERWTENC1`, a single zero byte and the canonical storage key. Swapping
+objects between names therefore fails authentication. Index backups,
+rebuild candidates and snapshot catalogs have their own names and nonces.
+Verification precedes decompression. Data reads buffer one encrypted
+object at a time per reader. The block size limit also bounds encrypted
+block reads. Index and object IDs refer to the bytes before encryption.
+Storage statistics count the physical sizes, including encryption overhead.
+
+The transaction journal starts with `ERWTENC1` and a raw base64-encoded
+sealed header followed by LF. Each appended local intent has its own nonce
+and tag, bound to that header and its zero-based position. A partial last
+line precedes the corresponding object creation and can be ignored. S3
+keeps its conditional index writes and transaction ownership tags. Lock
+claims, physical object keys, sizes and equality remain visible. Object
+authentication does not prevent deletion or replay of an older repository.
+
+`merge_repo` streams missing blocks through the client whenever either
+repository is encrypted. The destination applies its own storage policy,
+independently of the source. Physical `compare` bypasses this adapter,
+so it can compare a directory to a tar copy without the repository password.
 
 ## Storage abstraction
 
@@ -1172,7 +1240,8 @@ reconciliation and repair do not currently have separate percentage callbacks.
 ### Rebuild
 
 `RebuildSuperblock` reconstructs a separate index from stored descriptors
-without relying on the active index. It checks descriptor gzip streams, original
+and consults the active manifest to exclude historical data when snapshots
+exist. It checks descriptor gzip streams, original
 lengths, JSON fields and IDs using the same readers as `fsck`. It reads each
 referenced block header once and checks the four-byte original length, block
 size limits and blob and entry size totals. A validation failure leaves both
@@ -1187,17 +1256,17 @@ recovery and storage layout repairs.
 - The full superblock and fsck inventory/repair state live in memory.
   The browsers also keep a sorted path list. File reads stream blocks, but
   metadata memory usage grows with archive size.
-- Coordination covers cooperating writers. Readers do not take snapshots.
+- Coordination covers cooperating writers. Readers do not automatically pin generations.
   Keep sources idle during reads and avoid older writers and external edits.
   The history-file lock is independent. The journal supports process
   interruption recovery. It cannot compensate for storage losing durable data.
-- Checksums detect accidental changes within their limits; they do not
-  authenticate a hostile archive. Gzip is not encryption.
+- Checksums detect accidental changes. Only encrypted archives authenticate
+  stored object contents with a secret key.
 - Source files can change during ingestion; metadata and block reads are not
   captured from a filesystem snapshot. Preserved modification times can
   defeat the optional metadata-only modes.
-- Versions are per path, not named backup snapshots. “Latest” follows file
-  modification time. The command's numbered chooser supports older versions;
+- A snapshot captures all per-path versions in a generation. “Latest” follows
+  file modification time within the selected view. The command's numbered chooser supports older versions;
   there is no date or version-ID command-line flag.
 - Directory metadata, empty directories, hard-link relationships, ACLs, and
   extended attributes are not represented. Owner/group names are recorded but
@@ -1258,6 +1327,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 
 | Test area | Important behaviors |
 | --- | --- |
+| `internal/fs/snapshot_test.go`, `cmd/phase_eight_test.go` | Snapshot retention, interrupted publication, lost manifests, encrypted migration and transfers, tamper detection, read-only tar restore, local and mock S3 recovery. |
 | `cmd/config_command_test.go` | Strict validation, effective defaults and overrides, alias resolution, credential redaction on both output streams and offline inspection. |
 | `cmd/config_encrypt_test.go` | Credential encryption and tamper detection, safe file replacement, noninteractive failures and one unlock across two S3 buckets. |
 | `internal/storage/location_test.go`, `cmd/repository_url_test.go`, `cmd/repository_alias_test.go` | Named repositories, literal `@` paths, URL parsing, legacy path selection, configuration, read-only access, comparison operands and local merge exclusions. |

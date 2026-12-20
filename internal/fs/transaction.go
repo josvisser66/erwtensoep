@@ -30,6 +30,7 @@ var (
 // mutations replace those maps or explicitly detach them first. Only confirmed
 // publication advances the live generation, including after a lost response.
 type transaction struct {
+	intents                       int
 	trackMu                       sync.Mutex // Serialize journal intents from parallel block writers.
 	live, work                    *Superblock
 	lock                          *storage.WriterLock
@@ -40,6 +41,7 @@ type transaction struct {
 	dirty                         bool
 	checkpointErr                 error
 	copiedVersions                map[string]bool
+	catalogOnly                   bool
 	removal                       *removalPlan
 }
 
@@ -66,9 +68,28 @@ func (sb *Superblock) beginTransaction(ctx context.Context) (*transaction, error
 		if _, err := tx.current(false); err != nil {
 			return nil, errors.Join(err, lock.Release())
 		}
+		if sb.indexID == "" && !storage.IsEncrypted(sb.storage) {
+			// Another writer may have initialized encryption before we acquired
+			// the lock, even if it never published a first generation.
+			exists, err := storage.BlobExists(sb.storage, storage.EncryptionHeader)
+			if err != nil {
+				return nil, errors.Join(err, lock.Release())
+			}
+			if exists {
+				return nil, errors.Join(storage.ErrEncrypted, lock.Release())
+			}
+		}
+		if err := storage.BindEncryption(sb.storage); err != nil {
+			return nil, errors.Join(err, lock.Release())
+		}
 		// A lost version 1 root must never cause an implicit version 0
 		// initialization over existing segments. Recovery reads the journal
 		// independently, so it can still roll back a stopped first publication.
+		if sb.Version == archiveformat.SegmentedVersion && sb.indexID == "" {
+			if err := sb.requireNoCatalog(); err != nil {
+				return nil, errors.Join(err, lock.Release())
+			}
+		}
 		if sb.Version == archiveformat.Version && sb.indexID == "" {
 			if err := sb.storage.ListBlobs("index/", func(string) error {
 				return errors.New("found index segments without a superblock; run recover or fsck before writing")
@@ -79,7 +100,7 @@ func (sb *Superblock) beginTransaction(ctx context.Context) (*transaction, error
 	}
 	w := newSuperblock(sb.options)
 	w.storage, w.sbFile, w.tx = sb.storage, sb.sbFile, tx
-	w.Version, w.segments = sb.Version, sb.segments
+	w.Version, w.segments, w.snapshots = sb.Version, sb.segments, sb.snapshots
 	w.Entries, w.Blobs, w.Blocks = sb.Entries, sb.Blobs, sb.Blocks
 	w.Generation, w.LastUpdate, w.readFromDisk, w.indexID = sb.Generation, sb.LastUpdate, sb.readFromDisk, sb.indexID
 	w.bytesWritten, w.totalBytesWritten = sb.bytesWritten, sb.totalBytesWritten
@@ -94,6 +115,7 @@ func (sb *Superblock) beginTransaction(ctx context.Context) (*transaction, error
 func (tx *transaction) reset() error {
 	tx.plan = journal{Base: tx.live.indexID}
 	tx.dirty = false
+	tx.intents = 0
 	tx.started, tx.published, tx.uncertain = false, false, false
 	if tx.lock == nil {
 		return nil
@@ -103,9 +125,7 @@ func (tx *transaction) reset() error {
 		return err
 	}
 	tx.plan.ID = hex.EncodeToString(nonce[:])
-	if b, ok := tx.live.storage.(*storage.S3Backend); ok {
-		tx.work.storage = b.ForTransaction(tx.plan.ID)
-	}
+	tx.work.storage = storage.ForTransaction(tx.live.storage, tx.plan.ID)
 	return nil
 }
 
@@ -182,12 +202,11 @@ func (tx *transaction) track(key string) error {
 		tx.checkpointErr = fmt.Errorf("%w: start journal: %w", ErrCommit, err)
 		return tx.checkpointErr
 	}
-	if b, ok := tx.live.storage.(*storage.LocalBackend); ok {
-		if err := b.AppendIntent(key); err != nil {
-			tx.checkpointErr = fmt.Errorf("%w: record intent: %w", ErrCommit, err)
-			return tx.checkpointErr
-		}
+	if err := storage.AppendIntent(tx.live.storage, key, tx.intents); err != nil {
+		tx.checkpointErr = fmt.Errorf("%w: record intent: %w", ErrCommit, err)
+		return tx.checkpointErr
 	}
+	tx.intents++
 	tx.plan.Created = append(tx.plan.Created, key)
 	return nil
 }
@@ -210,14 +229,14 @@ func (sb *Superblock) encodeIndex() ([]byte, error) {
 
 func (tx *transaction) publish(previous indexState, data []byte) error {
 	b := tx.live.storage
-	s3, remote := b.(*storage.S3Backend)
+	_, remote := storage.S3Writer(b)
 	// A conditional PUT closes the race between the backup and publication.
 	// Otherwise recheck the exact bytes under the writer lock at the last moment.
 	if remote && (previous.id == "" || previous.etag != "") {
 		if err := tx.lock.Check(); err != nil {
 			return err
 		}
-		err := s3.PublishIndex(tx.live.sbFile, data, previous.id != "", previous.etag)
+		err := storage.PublishConditional(b, tx.live.sbFile, data, previous.id != "", previous.etag)
 		if !errors.Is(err, storage.ErrConditionsUnsupported) {
 			return err
 		}
@@ -244,6 +263,14 @@ func (tx *transaction) commit() error {
 	}
 	w, sb := tx.work, tx.live
 	defer w.options.Progress.Measure("index", "write_index", w.options.ArchiveDir)()
+	protected, err := w.protectSnapshots(tx.plan.Retire)
+	if err != nil {
+		return err
+	}
+	if tx.plan.Repair && len(protected) != len(tx.plan.Retire) {
+		return errors.New("repair would discard data referenced by a snapshot: restore the damaged objects from backup")
+	}
+	tx.plan.Retire = protected
 	w.Generation++
 	w.LastUpdate = time.Now()
 	data, err := w.encodeIndex()
@@ -285,7 +312,7 @@ func (tx *transaction) commit() error {
 	}
 	tx.published = true
 
-	sb.Version, sb.segments = w.Version, w.segments
+	sb.Version, sb.segments, sb.snapshots = w.Version, w.segments, w.snapshots
 	sb.Entries, sb.Blobs, sb.Blocks = w.Entries, w.Blobs, w.Blocks
 	sb.refsValid = false
 	if tx.removal != nil {

@@ -29,6 +29,9 @@ type manifest struct {
 const digits = "0123456789abcdef"
 
 func slot(section, key string) string {
+	if section == "snapshots" {
+		return snapshotSlot
+	}
 	sum := sha256.Sum256([]byte(key))
 	return section + "/" + string(digits[sum[0]>>4])
 }
@@ -36,7 +39,7 @@ func slot(section, key string) string {
 func validateManifest(segments map[string]string) error {
 	for name, id := range segments {
 		section, suffix, _ := strings.Cut(name, "/")
-		if (section != "entries" && section != "blocks" && section != "blobs") ||
+		if (section != "entries" && section != "blocks" && section != "blobs" && name != snapshotSlot) ||
 			len(suffix) != 1 || !strings.Contains(digits, suffix) || !archiveformat.ValidIDFor(archiveformat.SegmentedVersion, id) {
 			return fmt.Errorf("invalid index segment %q with digest %q", name, id)
 		}
@@ -46,15 +49,25 @@ func validateManifest(segments map[string]string) error {
 
 func (sb *Superblock) encodeManifest() ([]byte, error) {
 	segments := make(map[string]string)
-	plan := sb.pendingRemoval()
-	if err := stageSection(sb, segments, "blocks", sb.Blocks, plan.blockRecord); err != nil {
-		return nil, err
+	if sb.tx != nil && sb.tx.catalogOnly {
+		maps.Copy(segments, sb.segments)
+		delete(segments, snapshotSlot)
+	} else {
+		plan := sb.pendingRemoval()
+		if err := stageSection(sb, segments, "blocks", sb.Blocks, plan.blockRecord); err != nil {
+			return nil, err
+		}
+		if err := stageSection(sb, segments, "blobs", sb.Blobs, plan.blobRecord); err != nil {
+			return nil, err
+		}
+		if err := stageSection(sb, segments, "entries", sb.Entries, plan.entryRecord); err != nil {
+			return nil, err
+		}
 	}
-	if err := stageSection(sb, segments, "blobs", sb.Blobs, plan.blobRecord); err != nil {
-		return nil, err
-	}
-	if err := stageSection(sb, segments, "entries", sb.Entries, plan.entryRecord); err != nil {
-		return nil, err
+	if len(sb.snapshots) > 0 {
+		if err := stageSection(sb, segments, "snapshots", sb.snapshots, func(_ string, r snapshotRecord) (snapshotRecord, bool) { return r, true }); err != nil {
+			return nil, err
+		}
 	}
 	var out bytes.Buffer
 	gz := gzip.NewWriter(&out)
@@ -96,7 +109,7 @@ func stageSection[T any](sb *Superblock, next map[string]string, section string,
 		if sb.segments[name] == id {
 			continue
 		}
-		key := "index/" + id
+		key := segmentKey(name, id)
 		// A previous generation may already have stored exactly this segment.
 		// Never trust an unreferenced object just because its name matches.
 		old, err := readRawObject(sb.storage, key)
@@ -127,7 +140,7 @@ func readSegment[T any](sb *Superblock, name string) (map[string]T, error) {
 	if !present {
 		return nil, nil
 	}
-	key := "index/" + id
+	key := segmentKey(name, id)
 	data, err := readRawObject(sb.storage, key)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", key, err)
@@ -168,6 +181,9 @@ func (sb *Superblock) expandSegments(idx *archiveformat.Index, repair bool) erro
 	idx.Blocks = make(map[string]json.RawMessage)
 	idx.Blobs = make(map[string]json.RawMessage)
 	for name := range idx.Segments {
+		if name == snapshotSlot {
+			continue
+		}
 		var err error
 		if strings.HasPrefix(name, "entries/") {
 			var rows map[string]map[string]json.RawMessage

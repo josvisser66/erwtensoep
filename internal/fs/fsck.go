@@ -57,6 +57,9 @@ func (r *CheckReport) readIndex() (*archiveformat.Index, error) {
 	reader, key, err := openStoredSuperblock(r.sb.storage)
 	r.indexKey = key
 	if errors.Is(err, os.ErrNotExist) {
+		if err := r.sb.requireNoCatalog(); err != nil {
+			return nil, err
+		}
 		r.add("missing", key, "archive index is absent", "rebuild from valid stored objects")
 		return &archiveformat.Index{}, nil
 	}
@@ -68,7 +71,7 @@ func (r *CheckReport) readIndex() (*archiveformat.Index, error) {
 		return nil, err
 	}
 
-	if err := r.sb.expandSegments(index, true); err != nil {
+	if err := r.sb.expandSegments(index, len(r.sb.snapshots) == 0); err != nil {
 		return nil, err
 	}
 	r.sb.Generation, r.sb.LastUpdate = index.Generation, index.LastUpdate
@@ -106,6 +109,14 @@ func CheckArchive(options *Options, onCount func(phase string, count, total int)
 	index, err := r.readIndex()
 	if err != nil {
 		return nil, err
+	}
+	historical, err := r.sb.snapshotOnly(index)
+	if err != nil {
+		return nil, err
+	}
+	reportDamage := func(key string, err error) {
+		r.add("snapshot data", key, err.Error(), "restore this object from a backup")
+		r.blocked = fmt.Errorf("cannot repair damaged snapshot data: %s: %w", key, err)
 	}
 	progress("directory layout", 0, -1)
 	if err := opts.ctx().Err(); err != nil {
@@ -164,6 +175,15 @@ func CheckArchive(options *Options, onCount func(phase string, count, total int)
 			if !strings.HasPrefix(key, section+"/") {
 				continue
 			}
+			if historical[key] {
+				if err := r.sb.verifyObject(key); err != nil {
+					reportDamage(key, err)
+				}
+				delete(historical, key)
+				count++
+				progress(section, count, totals[section])
+				continue
+			}
 			seen[key] = true
 			id := strings.TrimPrefix(key, section+"/")
 			var contentErr error
@@ -205,6 +225,10 @@ func CheckArchive(options *Options, onCount func(phase string, count, total int)
 			count++
 			progress(section, count, totals[section])
 		}
+	}
+
+	for key := range historical {
+		reportDamage(key, os.ErrNotExist)
 	}
 
 	// A valid blob descriptor is still unusable if any data block is absent.

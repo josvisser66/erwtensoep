@@ -17,6 +17,8 @@ them, remove paths, and check or repair the archive.
 - [Understand archive paths and versions](#understand-archive-paths-and-versions)
 - [Files and directories with the same name](#files-and-directories-with-the-same-name)
 - [Common tasks](#common-tasks)
+  - [Encrypt a repository](#encrypt-a-repository)
+  - [Snapshot commands](#snapshot-commands)
 - [Configuration](#configuration)
 - [Subcommand reference](#subcommand-reference)
 - [Interactive command reference](#interactive-command-reference)
@@ -49,6 +51,8 @@ erwtensoep --archive-dir ARCHIVE SUBCOMMAND [OPTIONS] [ARGUMENTS...]
 | `-a`, `--archive-dir LOCATION` | Repository `@name`, URL or bare path. Supply it here or in configuration for archive operations. |
 | `--storage-backend NAME` | `auto` selects storage from the location. Also accepts `local`, `tar`, `s3`, and `memory`. See the selection rules below. |
 | `--read-only` | Treat any repository as read-only. Write commands fail before repository access; interactive removal and repairs are also denied. Tar repositories are always read-only. |
+| `--password-file FILE` | Read the repository password from this file when needed. See [repository encryption](#encrypt-a-repository). |
+| `--snapshot NAME` | Read a [saved version 1 generation](#snapshot-commands) with `ls`, `stats`, `restore`, `verify`, `cli` or `mc`. |
 | `-q`, `--quiet` | Suppress progress and timings. Keep results, warnings and errors. |
 | `--progress MODE` | Choose `auto` (default), `quiet` or `json`. See [progress and cancellation](#progress-and-cancellation). |
 | `--tar-prefix PREFIX` | Enclosing repository directory inside a tar. Default: detect from the first member; `.` disables prefix removal. |
@@ -444,6 +448,70 @@ the writer has stopped.
 Check the exit status even if some files were saved. A failed final index
 save takes precedence over a partial result.
 
+### Encrypt a repository
+
+For a new archive, use an empty destination. Run the first command in a
+terminal and enter a strong repository password twice. Each later command
+detects the encryption header and asks once when it opens the repository.
+
+```sh
+erwtensoep -a /backup/private merge --encrypt /photos
+erwtensoep -a /backup/private verify
+erwtensoep -a /backup/private merge /photos
+```
+
+**Save the password in a password manager and keep a backup of the whole
+repository, including `erwtensoep.key`.** Losing either the password or
+that header can leave the data permanently unreadable. Never replace the
+header with one from another repository. A failed first import can leave
+the header in place. Retry with the same password after any required
+[recovery](#recover).
+
+Encryption covers file contents, path names, symlink targets, metadata,
+snapshot names, index backups and the transaction journal. Storage providers
+can still see object identifiers, sizes, counts, timing and equality of
+content. An observer can test guesses about predictable content using the
+object identifiers. Keep backups against deletion or rollback. Protect
+restored files, terminal output, progress logs and shell history separately.
+
+Use `--encrypt` with `merge`, `migrate` or `merge_repo` to require an
+encrypted destination. An existing plaintext archive will be refused.
+To convert one, choose **one** of these commands with a separate empty
+destination. Keep the original idle throughout the copy.
+
+```sh
+# Convert version 0 to encrypted version 1.
+erwtensoep -a /backup/private migrate --encrypt /backup/old-v0
+
+# Copy the live versions of a version 1 archive.
+erwtensoep -a /backup/private merge_repo --encrypt /backup/old-v1
+```
+
+Run `verify`, `fsck -n` and a trial restore before retiring the original.
+`merge_repo` preserves the source format and imports only the versions in
+the live index. To preserve snapshots too, keep a complete physical backup.
+A new destination is plaintext unless you specify `--encrypt`, even if the
+source is encrypted. An encrypted source or destination requires direct
+transfer of missing blocks through the client. A dry run reads any existing
+encrypted repositories but skips creating a header or choosing a new password.
+
+For unattended use, keep the password file outside the repository and the
+source tree, restrict it to your account and use `--password-file FILE`.
+The file can contain up to 64 KiB. A final LF or CRLF is removed. Empty
+passwords are refused. Without a password file, the command requires a
+terminal when it needs a password. It never takes the password from a pipe.
+For `merge_repo` and `migrate`, `--source-password-file FILE` overrides
+`--password-file` for the source only.
+
+```sh
+erwtensoep -a @private --password-file /secure/archive.pass verify
+erwtensoep -a @new --password-file /secure/new.pass merge_repo --encrypt \
+  --source-password-file /secure/old.pass @private
+```
+
+These options are independent of [S3 credential encryption](#config-encrypt).
+An encrypted S3 repository can require both passwords.
+
 ### Use S3-compatible storage
 
 Create a bucket with your provider first, then choose a dedicated archive
@@ -663,7 +731,9 @@ A directory whose name ends in `.tar` remains a local directory repository.
 Tar storage requires an existing regular file; it never creates an archive.
 
 The tar contains the physical repository: its superblock and stored blocks,
-blobs, and entries in their usual fan-out layout. The containing directory
+blobs, and entries in their usual fan-out layout. Include all of `index/`
+for version 1, including any snapshot catalogs. Encrypted archives also
+require their original `erwtensoep.key` at the repository root. The containing directory
 prefix is detected as with `compare`; use `--tar-prefix=.` for unwrapped
 contents or `--tar-prefix=some/directory` for an explicit prefix. Paths outside
 the selected prefix, unsafe paths, duplicate file members, damaged headers,
@@ -702,7 +772,7 @@ erwtensoep --read-only -a /path/to/archive fsck
 ```
 
 `merge` (including `--dry-run`), `merge_repo` and `migrate` with a read-only destination,
-top-level `rm`, `rebuild`, `recover`, and `fsck -y` fail
+top-level `rm`, `rebuild`, `recover`, `snapshot create`, `snapshot delete` and `fsck -y` fail
 before opening or indexing the repository, accessing S3, or prompting to create
 storage. The interactive command dispatcher checks each command's write-access
 requirement before argument expansion or running its handler. `rm` is the current
@@ -1152,16 +1222,54 @@ rewriting the file.
 Archive commands ask for the password only when they first need an encrypted
 key to sign an S3 request. One unlock covers the whole invocation, including
 both sides of `compare` or `merge_repo`. Local archives, unused buckets, settings overridden
-by a command, and redacted `config` reports never trigger a password prompt.
+by a command, and redacted `config` reports never trigger a configuration password prompt.
 
 When a password is required, standard input must be a terminal. Piping a
 password or redirecting input fails. For unattended backups, use `$NAME`
 references for **both** keys or use the [default AWS environment
 credentials](#use-default-credentials).
 
+### Snapshot commands
+
+A snapshot captures the current published generation, including **all**
+versions of every file and symlink. It works in version 1, with or without
+encryption. Use [`migrate`](#migrate-source) for an older repository.
+Create a snapshot after a successful merge or before deleting live paths.
+
+```sh
+erwtensoep -a @backup snapshot create friday
+erwtensoep -a @backup snapshot list
+erwtensoep -a @backup --snapshot friday ls
+erwtensoep -a @backup --snapshot friday mc
+erwtensoep -a @backup --snapshot friday verify
+erwtensoep -a @backup --snapshot friday restore --latest -o /tmp/recovered '*'
+erwtensoep -a @backup snapshot delete friday
+```
+
+- `snapshot create NAME` records the current index without copying file data.
+  Names are case-sensitive and unique, up to 255 UTF-8 bytes. Use a nonempty
+  name without slashes, backslashes, control characters or leading or trailing
+  whitespace. The names `.` and `..` are reserved.
+- `snapshot list` (alias `ls`) shows names, captured generations and creation
+  times. The current generation advances when you create or delete a snapshot.
+- `--snapshot NAME` opens that view read-only for `ls`, `restore`, `stats`,
+  `verify`, `cli` and `mc`. The shell and file manager block changes. Restore
+  writes to your chosen output directory. `--latest` selects the latest saved
+  version **within that view**.
+- `snapshot delete NAME` (alias `rm`) asks for confirmation. Use `--yes` to
+  skip it. This releases entries, blobs and blocks only when neither the
+  live repository nor another snapshot needs them. Superseded index segments
+  and catalogs can still occupy space. Deletion is irreversible.
+
+Read-only and tar repositories allow listing and reading snapshots. Creating
+or deleting one requires write access. Keep the repository idle during reads,
+especially during a restore. A snapshot shares storage with the live archive.
+Keep an independent backup against damage or loss of the repository.
+
 ### `merge SOURCE...`
 
-New repositories default to version 0. For SHA-256 object names and a
+New plaintext repositories default to version 0. `merge --encrypt` defaults
+to version 1 unless you explicitly select version 0. For SHA-256 object names and a
 segmented index, start with an empty destination and run
 `erwtensoep -a /backup/new merge --archive-version 1 /photos`.
 Existing archives keep their version automatically. Giving an explicit
@@ -1182,6 +1290,8 @@ or target, or an invalid UTF-8 owner or group name.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
+| `--archive-version 0\|1` | automatic | Choose the format when creating an archive or check an existing format. |
+| `--encrypt` | `false` | Require an [encrypted destination](#encrypt-a-repository). |
 | `--change-detection MODE` | `content` | Use `content`, `precise` or `fast`. See [change detection](#change-detection). |
 | `--min-size BYTES` | `0` | Smallest regular file to include. |
 | `--max-size BYTES` | `9223372036854775807` | Largest regular file to include. |
@@ -1201,6 +1311,7 @@ Convert a version 0 repository into an independent version 1 copy. Select a
 Use a directory, S3 URL or named repository on either side. The source can
 also be an uncompressed tar repository. A read-only source is fine.
 The destination must allow writes, including when previewing.
+To create an [encrypted copy](#encrypt-a-repository), add `--encrypt`.
 
 ```sh
 erwtensoep -a @new migrate --dry-run @old
@@ -1237,7 +1348,9 @@ An empty destination adopts the source version. Two existing repositories
 must have the same version. To combine versions 0 and 1, migrate the
 version 0 repository into an empty location first.
 
-Add all missing saved versions from one erwtensoep repository to another.
+Add missing saved versions from the source's live index. Source snapshots
+stay in the source. Destination snapshots remain unchanged. Use `--encrypt`
+to require an [encrypted destination](#encrypt-a-repository).
 The destination is the repository selected by `-a` or the configured
 `archive-dir`. The single argument is always the source. Both accept
 [named repositories](#named-repositories).
@@ -1425,6 +1538,9 @@ versions contribute, including older versions. See the
 
 ### `verify`
 
+With no snapshot selected, verification covers live and snapshot data.
+With `--snapshot NAME` it checks just the selected view.
+
 Check stored blocks, blob descriptors, and entry records against the loaded
 superblock. By default, fully decompress objects to check gzip integrity.
 Version 1 also checks SHA-256 object IDs and descriptor structure.
@@ -1440,7 +1556,10 @@ for physical layout checks, recovery and repairs, or if the index fails to load.
 
 ### `compare [LEFT] RIGHT`
 
-Compare the physical storage of two repositories. Either operand accepts
+Compare the physical storage of two repositories. This includes ciphertext
+and snapshot catalogs. The command needs no repository password and rejects
+`--snapshot`. Independently encrypted copies differ even with identical files.
+Either operand accepts
 a [repository name](#named-repositories) such as `@deepspace`, a `file:///`,
 `tar:///` or `s3://` URL, a bare directory or a bare tar filename.
 The temporary `memory://` backend has no stored repository to compare.
@@ -1564,7 +1683,10 @@ of a previously damaged index.
 Ordinary writes save the previous index as `superblock.json.gz.bak`.
 Repairs use `superblock.json.gz.fsck.bak`. These files contain metadata
 only. A version 1 backup also needs the segments named by its manifest.
-Restoring an old index cannot bring back deleted blocks.
+Restoring an old index cannot bring back deleted blocks. Encrypted objects
+are authenticated under their storage names. Renaming an encrypted index
+backup or rebuild candidate to the live name will fail authentication.
+Keep a complete backup with the original paths.
 
 ### `fsck`
 
@@ -1898,7 +2020,12 @@ moves to its nearest surviving ancestor.
 | History does not persist | Check warnings, file permissions, and whether stdin/stdout are terminals. |
 | `lost+found` recovery is blocked | An archived file or symlink occupies that name; restore it elsewhere if needed, then remove it before retrying. |
 
-The archive is gzip-compressed, not encrypted. An index backup alone cannot
+If snapshot history exists and the manifest is lost or unreadable, restore
+the matching repository backup before repair. Without a trustworthy index,
+`fsck` and `rebuild` cannot distinguish historical files from live ones.
+
+Archives use gzip compression and [optional encryption](#encrypt-a-repository).
+An index backup alone cannot
 restore deleted blocks. Keep a separate copy of the archive when you need an
 independent backup; see the [technical manual](technical-manual.md) for storage
 and consistency details.

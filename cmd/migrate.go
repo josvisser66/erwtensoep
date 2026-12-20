@@ -21,7 +21,9 @@ and validated once. The source is opened read-only and stays in version 0.
 
 Version 1 requires a compatible erwtensoep reader. It stores SHA-256 object
 IDs and a manifest of immutable index segments. Use --dry-run to validate the
-source and preview the conversion without creating any destination files.`,
+source and preview the conversion without creating any destination files.
+Use --encrypt to create an encrypted copy. Keep the repository password and
+erwtensoep.key safe. Encryption is chosen independently for the destination.`,
 		Example:           "  erwtensoep -a /backup/new migrate --dry-run /backup/old\n  erwtensoep -a @new migrate --workers 4 @old",
 		Args:              cobra.ExactArgs(1),
 		PersistentPreRunE: repositorySource(&source),
@@ -30,7 +32,7 @@ source and preview the conversion without creating any destination files.`,
 			if err != nil {
 				return fmt.Errorf("source: %w", err)
 			}
-			src := fs.Options{ArchiveDir: source.Path, StorageBackend: source.Backend, Storage: backend, ReadOnly: true}
+			src := fs.Options{ArchiveDir: source.Path, StorageBackend: source.Backend, Storage: backend, ReadOnly: true, Password: repositoryPassword(cmd, true)}
 			report, err := fs.MigrateRepository(options, src)
 			if err != nil {
 				return err
@@ -45,5 +47,6 @@ source and preview the conversion without creating any destination files.`,
 	}
 	command.Flags().BoolVar(&options.DryRun, "dry-run", false, "Validate and preview without writing")
 	addWorkersFlag(command)
+	addEncryptionFlags(command, true)
 	rootCmd.AddCommand(command)
 }

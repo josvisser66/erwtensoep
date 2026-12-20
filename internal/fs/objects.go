@@ -1,6 +1,7 @@
 package fs
 
 import (
+	"bufio"
 	"compress/gzip"
 	"encoding/binary"
 	"encoding/json"
@@ -40,7 +41,13 @@ func readCheckedObject(backend storage.Backend, key string, decode func(io.Reade
 		return err
 	}
 	raw := &checkedReader{Reader: file}
-	gz, contentErr := gzip.NewReader(raw)
+	buffered := bufio.NewReader(raw)
+	// A lost header or index must never turn ciphertext into a proposed
+	// deletion when fsck is reconstructing an archive.
+	if magic, _ := buffered.Peek(len(storage.CipherMagic)); string(magic) == storage.CipherMagic {
+		return errors.Join(storage.ErrEncrypted, file.Close())
+	}
+	gz, contentErr := gzip.NewReader(buffered)
 	if contentErr == nil {
 		data := &checkedReader{Reader: gz}
 		contentErr = decode(data)

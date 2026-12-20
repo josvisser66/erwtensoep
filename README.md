@@ -177,14 +177,16 @@ erwtensoep -a /path/to/archive.tar fsck -n
 ```
 
 The tar must contain repository storage files, including the superblock and
-`blocks`, `blobs`, and `entries`. Its headers are indexed once per command;
+`blocks`, `blobs`, and `entries`. Include `index/` for version 1 and
+`erwtensoep.key` for encrypted repositories. Tar headers are indexed once per command, and
 object contents are read directly by offset without extraction. Both current
 `superblock.json.gz` and legacy `superblock.json` indexes are supported. The tar
 container must be uncompressed; its stored objects retain their normal gzip
 compression. A `tar:///` URL or `--storage-backend tar` selects tar storage for
 any filename. Use `--tar-prefix` to specify the enclosing directory.
 
-On any read-only destination, `merge`, `merge_repo`, `migrate`, `rm`, `rebuild`, `recover`, and `fsck -y` fail before
+On any read-only destination, `merge`, `merge_repo`, `migrate`, `rm`, `rebuild`, `recover`,
+`snapshot create`, `snapshot delete` and `fsck -y` fail before
 opening the repository or prompting. The shell blocks `rm`, and the file manager blocks Move and Delete. `fsck`
 automatically checks without offering repairs; restore still writes its output
 to the requested destination. The storage API independently rejects writes,
@@ -194,7 +196,7 @@ for local/S3 storage, but cannot make a tar repository writable. See the
 
 ## Choosing an archive format
 
-New repositories default to version 0 for compatibility. Existing ones keep
+New plaintext repositories default to version 0 for compatibility. Existing ones keep
 their format. Version 1 uses SHA-256 object IDs and a segmented index.
 To create one directly, use
 `erwtensoep -a /backup/new merge --archive-version 1 /photos`.
@@ -213,6 +215,38 @@ Migration checks every indexed object, even in a dry run. It preserves saved
 versions and sharing. Allow space for an independent copy. Version 1 needs
 an updated reader. Include `index/` when packing a repository into a tar.
 See the [migration reference](docs/user-manual.md#migrate-source).
+
+## Encrypted repositories and snapshots
+
+To create an encrypted version 1 repository, choose an empty destination
+and run the first command in a terminal. Later commands detect encryption
+automatically. The repository password is separate from `config encrypt`.
+
+```sh
+erwtensoep -a /backup/private merge --encrypt /photos
+erwtensoep -a /backup/private snapshot create friday
+erwtensoep -a /backup/private snapshot list
+erwtensoep -a /backup/private --snapshot friday ls
+erwtensoep -a /backup/private --snapshot friday restore --latest -o /tmp/restore '*'
+```
+
+**Keep the password and the repository's `erwtensoep.key` header safe.**
+Both are required to recover the data. Encryption protects file contents,
+paths and metadata. Object IDs, sizes and repeated content remain visible.
+For unattended use, supply `--password-file FILE` and store it outside
+the repository and the files you back up.
+
+To encrypt an existing repository, make a separate copy with
+`migrate --encrypt SOURCE` for version 0 or `merge_repo --encrypt SOURCE`
+for version 1. Verify the copy before retiring the original.
+`merge_repo` copies the live versions and leaves snapshots in the source.
+
+Snapshots work with encrypted and plaintext version 1 repositories.
+They retain every saved version in the captured generation and share the
+underlying blocks. `snapshot delete friday` releases data used only by
+that snapshot. Keep an independent backup against storage failure.
+See [repository encryption](docs/user-manual.md#encrypt-a-repository)
+and [snapshot commands](docs/user-manual.md#snapshot-commands).
 
 ## Merging repositories
 

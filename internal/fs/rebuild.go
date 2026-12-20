@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -62,11 +63,38 @@ func RebuildSuperblock(options *Options) (result error) {
 	sb := newSuperblock(options)
 	sb.sbFile = "rebuilt_superblock.json"
 	var haveVersion bool
+	var historical map[string]bool
+	// Rebuild the live graph without reintroducing deleted historical paths.
+	reader, key, err := openStoredSuperblock(sb.storage)
+	if err == nil {
+		idx, err := sb.readStoredIndex(reader, key)
+		if err != nil {
+			return err
+		}
+		haveVersion = idx.HasVersion
+		if len(sb.snapshots) > 0 {
+			if err := sb.expandSegments(idx, false); err != nil {
+				return err
+			}
+			historical, err = sb.snapshotOnly(idx)
+			if err != nil {
+				return err
+			}
+			sb.Generation = idx.Generation
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	} else if err := sb.requireNoCatalog(); err != nil {
+		return err
+	}
 
 	options.Progress.Emit(progress.Event{Operation: "rebuild", Phase: "blobs"})
 	if err := sb.storage.ListBlobs("blobs/", func(key string) error {
 		if err := options.ctx().Err(); err != nil {
 			return err
+		}
+		if historical[key] {
+			return nil
 		}
 		id := strings.TrimPrefix(key, "blobs/")
 		if err := sb.observeObjectVersion(id, &haveVersion); err != nil {
@@ -105,6 +133,9 @@ func RebuildSuperblock(options *Options) (result error) {
 		if err := options.ctx().Err(); err != nil {
 			return err
 		}
+		if historical[key] {
+			return nil
+		}
 		id := strings.TrimPrefix(key, "entries/")
 		if err := sb.observeObjectVersion(id, &haveVersion); err != nil {
 			return err
@@ -130,7 +161,7 @@ func RebuildSuperblock(options *Options) (result error) {
 	if options.DryRun {
 		return nil
 	}
-	sb.Generation = 1
+	sb.Generation++
 	sb.LastUpdate = time.Now()
 	data, err := sb.encodeIndex()
 	if err != nil {

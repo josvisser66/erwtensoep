@@ -33,7 +33,9 @@ type Superblock struct {
 	srcDir       string
 	sbFile       string
 	readFromDisk bool
-	refsValid    bool              // Derived counts are invalidated by non-removal publications.
+	refsValid    bool // Derived counts are invalidated by non-removal publications.
+	snapshots    map[string]snapshotRecord
+	historical   bool
 	segments     map[string]string // Verified version 1 manifest, immutable between commits.
 	indexID      string            // SHA-256 of the exact stored index, empty if absent.
 	tx           *transaction      // set only on a private working copy

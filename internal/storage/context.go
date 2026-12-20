@@ -13,6 +13,8 @@ func WithContext(ctx context.Context, backend Backend) Backend {
 		ctx = context.Background()
 	}
 	switch b := backend.(type) {
+	case *encryptedBackend:
+		return b.withContext(ctx)
 	case *S3Backend:
 		scoped := *b
 		scoped.ctx = ctx

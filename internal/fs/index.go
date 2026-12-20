@@ -17,6 +17,7 @@ type Index interface {
 	List(prefix string, visit func(string, Versions) error) error
 	GetBlob(id string) (*Blob, error)
 	GetBlock(id string) (*Block, error)
+	Snapshots() []SnapshotInfo
 }
 
 // OpenIndex chooses the query implementation from the repository header.
@@ -62,6 +63,8 @@ func (sb *Superblock) List(prefix string, visit func(string, Versions) error) er
 }
 
 type segmentIndex struct{ sb *Superblock }
+
+func (s *segmentIndex) Snapshots() []SnapshotInfo { return s.sb.Snapshots() }
 
 func (s *segmentIndex) Lookup(name string) (Versions, error) {
 	rows, err := readSegment[map[string]json.RawMessage](s.sb, slot("entries", name))

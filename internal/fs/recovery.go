@@ -35,11 +35,7 @@ func checkPending(b storage.Backend) error {
 }
 
 func (tx *transaction) durable() bool {
-	switch tx.live.storage.(type) {
-	case *storage.LocalBackend, *storage.S3Backend:
-		return true
-	}
-	return false // Process-local stores cannot survive an interruption.
+	return storage.Durable(tx.live.storage)
 }
 
 func (tx *transaction) writeJournal() error {
@@ -133,7 +129,7 @@ func Recover(options *Options, abandoned string) (count int, err error) {
 		return 0, errors.New("cannot recover in dry-run mode")
 	}
 	if abandoned != "" {
-		s3, ok := b.(*storage.S3Backend)
+		s3, ok := storage.S3Writer(b)
 		if !ok {
 			return 0, errors.New("--release-lock only applies to S3 repositories")
 		}
@@ -174,7 +170,7 @@ func Recover(options *Options, abandoned string) (count int, err error) {
 		keys = plan.Retire
 	case sb.indexID == plan.Base:
 		keys = plan.Created
-		if s3, ok := b.(*storage.S3Backend); ok && plan.Target == "" {
+		if s3, ok := storage.S3Writer(b); ok && plan.Target == "" {
 			keys, err = s3.CreatedBy(plan.ID)
 			if err != nil {
 				return 0, err
@@ -182,6 +178,14 @@ func Recover(options *Options, abandoned string) (count int, err error) {
 		}
 	default:
 		return 0, fmt.Errorf("transaction does not match the current index: %w", ErrChanged)
+	}
+	nKeys := len(keys)
+	keys, err = sb.protectSnapshots(keys)
+	if err != nil {
+		return 0, err
+	}
+	if len(keys) != nKeys {
+		return 0, errors.New("refusing to delete a snapshot object")
 	}
 	entries := make(map[string]bool)
 	for _, versions := range sb.Entries {
@@ -195,6 +199,9 @@ func Recover(options *Options, abandoned string) (count int, err error) {
 			return 0, err
 		}
 		section, id, _ := strings.Cut(key, "/")
+		if digest, ok := strings.CutPrefix(key, catalogPrefix); ok {
+			id = digest
+		}
 		if !archiveformat.ValidID(id) {
 			return 0, fmt.Errorf("invalid journal object %q", key)
 		}

@@ -30,6 +30,10 @@ type Options struct {
 	TarPrefix                string
 	// Storage optionally supplies an already-open backend.
 	Storage storage.Backend
+	// Password is consulted only for an encrypted repository or explicit creation.
+	Password storage.Password
+	Encrypt  bool
+	Snapshot string
 
 	// Absolute directory to exclude when merging a tree containing this repository.
 	localArchiveDir string

@@ -11,9 +11,11 @@ import (
 // Keep migration writes outside the source, even through a read-only view
 // or a second client pointing at the same bucket.
 func CheckMigrationRoots(dst, src Backend) error {
+	src = physical(src)
 	if ro, ok := src.(*readOnlyBackend); ok {
 		src = ro.Backend
 	}
+	dst, src = physical(dst), physical(src)
 	overlap := errors.New("migration requires a separate destination outside the source repository")
 	switch d := dst.(type) {
 	case *LocalBackend:
@@ -56,8 +58,13 @@ func CheckMigrationRoots(dst, src Backend) error {
 
 // Check under the writer lock. The S3 claim itself is a control object.
 func RequireEmptyDestination(dst Backend) error {
-	reject := func(name string) error { return fmt.Errorf("destination must be empty (found %q)", name) }
-	if s, ok := dst.(*S3Backend); ok {
+	reject := func(name string) error {
+		if name == EncryptionHeader && IsEncrypted(dst) {
+			return nil
+		}
+		return fmt.Errorf("destination must be empty (found %q)", name)
+	}
+	if s, ok := S3Writer(dst); ok {
 		return s.listPhysical("", func(name string, _ *int64) error {
 			if strings.HasPrefix(name, writerPrefix) {
 				return nil

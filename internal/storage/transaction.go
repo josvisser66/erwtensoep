@@ -114,7 +114,7 @@ var ErrConditionsUnsupported = errors.New("provider does not support conditional
 
 func (b *S3Backend) metadataFor(key string) map[string]string {
 	section, _, _ := strings.Cut(key, "/")
-	if b.transactionID == "" || !archiveSection(section) {
+	if b.transactionID == "" || (!archiveSection(section) && section != "index") {
 		return nil
 	}
 	return map[string]string{ownerMetadata: b.transactionID}

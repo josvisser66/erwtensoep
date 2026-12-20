@@ -21,6 +21,9 @@ func init() {
 			"selected by -a or archive-dir. Use a directory, repository URL or @name.\n" +
 			"SOURCE is opened read-only and may be an uncompressed tar repository.\n" +
 			"A new destination adopts the source format. Existing versions must match.\n" +
+			"Only live versions are imported. Snapshot history stays in the source.\n" +
+			"Use --encrypt to require an encrypted destination. If either side is\n" +
+			"encrypted, missing blocks pass through this client for conversion.\n" +
 			"Use migrate to convert version 0 to version 1 before combining formats.\n" +
 			"Show each new file or symlink version on stderr as it is processed.\n" +
 			"Reuse existing blocks, hard-link missing local blocks when possible, and\n" +
@@ -37,7 +40,7 @@ func init() {
 			if err != nil {
 				return fmt.Errorf("source: %w", err)
 			}
-			src := fs.Options{ArchiveDir: source.Path, StorageBackend: source.Backend, Storage: backend, ReadOnly: true}
+			src := fs.Options{ArchiveDir: source.Path, StorageBackend: source.Backend, Storage: backend, ReadOnly: true, Password: repositoryPassword(cmd, true)}
 			report, err := fs.MergeRepositories(options, src, copyBlocks, nil)
 			if err != nil {
 				return err
@@ -61,6 +64,7 @@ func init() {
 	command.Flags().BoolVar(&copyBlocks, "copy_blocks", false, "Copy missing blocks instead of creating local hard links")
 	command.Flags().BoolVar(&options.DryRun, "dry-run", false, "Preview additions and transfer sizes without writing to either repository")
 	addWorkersFlag(command)
+	addEncryptionFlags(command, true)
 	rootCmd.AddCommand(command)
 }
 

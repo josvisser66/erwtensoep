@@ -113,6 +113,7 @@ func (sb *Superblock) MovePath(source, dest string, directory bool) (result erro
 	}
 	defer func() { result = tx.finish(result) }()
 	var count int64
+	var pinned map[string]bool
 	for id, entry := range newRecords {
 		count++
 		sb.options.Progress.Emit(progress.Event{Operation: "move", Phase: "move", Path: entry.GetPath(), Count: count, Total: int64(len(newRecords))})
@@ -126,6 +127,28 @@ func (sb *Superblock) MovePath(source, dest string, directory bool) (result erro
 			return err
 		}
 		if exists {
+			// A previous move can have left exactly this descriptor pinned.
+			// Scan each snapshot at most once, even for a directory move.
+			if pinned == nil && len(sb.snapshots) > 0 {
+				pinned = make(map[string]bool)
+				if err := sb.visitSnapshots(func(view *Superblock) {
+					for _, versions := range view.Entries {
+						for oldID := range versions {
+							if newRecords[oldID] != nil {
+								pinned[oldID] = true
+							}
+						}
+					}
+				}); err != nil {
+					return err
+				}
+			}
+			if pinned[id] {
+				if err := (&mergeStage{dst: tx.work}).stageDescriptor(sb.entriesDir, id, entry); err != nil {
+					return err
+				}
+				continue
+			}
 			return fmt.Errorf("destination entry object %s already exists", id)
 		}
 		if err := tx.work.jsonWrite(sb.entriesDir, id, entry); err != nil {

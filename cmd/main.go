@@ -28,7 +28,10 @@ var rootCmd = &cobra.Command{
 		"bucket under s3-buckets. Credentials contain access-key and secret-key.\n" +
 		"A leading $ in either key reads an environment variable. Without a\n" +
 		"configured pair, S3 uses AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.\n" +
-		"Use 'erwtensoep config encrypt' to password-protect literal keys.",
+		"Use 'erwtensoep config encrypt' to password-protect literal keys.\n\n" +
+		"Use merge --encrypt to create an encrypted version 1 repository.\n" +
+		"Use snapshot create NAME to save a generation and --snapshot NAME\n" +
+		"to read it. See 'erwtensoep snapshot --help' for examples.",
 	SilenceUsage: true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		aliases, err := applyConfig(cmd)
@@ -84,6 +87,8 @@ func init() {
 	// The repository location flag is inherited by all archive commands.
 	addArchiveDirFlag(rootCmd)
 	addBackendFlag(rootCmd)
+	rootCmd.PersistentFlags().StringVar(&passwordFile, "password-file", "", "Read the repository password from a file instead of a terminal")
+	rootCmd.PersistentFlags().StringVar(&options.Snapshot, "snapshot", "", "Open a named snapshot read-only (ls, restore, stats, verify, cli, mc)")
 }
 
 func configureRepository(cmd *cobra.Command) error {
@@ -107,6 +112,7 @@ func configureRepository(cmd *cobra.Command) error {
 	if options.ReadOnly {
 		b = storage.AsReadOnly(b)
 	}
+	options.Password = repositoryPassword(cmd, false)
 	options.Storage = b
 	return nil
 }
@@ -118,6 +124,25 @@ func tarOptions(cmd *cobra.Command) storage.TarOptions {
 // Reject commands that write before opening/indexing the repository or asking
 // to create it. Checks on a read-only repository never offer to apply repairs.
 func checkRepositoryAccess(cmd *cobra.Command, loc storage.RepositoryLocation) error {
+	if cmd.Flags().Changed("snapshot") && options.Snapshot == "" {
+		return fmt.Errorf("snapshot name cannot be empty")
+	}
+	if options.Snapshot != "" {
+		switch cmd.Name() {
+		case "ls", "restore", "stats", "verify", "cli", "mc":
+			options.ReadOnly = true
+		default:
+			return fmt.Errorf("%s cannot use a read-only snapshot", cmd.Name())
+		}
+	}
+	if cmd.Parent() != nil && cmd.Parent().Name() == "snapshot" {
+		if cmd.Name() == "list" {
+			options.ReadOnly = true
+		}
+		if (options.ReadOnly || loc.Backend == "tar") && cmd.Name() != "list" {
+			return fmt.Errorf("snapshot %s requires write access: %w", cmd.Name(), storage.ErrReadOnly)
+		}
+	}
 	if !options.ReadOnly && loc.Backend != "tar" {
 		return nil
 	}

@@ -147,7 +147,14 @@ func (t *blockTransfer) run(m *repoMerge, copier *storage.BlockCopier) error {
 	t.added = true
 	key := blobKey(m.dst.blocksDir, id)
 	if m.dst.options.DryRun {
-		t.method, t.stored, err = copier.Estimate(key)
+		if m.dst.options.Encrypt && !storage.IsEncrypted(m.dst.storage) {
+			// A preview does not create an encryption header or request a new
+			// password. A real encrypted import always passes through the client.
+			t.method = storage.BlockCopied
+			t.stored, err = storage.BlobSize(m.src.storage, key)
+		} else {
+			t.method, t.stored, err = copier.Estimate(key)
+		}
 		if err != nil {
 			return fmt.Errorf("estimate block %s: %w", id, err)
 		}

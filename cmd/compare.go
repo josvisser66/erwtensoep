@@ -22,6 +22,7 @@ func init() {
 			"Report files only on either side, different contents, types or link targets,\n" +
 			"and duplicate or unsupported members. Includes blocks, blobs, entries,\n" +
 			"superblocks, backups and unindexed files, without loading a superblock.\n" +
+			"Encrypted inputs are compared as stored, without a repository password.\n" +
 			"Ignore directories, timestamps, ownership and permissions. Never extract\n" +
 			"or modify input files. Keep both inputs idle throughout the comparison.\n" +
 			"Large comparisons use temporary disk space for sorted file metadata.\n" +
@@ -36,6 +37,9 @@ func init() {
 		// Open both sources through read-only physical walkers, avoiding normal
 		// repository initialization, creation prompts and superblock loading.
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if options.Snapshot != "" {
+				return errors.New("compare operates on physical repositories and cannot select a snapshot")
+			}
 			aliases, err := applyConfig(cmd)
 			if err != nil {
 				return err

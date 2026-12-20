@@ -26,8 +26,23 @@ func ensureStorage(options *Options) error {
 		options.Storage = b
 	}
 	options.Storage = storage.WithContext(options.ctx(), options.Storage)
+	if options.Snapshot != "" {
+		options.ReadOnly = true
+	}
 	if options.ReadOnly {
 		options.Storage = storage.AsReadOnly(options.Storage)
+	}
+	if options.Password != nil || options.Encrypt {
+		b, err := storage.OpenEncryption(options.Storage, options.Encrypt && !options.DryRun, options.Password)
+		if err != nil {
+			return err
+		}
+		if options.Encrypt && options.DryRun && !storage.IsEncrypted(b) {
+			if err := storage.RequireEmptyDestination(b); err != nil {
+				return err
+			}
+		}
+		options.Storage = b
 	}
 	options.localArchiveDir = ""
 	if loc.Backend == "local" {

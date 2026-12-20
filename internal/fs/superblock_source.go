@@ -1,6 +1,7 @@
 package fs
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -43,7 +44,11 @@ func (sb *Superblock) readStoredIndex(reader io.ReadCloser, key string) (*archiv
 	source := &checkedReader{Reader: storage.ContextReader{Context: sb.options.ctx(), Reader: reader}}
 	h := sha256.New()
 	input := io.TeeReader(source, h)
-	idx, err := archiveformat.DecodeIndex(input, key == "superblock.json.gz")
+	buffered := bufio.NewReader(input)
+	if magic, _ := buffered.Peek(len(storage.CipherMagic)); string(magic) == storage.CipherMagic {
+		return nil, errors.Join(fmt.Errorf("%w: open with the original erwtensoep.key header", storage.ErrEncrypted), reader.Close())
+	}
+	idx, err := archiveformat.DecodeIndex(buffered, key == "superblock.json.gz")
 	if err == nil {
 		// A broken stream can stop the decoder before the end of the object.
 		_, err = io.Copy(io.Discard, input)
@@ -52,11 +57,19 @@ func (sb *Superblock) readStoredIndex(reader io.ReadCloser, key string) (*archiv
 		return nil, fmt.Errorf("%s: %w", key, err)
 	}
 	sb.indexID = hex.EncodeToString(h.Sum(nil))
+	if len(idx.Problems) != 0 {
+		if err := sb.requireNoCatalog(); err != nil {
+			return nil, err
+		}
+	}
 	if idx.Version == archiveformat.SegmentedVersion {
 		if err := validateManifest(idx.Segments); err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
 		sb.segments = idx.Segments
+		if err := sb.loadCatalog(); err != nil {
+			return nil, err
+		}
 	}
 	sb.Version = idx.Version
 	return idx, nil
@@ -90,6 +103,11 @@ func (sb *Superblock) loadIndex(lazy bool) error {
 	if len(idx.Problems) != 0 {
 		p := idx.Problems[0]
 		return fmt.Errorf("%s: %s", path.Join(key, p.Field), p.Detail)
+	}
+	if sb.options.Snapshot != "" {
+		if err := sb.selectSnapshot(idx, sb.options.Snapshot); err != nil {
+			return err
+		}
 	}
 	if lazy && sb.Version == archiveformat.SegmentedVersion {
 		sb.Generation, sb.LastUpdate, sb.readFromDisk = idx.Generation, idx.LastUpdate, true

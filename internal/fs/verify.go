@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -23,6 +24,33 @@ type verifyIssue struct {
 // It runs in two phases: scan stored blobs (optional decompression) and then
 // compare the stored sets with the superblock references.
 func (sb *Superblock) Verify(shallow bool) error {
+	// A live check covers the union, including data retained only by snapshots.
+	// A historical check is restricted to that snapshot's own objects.
+	var selected map[string]bool
+	if sb.historical {
+		selected = sb.objectKeys()
+	} else if len(sb.snapshots) > 0 {
+		union := *sb
+		union.Blocks, union.Blobs = maps.Clone(sb.Blocks), maps.Clone(sb.Blobs)
+		union.Entries = make(map[string]Versions, len(sb.Entries))
+		for path, v := range sb.Entries {
+			union.Entries[path] = maps.Clone(v)
+		}
+		if err := sb.visitSnapshots(func(view *Superblock) {
+			maps.Copy(union.Blocks, view.Blocks)
+			maps.Copy(union.Blobs, view.Blobs)
+			for name, versions := range view.Entries {
+				if union.Entries[name] == nil {
+					union.Entries[name] = versions
+				} else {
+					maps.Copy(union.Entries[name], versions)
+				}
+			}
+		}); err != nil {
+			return err
+		}
+		sb = &union
+	}
 	ctx := sb.options.ctx()
 	if err := ctx.Err(); err != nil {
 		return err
@@ -54,6 +82,9 @@ func (sb *Superblock) Verify(shallow bool) error {
 		err := sb.storage.ListBlobs(prefix+"/", func(key string) error {
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			if selected != nil && !selected[key] {
+				return nil
 			}
 			id := key[len(prefix)+1:]
 			if shallow {

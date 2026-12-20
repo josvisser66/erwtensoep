@@ -11,6 +11,7 @@ import (
 
 func init() {
 	addWorkersFlag(mergeCmd)
+	addEncryptionFlags(mergeCmd, false)
 	mergeCmd.Flags().Int("archive-version", 0, "Select the format for a new archive (0 for CRC64, 1 for SHA-256 segments). Existing archives keep their format")
 	rootCmd.AddCommand(mergeCmd)
 	addMinSizeFlag(mergeCmd)
@@ -31,6 +32,9 @@ var mergeCmd = &cobra.Command{
 		"listed during import. Content detection rereads files even if their size\n" +
 		"and modification time match. Use precise for nanosecond metadata checks\n" +
 		"or fast for legacy whole-second checks. Partial merges exit with code 2.\n" +
+		"Use --encrypt to create an encrypted repository in an empty destination.\n" +
+		"New encrypted archives default to version 1. Keep the password and\n" +
+		"erwtensoep.key safe. Later commands detect encryption automatically.\n" +
 		"By default, each tar is validated before import.\n" +
 		"With --single_pass, blocks are staged as the tar is read. Excluded data\n" +
 		"may reach the destination, including S3, before cleanup. The index is\n" +
@@ -45,6 +49,11 @@ var mergeCmd = &cobra.Command{
 			return err
 		}
 
+		if options.Encrypt && !cmd.Flags().Changed("archive-version") && sb.Generation == 0 {
+			if err := sb.SelectVersion(1); err != nil {
+				return err
+			}
+		}
 		if cmd.Flags().Changed("archive-version") {
 			version, err := cmd.Flags().GetInt("archive-version")
 			if err != nil {
