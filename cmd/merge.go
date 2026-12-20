@@ -10,6 +10,7 @@ import (
 )
 
 func init() {
+	addWorkersFlag(mergeCmd)
 	rootCmd.AddCommand(mergeCmd)
 	addMinSizeFlag(mergeCmd)
 	addMaxSizeFlag(mergeCmd)

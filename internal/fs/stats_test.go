@@ -158,3 +158,66 @@ func TestLoadRejectsMissingBlockMetadata(t *testing.T) {
 		t.Fatalf("GetSuperblock error = %v, want missing block %s", err, block)
 	}
 }
+
+func TestStatsS3PagedSizes(t *testing.T) {
+	server, b := transactionS3(t)
+	f := newCheckFixture(t, b)
+	var ids []string
+	for _, name := range []string{"a", "bb", "ccc", "dddd", "eeeee"} {
+		id := f.block(name)
+		ids = append(ids, id)
+		f.entry(name, f.blob(id), 10)
+	}
+	f.entry("duplicate", f.blob(ids[0]), 11)
+	var stored int64
+	for key, data := range server.Snapshot() {
+		if strings.HasPrefix(key, "test/blocks/") {
+			stored += int64(len(data))
+		}
+	}
+	f.block("unreferenced")
+	server.Put("test/blocks/not-a-block", []byte("invalid"))
+	server.Put("test-old/blocks/aaaa/bbbb/cccc/dddd", []byte("other repository"))
+	f.sb.storage = storage.AsReadOnly(b)
+	start := len(server.Requests())
+	got, err := f.sb.Stats()
+	if err != nil || got.StoredBytes != stored || got.Blocks != 5 || got.BlockReferences != 6 || got.UnreferencedBlocks != 1 {
+		t.Fatalf("stats: %+v, %v, want %d stored bytes", got, err, stored)
+	}
+	requests := server.Requests()[start:]
+	// The fixture pages every two objects, including the invalid path.
+	if len(requests) != 4 {
+		t.Fatalf("want four listing pages, got %d requests", len(requests))
+	}
+	for _, r := range requests {
+		if r.Method != "GET" || !strings.Contains(r.Query, "list-type=2") || !strings.Contains(r.Query, "prefix=test%2Fblocks%2F") {
+			t.Fatalf("unexpected request %s %s?%s", r.Method, r.Path, r.Query)
+		}
+	}
+	server.Fail("GET", "", "AccessDenied", 403)
+	start = len(server.Requests())
+	got, err = f.sb.Stats()
+	if err != nil || got.StoredBytes != stored {
+		t.Fatalf("HEAD fallback: %+v, %v", got, err)
+	}
+	var heads int
+	for _, r := range server.Requests()[start:] {
+		if r.Method == "HEAD" {
+			heads++
+		}
+	}
+	if heads != 5 {
+		t.Fatalf("expected one fallback HEAD per referenced block, got %d", heads)
+	}
+	server.Fail("GET", "", "InvalidRequest", 400)
+	if _, err := f.sb.Stats(); err == nil || !strings.Contains(err.Error(), "InvalidRequest") {
+		t.Fatalf("listing failure hidden: %v", err)
+	}
+	server.Fail("GET", "", "", 0)
+	if err := b.DeleteBlob("blocks/" + ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.sb.Stats(); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), ids[1]) {
+		t.Fatalf("missing listed block: %v", err)
+	}
+}

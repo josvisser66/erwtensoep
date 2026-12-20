@@ -218,6 +218,22 @@ server-side copies when possible on the same S3 service. Use `--copy_blocks`
 for independent local copies of new blocks. Existing links stay in place.
 See the [repository merge reference](docs/user-manual.md#merge_repo-source).
 
+## Parallel block processing
+
+`merge`, `merge_repo` and `verify` accept `--workers N` from 1 to 64. The
+default is 1. More workers can overlap compression and S3 requests at the
+cost of higher memory use. Start with a small number and check throughput
+on your storage.
+
+```sh
+erwtensoep -a @main merge --workers 4 ./photos
+erwtensoep -a @main merge_repo --workers 4 @offsite
+erwtensoep -a @main verify --workers 8
+```
+
+Set `"workers": 4` in `~/.erwtensoep.json` for all three commands or in
+one command's section. An explicit flag takes precedence.
+
 ## Merging tar archives
 
 Pass one or more `.tar`, `.tar.gz`, or `.tgz` files as merge sources to import
@@ -376,7 +392,9 @@ saved regular-file versions**, including older versions:
    contents can share blocks, and a single file can contain repeated blocks.
 4. **Stored blocks (gzip)** measures the actual compressed block object sizes,
    including gzip headers and trailers. Local archives use file sizes without
-   reading or decompressing the block contents.
+   reading or decompressing the block contents. S3 archives with multiple
+   referenced blocks use paginated listings to measure their sizes. If listing
+   is unavailable, `stats` checks the individual object sizes with HEAD.
 
 Savings are shown in bytes and percentages with the baseline named on each line.
 Whole-file and additional block savings combine into the total sharing subtotal;

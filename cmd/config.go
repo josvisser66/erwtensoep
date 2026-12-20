@@ -62,6 +62,7 @@ type config struct {
 	TarPrefix       *string `json:"tar-prefix"`
 	SBThreshold     *int64  `json:"sb-write-threshold"`
 	OutputDir       *string `json:"output-dir"`
+	Workers         *int    `json:"workers"`
 	Shallow         *bool   `json:"shallow"`
 	Merge           *config `json:"merge"`
 	MergeRepo       *config `json:"merge_repo"`
@@ -213,6 +214,7 @@ func (cfg *config) values() map[string]any {
 	addValue(v, "sb-write-threshold", cfg.SBThreshold)
 	addValue(v, "output-dir", cfg.OutputDir)
 	addValue(v, "shallow", cfg.Shallow)
+	addValue(v, "workers", cfg.Workers)
 	return v
 }
 

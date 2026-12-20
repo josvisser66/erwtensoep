@@ -134,6 +134,11 @@ func (cfg *config) validateSection(command string, aliases repositoryAliases) er
 	if (cfg.MinSize != nil && *cfg.MinSize < 0) || (cfg.MaxSize != nil && *cfg.MaxSize < 0) {
 		return errors.New("min-size and max-size must be nonnegative")
 	}
+	if cfg.Workers != nil {
+		if err := fs.ValidateWorkers(*cfg.Workers); err != nil {
+			return err
+		}
+	}
 	if cfg.ChangeDetection != nil {
 		if err := fs.ValidateChangeDetection(*cfg.ChangeDetection); err != nil {
 			return err

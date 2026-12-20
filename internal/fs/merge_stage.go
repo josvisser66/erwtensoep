@@ -1,9 +1,7 @@
 package fs
 
 import (
-	"errors"
 	"fmt"
-	"os"
 	"slices"
 
 	"josvisser.nl/erwtensoep/internal/storage"
@@ -17,12 +15,12 @@ type mergeStage struct{ dst *Superblock }
 // it before reuse and never include it in this invocation's rollback list.
 func (m *mergeStage) needsObject(section, id string, value any) (bool, error) {
 	key := blobKey(section, id)
-	_, err := storage.BlobSize(m.dst.storage, key)
-	if errors.Is(err, os.ErrNotExist) {
-		return true, nil
-	}
+	exists, err := storage.BlobExists(m.dst.storage, key)
 	if err != nil {
 		return false, err
+	}
+	if !exists {
+		return true, nil
 	}
 	if block, ok := value.(*Block); ok {
 		actual, err := readCheckedBlock(m.dst.storage, key, id)

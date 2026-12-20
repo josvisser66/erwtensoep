@@ -614,9 +614,13 @@ For copies on one service, `merge_repo` first tries
 [CopyObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CopyObject.html)
 with the destination credentials. If the service cannot perform the copy,
 erwtensoep reads the source and writes the destination separately.
-Keys under the chosen
-prefix retain the local archive's layout; for example, the index is
-`erwtensoep/work/superblock.json.gz`. S3 has no real directories, so removing
+After a temporary failure, later blocks can still use server-side copy.
+If the service denies the operation or does not support it, the rest of
+that merge uses direct transfers.
+
+Keys under the chosen prefix retain the local archive's layout. A prefix of
+`erwtensoep/work` puts the index at `erwtensoep/work/superblock.json.gz`.
+S3 has no real directories, so removing
 objects leaves no empty directories to prune. `fsck` can remove invalid keys
 and folder-marker objects under `blocks/`, `blobs/`, and `entries/`. Use a
 dedicated archive prefix; arbitrary objects in these reserved categories may
@@ -624,8 +628,10 @@ be classified as invalid storage objects.
 
 S3 usage differs from local disk usage:
 
-- A full check downloads stored objects. `stats` measures compressed block
-  sizes with HEAD requests; listing and other operations make API calls.
+- A full check downloads stored objects. `stats` uses the sizes returned
+  by paginated listings of `blocks/` when several blocks are referenced.
+  With one block or without listing permission, it uses HEAD requests.
+  Neither method downloads the block data.
 - `stats` describes current referenced block objects, not a provider billing
   total. Request traffic, metadata, and retained object versions are excluded.
 - In a versioned bucket, deletion can create a delete marker while older
@@ -1021,7 +1027,8 @@ the repository is an example. After editing your home configuration, run
   "merge": {
     "min-size": 0,
     "max-size": 104857600,
-    "sb-write-threshold": 1000000000
+    "sb-write-threshold": 1000000000,
+    "workers": 4
   },
   "restore": {
     "output-dir": "/absolute/path/to/restored-files"
@@ -1042,13 +1049,32 @@ Use the top-level [`repositories` map](#named-repositories) to define names.
 The other settings are `archive-dir`, `storage-backend`, `read-only`, `tar-prefix`,
 `endpoint_url`, `region`, `s3-buckets`, legacy `s3-credentials`, `min-size`, `max-size`,
 `dry-run`, `change-detection`, `copy_blocks`, `sb-write-threshold`, `output-dir`,
-`overwrite` and `shallow`. Set `change-detection` in the `merge` section and
+`overwrite`, `workers` and `shallow`. Set `change-detection` in the `merge` section and
 `overwrite` in the `restore` section. JSON sizes are
 integer byte counts. Repository addresses use the same name, URL and bare-path rules
 as `-a`. Paths in JSON are literal. Only `access-key` and `secret-key` in the
 [S3 bucket settings](#configure-s3-by-bucket) support
 leading `$` environment references. The `merge --single_pass` flag and fsck's
 `yes`, `no`, and `verbose` flags are command-line only. History has its own file.
+
+### Parallel block processing
+
+Use `--workers N` with `merge`, `merge_repo` or `verify`. The default is 1
+and the allowed range is 1 through 64. Set `"workers": 4` at the top level
+of `~/.erwtensoep.json` to set a shared default. A command section such as
+`"verify": {"workers": 8}` overrides that value. The flag overrides both.
+
+```sh
+erwtensoep -a @main merge --workers 4 ./photos
+erwtensoep -a @main merge_repo --workers 4 @offsite
+erwtensoep -a @main verify --workers 8
+```
+
+More workers can help when compression or S3 request latency limits
+throughput. Each worker can hold a 1 MiB block, compressed data and
+compression buffers. Reduce the count if memory use or S3 throttling
+increases. The count applies to one command. A merge still takes a single
+writer lock and preserves the repository format.
 
 ## Subcommand reference
 
@@ -1153,6 +1179,7 @@ or target, or an invalid UTF-8 owner or group name.
 | `--min-size BYTES` | `0` | Smallest regular file to include. |
 | `--max-size BYTES` | `9223372036854775807` | Largest regular file to include. |
 | `--dry-run` | `false` | Preview changes without creating a directory, taking the writer lock or writing archive data. |
+| `--workers N` | `1` | Compress and store up to N blocks of the current file concurrently, including tar members. |
 | `--single_pass` | `false` | Read each tar once. Excluded blocks may be stored temporarily. |
 | `--sb-write-threshold BYTES` | `1000000000` | Flush the index after this many uncompressed object bytes. Checkpoints are deferred during a single-pass tar import. |
 
@@ -1188,6 +1215,10 @@ file size or symlink target. A path appears once per new version, newest
 first, even when all its data is already in the destination. Versions already
 present are skipped. Block transfer updates also go to stderr, and the final
 totals go to stdout.
+
+Use `--workers N` to transfer or estimate up to N blocks concurrently,
+including blocks from different files. The default is 1. With more workers,
+several version announcements can appear before their transfer totals.
 
 Use `--dry-run` to preview the merge without creating directories, linking
 or copying blocks, or writing either repository. Each planned version is
@@ -1348,6 +1379,8 @@ versions contribute, including older versions. See the
 
 Check stored blocks, blob descriptors, and entry records against the loaded
 superblock. By default, fully decompress objects to check gzip integrity.
+`--workers N` limits concurrent object reads and decompressions (default 1).
+It has no effect on a shallow check.
 `--shallow` skips decompression and only checks object presence and index
 membership. If configured as shallow, `--shallow=false` requests the full check.
 

@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -26,11 +28,12 @@ const (
 )
 
 // BlockCopier transfers immutable compressed blocks between a fixed pair of
-// repositories. Sequential copies reuse a single buffer on the fallback path.
+// repositories. Concurrent copies share the route decision, never a live buffer.
 type BlockCopier struct {
-	dst, src                Backend
-	noLinks, skipServerCopy bool
-	buf                     bytes.Buffer
+	dst, src       Backend
+	noLinks        bool
+	skipServerCopy atomic.Bool
+	buffers        sync.Pool
 }
 
 func NewBlockCopier(dst, src Backend, copyBlocks bool) *BlockCopier {
@@ -137,7 +140,7 @@ func (c *BlockCopier) Copy(key string) (BlockTransfer, error) {
 			}
 		}
 	case *S3Backend:
-		if to, ok := dst.(*S3Backend); ok && from.endpoint == to.endpoint && !c.skipServerCopy {
+		if to, ok := dst.(*S3Backend); ok && from.endpoint == to.endpoint && !c.skipServerCopy.Load() {
 			// CopyObject uses the destination's identity. If the provider lacks
 			// copy support or that identity cannot read the source, use each
 			// client's own credentials for the ordinary GET and PUT below.
@@ -145,9 +148,9 @@ func (c *BlockCopier) Copy(key string) (BlockTransfer, error) {
 				return BlockServerCopied, nil
 			} else if to.ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return 0, err
+			} else if s3OperationUnavailable(err) {
+				c.skipServerCopy.Store(true)
 			}
-			// Avoid a failing extra request per block on this route.
-			c.skipServerCopy = true
 		}
 	case *MemoryBackend:
 		if to, ok := dst.(*MemoryBackend); ok && !c.noLinks {
@@ -172,15 +175,20 @@ func (c *BlockCopier) Copy(key string) (BlockTransfer, error) {
 	// Repository blocks contain at most 1 MiB before gzip compression.
 	// Leave ample room for gzip overhead while bounding malformed inputs.
 	const maxStored = 2 << 20
-	c.buf.Reset()
-	n, err := c.buf.ReadFrom(io.LimitReader(r, maxStored+1))
+	buf, _ := c.buffers.Get().(*bytes.Buffer)
+	if buf == nil {
+		buf = new(bytes.Buffer)
+	}
+	defer c.buffers.Put(buf)
+	buf.Reset()
+	n, err := buf.ReadFrom(io.LimitReader(r, maxStored+1))
 	if err := errors.Join(err, r.Close()); err != nil {
 		return 0, err
 	}
 	if n == 0 || n > maxStored {
 		return 0, fmt.Errorf("invalid stored block length for %s", key)
 	}
-	return BlockCopied, dst.PutBlob(key, c.buf.Bytes())
+	return BlockCopied, dst.PutBlob(key, buf.Bytes())
 }
 
 func (dst *S3Backend) copyFrom(src *S3Backend, key string) error {

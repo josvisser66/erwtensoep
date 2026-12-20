@@ -77,3 +77,13 @@ func TestBlobSizeFallbackClosesOnErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestBlobExistsFallbackNeverReadsPayload(t *testing.T) {
+	for _, closeErr := range []error{nil, os.ErrNotExist} {
+		r := &sizeReader{Reader: failedSizeReader{errors.New("unexpected read")}, closeErr: closeErr}
+		exists, err := BlobExists(AsReadOnly(sizeReaderBackend{r: r}), "key")
+		if !r.closed || !exists || err != closeErr {
+			t.Fatalf("exists %v, closed %v, error %v", exists, r.closed, err)
+		}
+	}
+}

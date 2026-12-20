@@ -54,6 +54,11 @@ var rootCmd = &cobra.Command{
 }
 
 func configureSelectedRepository(cmd *cobra.Command, aliases repositoryAliases) error {
+	if cmd.Flag("workers") != nil {
+		if err := fs.ValidateWorkers(options.Workers); err != nil {
+			return err
+		}
+	}
 	repo, err := aliases.resolve(options.ArchiveDir)
 	if err != nil {
 		return err

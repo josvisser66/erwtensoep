@@ -39,7 +39,7 @@ func (t *tarImport) readFile(file *RegularFile, data io.Reader) error {
 	// A later hard link can need this exact payload even if the path is
 	// excluded, or matches the metadata of a version already in the index.
 	t.dst.mergeEvent(progress.Event{Phase: "stage", Path: file.Path})
-	blob, err := file.readBlob(t.dst, data, t.storeBlock)
+	blob, err := file.readBlob(t.dst, data, t.blocks)
 	if err != nil {
 		return err
 	}
@@ -47,24 +47,6 @@ func (t *tarImport) readFile(file *RegularFile, data io.Reader) error {
 	if t.dst.Blobs[blob.ID] == nil && t.blobs[blob.ID] == nil {
 		t.blobs[blob.ID] = blob
 	}
-	return nil
-}
-
-func (t *tarImport) storeBlock(id string, data []byte) error {
-	if t.dst.Blocks[id] != nil || t.blocks[id] != nil {
-		return nil
-	}
-	block := &Block{ID: id, Size: uint32(len(data))}
-	add, err := t.needsObject(t.dst.blocksDir, id, block)
-	if err != nil {
-		return err
-	}
-	if add {
-		if err := t.dst.dataWrite(t.dst.blocksDir, id, data); err != nil {
-			return err
-		}
-	}
-	t.blocks[id] = block
 	return nil
 }
 

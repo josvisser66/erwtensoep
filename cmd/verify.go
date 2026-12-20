@@ -2,10 +2,12 @@ package main
 
 import (
 	"github.com/spf13/cobra"
+
 	"josvisser.nl/erwtensoep/internal/fs"
 )
 
 func init() {
+	addWorkersFlag(verifyCmd)
 	rootCmd.AddCommand(verifyCmd)
 	addVerifyFlags(verifyCmd)
 }

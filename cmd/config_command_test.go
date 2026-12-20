@@ -64,7 +64,7 @@ func TestConfigCommand(t *testing.T) {
 	}
 	server := s3test.New(t)
 	config := fmt.Sprintf(`{
-		"archive-dir":"@main", "min-size":5, "shallow":true,
+		"archive-dir":"@main", "min-size":5, "shallow":true,"workers":4,
 		"repositories":{
 			"main":{"url":"missing","read-only":true},
 			"snapshot":{"url":"tar:///does-not-exist.tar"},
@@ -77,12 +77,15 @@ func TestConfigCommand(t *testing.T) {
 			"other":{"server":"https://example.org"}
 		},
 		"merge":{"min-size":0, "max-size":99, "dry-run":true},
-		"verify":{"shallow":false},
+		"verify":{"shallow":false,"workers":8},
 		"cli":{"archive-dir":"@snapshot"},
 		"compare":{"archive-dir":"@remote","s3-buckets":{"bucket":{"region":"other-region"}}}
 	}`, server.URL)
 	write(config)
 	all := report()
+	if all["verify"].(map[string]any)["workers"] != json.Number("8") || report("merge_repo")["workers"] != json.Number("4") || report("merge")["workers"] != json.Number("4") || report("compare")["workers"] != nil {
+		t.Fatal(all)
+	}
 	if all["archive-dir"] != "@main" || all["resolved-backend"] != "local" || all["read-only"] != true ||
 		all["region"] != "default-region" || all["verify"].(map[string]any)["shallow"] != false {
 		t.Fatal(all)
@@ -144,6 +147,9 @@ func TestConfigCommand(t *testing.T) {
 		{`{"merge":{"min-szie":3}}`, "unknown field"},
 		{`{"merge":{"dry-run":"private-typo"}}`, "wrong type"},
 		{`{"ls":{"min-size":3}}`, "does not support"},
+		{`{"workers":0}`, "workers"},
+		{`{"merge":{"workers":65}}`, "workers"},
+		{`{"compare":{"workers":2}}`, "does not support"},
 		{`{"cli":{"ls":{}}}`, "nested"},
 		{`{"merge":{"repositories":{}}}`, "top level"},
 		{`{"storage-backend":"bad"}`, "storage-backend"},

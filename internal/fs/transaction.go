@@ -13,6 +13,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"sync"
 	"time"
 
 	"josvisser.nl/erwtensoep/internal/archiveformat"
@@ -30,6 +31,7 @@ var (
 // mutations replace those maps or explicitly detach them first. Only confirmed
 // publication advances the live generation, including after a lost response.
 type transaction struct {
+	trackMu                       sync.Mutex // Serialize journal intents from parallel block writers.
 	live, work                    *Superblock
 	lock                          *storage.WriterLock
 	ctx                           context.Context
@@ -157,6 +159,11 @@ func (tx *transaction) track(key string) error {
 	if tx == nil || tx.lock == nil {
 		return nil
 	}
+	tx.trackMu.Lock()
+	defer tx.trackMu.Unlock()
+	if tx.checkpointErr != nil {
+		return tx.checkpointErr
+	}
 	if err := tx.ctx.Err(); err != nil {
 		return err
 	}
@@ -207,6 +214,11 @@ func (tx *transaction) publish(previous indexState, data []byte) error {
 }
 
 func (tx *transaction) commit() error {
+	// Another in-flight block may have failed to journal even when the
+	// first error reported by the queue was an ordinary file failure.
+	if tx.checkpointErr != nil {
+		return tx.checkpointErr
+	}
 	if tx.lock == nil {
 		return nil
 	}

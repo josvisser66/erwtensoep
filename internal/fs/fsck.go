@@ -411,10 +411,11 @@ func (r *CheckReport) Repair() (result error) {
 			return err
 		}
 		key := blobKey("entries", id)
-		if _, err := storage.BlobSize(r.sb.storage, key); !errors.Is(err, os.ErrNotExist) {
-			if err != nil {
-				return err
-			}
+		exists, err := storage.BlobExists(r.sb.storage, key)
+		if err != nil {
+			return err
+		}
+		if exists {
 			return fmt.Errorf("%s changed since inspection; run fsck again", key)
 		}
 		if err := tx.work.jsonWrite("entries", id, r.newEntries[id]); err != nil {

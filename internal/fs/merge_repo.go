@@ -125,65 +125,145 @@ func (m *repoMerge) plan() error {
 	return nil
 }
 
-func (m *repoMerge) stageBlob(blob *Blob, copier *storage.BlockCopier, report *MergeRepoReport, progress func(MergeRepoProgress)) error {
-	for _, id := range blob.Blocks {
-		if err := m.dst.options.ctx().Err(); err != nil {
+// Only the immutable block metadata, the storage clients and the journal
+// are used by workers. Versions, the working index and the report stay on
+// the submitting goroutine.
+type blockTransfer struct {
+	block  *Block
+	added  bool
+	method storage.BlockTransfer
+	stored int64
+}
+
+func (t *blockTransfer) run(m *repoMerge, copier *storage.BlockCopier) error {
+	id := t.block.ID
+	add, err := m.needsObject(m.dst.blocksDir, id, t.block)
+	if err != nil {
+		return fmt.Errorf("destination block %s: %w", id, err)
+	}
+	if !add {
+		return nil
+	}
+	t.added = true
+	key := blobKey(m.dst.blocksDir, id)
+	if m.dst.options.DryRun {
+		t.method, t.stored, err = copier.Estimate(key)
+		if err != nil {
+			return fmt.Errorf("estimate block %s: %w", id, err)
+		}
+		return nil
+	}
+	if err := m.dst.tx.track(key); err != nil {
+		return err
+	}
+	t.method, err = copier.Copy(key)
+	if err != nil {
+		return fmt.Errorf("transfer block %s: %w", id, err)
+	}
+	return nil
+}
+
+func (r *MergeRepoReport) record(t *blockTransfer) {
+	r.StoredBytes += uint64(t.stored)
+	switch t.method {
+	case storage.BlockLinked:
+		r.Linked++
+	case storage.BlockServerCopied:
+		r.ServerCopied++
+	default:
+		r.Copied++
+		r.TransferBytes += uint64(t.stored)
+	}
+	r.Blocks++
+	r.Bytes += uint64(t.block.Size)
+}
+
+// Group up to one version per worker so transfers can overlap across small
+// files. Descriptors and index updates stay on the submitting goroutine.
+func (m *repoMerge) stageVersions(copier *storage.BlockCopier, report *MergeRepoReport, progress func(MergeRepoProgress)) error {
+	options := m.dst.options
+	queue := newWorkQueue(options)
+	defer queue.wait()
+	// Shared IDs need only one transfer, even before the first result is indexed.
+	pending := make(map[string]bool)
+	stageBlocks := func(path string, blob *Blob) error {
+		for _, id := range blob.Blocks {
+			if err := options.ctx().Err(); err != nil {
+				return err
+			}
+			if m.dst.Blocks[id] != nil || pending[id] {
+				continue
+			}
+			pending[id] = true
+			transfer := blockTransfer{block: m.src.Blocks[id]}
+			err := queue.submit(func() error {
+				if err := transfer.run(m, copier); err != nil {
+					return fmt.Errorf("merging %q: %w", path, err)
+				}
+				return nil
+			}, func() error {
+				delete(pending, id)
+				m.dst.Blocks[id] = transfer.block
+				if transfer.added {
+					report.record(&transfer)
+					options.Progress.Emit(report.event("transfer", options.DryRun))
+					if progress != nil {
+						progress(MergeRepoProgress{MergeRepoReport: *report})
+					}
+				}
+				return options.ctx().Err()
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	for versions := range slices.Chunk(m.entries, max(1, options.Workers)) {
+		var blobs []*Blob
+		for _, version := range versions {
+			id, entry := version.id, version.entry
+			event := report.event("version", options.DryRun)
+			event.Path, event.Version, event.Total = entry.GetPath(), id, entry.GetFileStats().SizeBytes()
+			if link, ok := entry.(*Symlink); ok {
+				event.Target = link.Target
+			}
+			options.Progress.Emit(event)
+			if progress != nil {
+				progress(MergeRepoProgress{MergeRepoReport: *report, Entry: entry, VersionID: id})
+			}
+			if err := options.ctx().Err(); err != nil {
+				return err
+			}
+			if file, ok := entry.(*RegularFile); ok {
+				if blob := m.blobs[file.BlobID]; blob != nil {
+					if err := stageBlocks(file.Path, blob); err != nil {
+						return err
+					}
+					blobs = append(blobs, blob)
+					delete(m.blobs, file.BlobID)
+				}
+			}
+		}
+		if err := queue.flush(); err != nil {
 			return err
 		}
-		// The destination index also tracks blocks staged earlier in this
-		// invocation, including repeated blocks in the same file.
-		if m.dst.Blocks[id] != nil {
-			continue
-		}
-		block := m.src.Blocks[id]
-		add, err := m.needsObject(m.dst.blocksDir, id, block)
-		if err != nil {
-			return fmt.Errorf("destination block %s: %w", id, err)
-		}
-		if add {
-			key := blobKey(m.dst.blocksDir, id)
-			var method storage.BlockTransfer
-			if m.dst.options.DryRun {
-				var stored int64
-				method, stored, err = copier.Estimate(key)
-				if err != nil {
-					return fmt.Errorf("estimate block %s: %w", id, err)
-				}
-				report.StoredBytes += uint64(stored)
-				if method == storage.BlockCopied {
-					report.TransferBytes += uint64(stored)
-				}
-			} else {
-				if err := m.dst.tx.track(key); err != nil {
-					return err
-				}
-				method, err = copier.Copy(key)
-				if err != nil {
-					return fmt.Errorf("transfer block %s: %w", id, err)
-				}
+		for _, blob := range blobs {
+			if err := m.stageDescriptor(m.dst.blobsDir, blob.ID, blob); err != nil {
+				return fmt.Errorf("destination blob %s: %w", blob.ID, err)
 			}
-			switch method {
-			case storage.BlockLinked:
-				report.Linked++
-			case storage.BlockServerCopied:
-				report.ServerCopied++
-			default:
-				report.Copied++
-			}
-			report.Blocks++
-			report.Bytes += uint64(block.Size)
-			m.dst.options.Progress.Emit(report.event("transfer", m.dst.options.DryRun))
-			if progress != nil {
-				progress(MergeRepoProgress{MergeRepoReport: *report})
-			}
+			m.dst.Blobs[blob.ID] = blob
+			report.Blobs++
 		}
-		m.dst.Blocks[id] = block
+		for _, version := range versions {
+			if err := m.stageDescriptor(m.dst.entriesDir, version.id, version.entry); err != nil {
+				return fmt.Errorf("destination entry %s: %w", version.id, err)
+			}
+			m.dst.addEntry(version.id, version.entry)
+			report.Entries++
+		}
 	}
-	if err := m.stageDescriptor(m.dst.blobsDir, blob.ID, blob); err != nil {
-		return fmt.Errorf("destination blob %s: %w", blob.ID, err)
-	}
-	m.dst.Blobs[blob.ID] = blob
-	report.Blobs++
 	return nil
 }
 
@@ -235,33 +315,8 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 	// This private destination was opened solely for the merge.
 	m.dst = tx.work
 	copier := storage.NewBlockCopier(m.dst.storage, m.src.storage, copyBlocks)
-	for _, version := range m.entries {
-		id, entry := version.id, version.entry
-		event := report.event("version", destination.DryRun)
-		event.Path, event.Version, event.Total = entry.GetPath(), id, entry.GetFileStats().SizeBytes()
-		if link, ok := entry.(*Symlink); ok {
-			event.Target = link.Target
-		}
-		destination.Progress.Emit(event)
-		if progress != nil {
-			progress(MergeRepoProgress{MergeRepoReport: report, Entry: entry, VersionID: id})
-		}
-		if err := destination.ctx().Err(); err != nil {
-			return report, err
-		}
-		if file, ok := entry.(*RegularFile); ok {
-			if blob := m.blobs[file.BlobID]; blob != nil {
-				if err := m.stageBlob(blob, copier, &report, progress); err != nil {
-					return report, fmt.Errorf("merging %q: %w", file.Path, err)
-				}
-				delete(m.blobs, file.BlobID)
-			}
-		}
-		if err := m.stageDescriptor(m.dst.entriesDir, id, entry); err != nil {
-			return report, fmt.Errorf("destination entry %s: %w", id, err)
-		}
-		m.dst.addEntry(id, entry)
-		report.Entries++
+	if err := m.stageVersions(copier, &report, progress); err != nil {
+		return report, err
 	}
 	if err := destination.ctx().Err(); err != nil {
 		return report, err

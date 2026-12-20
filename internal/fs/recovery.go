@@ -27,11 +27,8 @@ type journal struct {
 }
 
 func checkPending(b storage.Backend) error {
-	_, err := storage.BlobSize(b, storage.JournalKey)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+	exists, err := storage.BlobExists(b, storage.JournalKey)
+	if err != nil || !exists {
 		return err
 	}
 	return ErrRecovery

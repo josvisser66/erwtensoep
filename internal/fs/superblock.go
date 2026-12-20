@@ -122,14 +122,29 @@ func (sb *Superblock) jsonWrite(baseDir, hash string, data interface{}) error {
 }
 
 func (sb *Superblock) dataWrite(baseDir, hash string, data []byte) error {
+	if err := sb.putData(blobKey(baseDir, hash), data); err != nil {
+		return err
+	}
+	sb.recordWrite(uint64(len(data)))
+	return nil
+}
+
+func (sb *Superblock) recordWrite(n uint64) {
+	if !sb.options.DryRun {
+		sb.bytesWritten += n
+	}
+	sb.totalBytesWritten += n
+}
+
+// putData may run concurrently for distinct keys. The coordinator records
+// successful writes, updates the index and decides when to checkpoint.
+func (sb *Superblock) putData(key string, data []byte) error {
 	if err := sb.requireWritable(); err != nil {
 		return err
 	}
 	if sb.options.DryRun {
-		sb.totalBytesWritten += uint64(len(data))
 		return nil
 	}
-	key := blobKey(baseDir, hash)
 	var buf bytes.Buffer
 	gzipWriter := gzip.NewWriter(&buf)
 	// Store original length in the gzip extra field to avoid full decompression for size.
@@ -147,10 +162,5 @@ func (sb *Superblock) dataWrite(baseDir, hash string, data []byte) error {
 	if err := sb.tx.track(key); err != nil {
 		return err
 	}
-	if err := sb.storage.PutBlob(key, buf.Bytes()); err != nil {
-		return err
-	}
-	sb.bytesWritten += uint64(len(data))
-	sb.totalBytesWritten += uint64(len(data))
-	return nil
+	return sb.storage.PutBlob(key, buf.Bytes())
 }

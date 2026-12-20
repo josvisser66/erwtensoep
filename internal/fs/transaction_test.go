@@ -43,7 +43,7 @@ func TestTransactionProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 		data := []byte("in flight")
-		if err := tx.work.storeBlock(checkHash(data), data); err != nil {
+		if _, err := tx.work.storeBlock(checkHash(data), data); err != nil {
 			t.Fatal(err)
 		}
 		os.Exit(0)
@@ -259,7 +259,7 @@ func TestTransactionS3ClaimRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := []byte("staged")
-	if err := tx.work.storeBlock(checkHash(data), data); err != nil {
+	if _, err := tx.work.storeBlock(checkHash(data), data); err != nil {
 		t.Fatal(err)
 	}
 	var token string
@@ -399,7 +399,7 @@ func TestTransactionCancelledBeforePublication(t *testing.T) {
 	}
 	tx.detach()
 	data := []byte("partial")
-	if err := tx.work.storeBlock(checkHash(data), data); err != nil {
+	if _, err := tx.work.storeBlock(checkHash(data), data); err != nil {
 		t.Fatal(err)
 	}
 	cancel()

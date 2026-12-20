@@ -121,12 +121,12 @@ func (sb *Superblock) MovePath(source, dest string, directory bool) (result erro
 		}
 		// Do not overwrite an unindexed object or take ownership of it.
 		key := blobKey(sb.entriesDir, id)
-		_, err := storage.BlobSize(sb.storage, key)
-		if err == nil {
-			return fmt.Errorf("destination entry object %s already exists", id)
-		}
-		if !errors.Is(err, os.ErrNotExist) {
+		exists, err := storage.BlobExists(sb.storage, key)
+		if err != nil {
 			return err
+		}
+		if exists {
+			return fmt.Errorf("destination entry object %s already exists", id)
 		}
 		if err := tx.work.jsonWrite(sb.entriesDir, id, entry); err != nil {
 			return err

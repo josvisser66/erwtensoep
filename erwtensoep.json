@@ -13,6 +13,7 @@
     }
   },
   "storage-backend": "auto",
+  "workers": 1,
   "merge": {
     "min-size": 0,
     "max-size": 9223372036854775807,

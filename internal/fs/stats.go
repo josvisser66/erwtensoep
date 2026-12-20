@@ -1,8 +1,11 @@
 package fs
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"strconv"
+	"strings"
 
 	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
@@ -25,6 +28,7 @@ type dataUsage struct {
 	references int
 	firstPath  string
 	crossFile  bool
+	measured   bool
 }
 
 // Stats measures deduplication in two stages (whole-file contents, then blocks)
@@ -105,21 +109,15 @@ func (sb *Superblock) Stats() (*ArchiveStats, error) {
 		}
 	}
 
-	var count int64
+	stored, err := sb.storedBlockBytes(blocks)
+	if err != nil {
+		return nil, err
+	}
+	s.StoredBytes = stored
 	for blockID, usage := range blocks {
-		count++
-		sb.options.Progress.Emit(progress.Event{Operation: "stats", Phase: "stored_size", Path: blockID, Count: count, Total: int64(len(blocks))})
 		if err := sb.options.ctx().Err(); err != nil {
 			return nil, err
 		}
-		n, err := storage.BlobSize(sb.storage, blobKey(sb.blocksDir, blockID))
-		if err != nil {
-			return nil, fmt.Errorf("stats: measuring stored block %s: %w", blockID, err)
-		}
-		if n < 0 {
-			return nil, fmt.Errorf("stats: negative stored size for block %s", blockID)
-		}
-		s.StoredBytes += n
 		s.BlockBytes += int64(sb.Blocks[blockID].Size)
 		s.BlockReferences += usage.references
 		s.MaxBlockReferences = max(s.MaxBlockReferences, usage.references)
@@ -134,4 +132,65 @@ func (sb *Superblock) Stats() (*ArchiveStats, error) {
 	s.UnreferencedBlobs = len(sb.Blobs) - s.Blobs
 	s.UnreferencedBlocks = len(sb.Blocks) - s.Blocks
 	return s, nil
+}
+
+// Reuse the reference map to mark measured IDs, avoiding a second inventory
+// and double-counting when only part of a listing is available.
+func (sb *Superblock) storedBlockBytes(blocks map[string]*dataUsage) (int64, error) {
+	var stored int64
+	var count int64
+	measure := func(blockID string) error {
+		count++
+		sb.options.Progress.Emit(progress.Event{Operation: "stats", Phase: "stored_size", Path: blockID, Count: count, Total: int64(len(blocks))})
+		return sb.options.ctx().Err()
+	}
+	// A single HEAD is cheaper than scanning a prefix for one block. For
+	// larger inventories consume the sizes already present in each LIST page.
+	listed := false
+	if len(blocks) > 1 {
+		prefix := sb.blocksDir + "/"
+		err := storage.ListBlobSizes(sb.storage, prefix, func(key string, n int64) error {
+			id, ok := strings.CutPrefix(key, prefix)
+			u := blocks[id]
+			if !ok || u == nil || u.measured {
+				return nil
+			}
+			if n < 0 {
+				return fmt.Errorf("stats: negative stored size for block %s", id)
+			}
+			stored += n
+			u.measured = true
+			return measure(id)
+		})
+		if err != nil && !errors.Is(err, errors.ErrUnsupported) {
+			return 0, fmt.Errorf("stats: listing stored blocks: %w", err)
+		}
+		listed = err == nil
+		if listed && count == int64(len(blocks)) {
+			return stored, nil
+		}
+	}
+	for blockID, usage := range blocks {
+		if usage.measured {
+			continue
+		}
+		if err := sb.options.ctx().Err(); err != nil {
+			return 0, err
+		}
+		if listed {
+			return 0, fmt.Errorf("stats: measuring stored block %s: %w", blockID, os.ErrNotExist)
+		}
+		if err := measure(blockID); err != nil {
+			return 0, err
+		}
+		n, err := storage.BlobSize(sb.storage, blobKey(sb.blocksDir, blockID))
+		if err != nil {
+			return 0, fmt.Errorf("stats: measuring stored block %s: %w", blockID, err)
+		}
+		if n < 0 {
+			return 0, fmt.Errorf("stats: negative stored size for block %s", blockID)
+		}
+		stored += n
+	}
+	return stored, nil
 }

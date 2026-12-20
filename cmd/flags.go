@@ -1,10 +1,13 @@
 package main
 
 import (
+	"fmt"
+	"math"
+
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
+
 	"josvisser.nl/erwtensoep/internal/fs"
-	"math"
 )
 
 var (
@@ -19,6 +22,10 @@ func addArchiveDirFlag(cmd *cobra.Command) string {
 	// --archive-dir and the archive-dir configuration key accept the same locations.
 	cmd.PersistentFlags().StringVarP(&options.ArchiveDir, flagName, "a", "", "Repository @name, directory, existing tar filename, or URL (file:///dir, tar:///file, s3://bucket/prefix, memory://)")
 	return flagName
+}
+
+func addWorkersFlag(cmd *cobra.Command) {
+	cmd.Flags().IntVar(&options.Workers, "workers", 1, fmt.Sprintf("Maximum concurrent block operations (1-%d)", fs.MaxWorkers))
 }
 
 func addMinSizeFlag(cmd *cobra.Command) {

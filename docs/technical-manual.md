@@ -354,8 +354,16 @@ trees in child-before-parent order. Backends without that interface fall back
 to enumerating canonical objects for fsck, with no physical-layout repair.
 
 `storage.BlobSize` uses an optional `BlobSize(string) (int64, error)` method.
-Local storage uses `Stat`; S3 uses `HeadObject`; memory storage reports buffer length. Other backends
-fall back to reading and counting the object bytes, then closing the reader.
+Local storage uses `Stat`, S3 uses `HeadObject`, tar uses the member index and
+memory storage reports buffer length. Other backends fall back to reading
+and counting the object bytes, then closing the reader.
+
+`storage.BlobExists` uses a backend existence probe or size lookup when
+available. Its fallback opens and closes without reading the payload. Only
+a missing key permits creation. Other errors stop the write. An unindexed
+object still requires full validation before reuse. `storage.ListBlobSizes`
+uses the optional `SizeLister` interface to stream canonical keys with their
+stored lengths. Both operations work through a read-only view.
 
 `MemoryBackend` is an in-process, mutex-protected object store used by tests and
 development. It does not persist across executable invocations. Its thread
@@ -400,7 +408,7 @@ superblock is still loaded into memory by ordinary repository commands.
 ### S3-compatible storage
 
 [`S3Backend`](../internal/storage/s3.go) implements both `Backend` and
-`ArchiveInspector`, plus the optional `BlobSize` method. It does not depend on
+`ArchiveInspector`, plus `SizeLister`, `BlobExists` and `BlobSize`. It does not depend on
 AWS-specific account discovery. Repository and comparison opens pass the
 archive URI and `storage.S3Options` to the same client constructor.
 
@@ -465,7 +473,9 @@ validation remains in the filesystem layer.
 | `PutBlob` | `PutObject` with a seekable byte reader and known content length. No multipart upload or separate temporary object. |
 | `BlockCopier.Copy` | Try [`CopyObject`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CopyObject.html) for a missing block on the same endpoint. Fall back to `GetObject` and `PutObject` with separate clients. |
 | `DeleteBlob` | `DeleteObject` for the current object; absence is idempotent. |
+| `BlobExists` | `HeadObject` to check for a key without reading the payload. |
 | `BlobSize` | `HeadObject` and validate the returned content length. |
+| `ListBlobSizes` | Stream canonical logical keys and sizes from paginated `ListObjectsV2` responses. |
 | `ListBlobs` | `ListObjectsV2` with prefix and continuation tokens, then map valid fan-out paths to canonical keys and sort. |
 
 List results are checked against the requested prefix before use. Truncated
@@ -618,6 +628,25 @@ status 2 on partial success. Failure to save the final index returns 1.
 `exitCode` maps wrapped errors to statuses, including 3 for detected
 discrepancies and 130 for a canceled archive command.
 
+### Bounded block processing
+
+[`workQueue`](../internal/fs/workers.go) runs at most `Options.Workers`
+operations at once. The CLI accepts 1 through 64 and defaults to 1.
+Library callers can leave the field at zero for the same serial behavior.
+The serial path runs inline. At higher limits the producer waits for the
+oldest result when the window fills, bounding both pending work and
+out-of-order results. A backend supplied by a caller must support concurrent
+object operations when using multiple workers.
+
+The reader splits, hashes and deduplicates blocks in order. A pending ID
+prevents duplicate work before a prior result reaches the index. Workers
+validate existing objects or compress and store missing ones. Each worker
+owns its input buffer until it finishes. `transaction.track` serializes
+journal intents before writes. The caller applies results in submission
+order, including byte counters, index changes and progress callbacks.
+All outstanding writes finish before cleanup, checkpoint or publication.
+The same queue handles repository transfers and full verification.
+
 ### Tar sources
 
 `mergeTar` opens a local source once. By default it seeks back to the start
@@ -662,8 +691,8 @@ at the first file and then about every two seconds, even within a large file.
 With `merge --single_pass`, `scanTar` streams size-eligible regular files
 through the same block reader during validation. `tarImport` stages distinct
 missing blocks under their normal keys, tracking which objects it created.
-This keeps file payloads out of memory apart from the current block and the
-exclusion files. It also means excluded data may be uploaded to S3.
+Payload processing keeps only the blocks being processed and the exclusion
+files in memory. Excluded data may be uploaded to S3 before the rules are known.
 
 After the stream validates, the importer selects versions using the final
 rules, processes hard links after regular members and writes only the retained
@@ -726,9 +755,15 @@ are issued, so a real merge may fall back to copying more bytes.
 is set. Only block files can share an inode. The local backend replaces
 files atomically and deletes by unlinking. Memory stores can share immutable
 entries. For S3 the destination client signs a copy request using the
-URL-encoded physical source key. If this fails, the remaining transfers
-use the regular read/write path. That path reuses a bounded buffer to
-copy one compressed block at a time, including from tar sources.
+URL-encoded physical source key. A temporary or unrecognized failure falls
+back to a client copy for just that block. A permission denial or unsupported
+operation disables further copy requests on that route for this invocation.
+Cancellation stops the transfer. Direct copies use a separate bounded buffer
+per active transfer, including reads from tar sources.
+
+To overlap transfers across small files, `merge_repo` groups up to one version
+per worker. The pending set spans the group. After the group finishes, the
+caller stages its blob descriptors and then its entry descriptors.
 
 The destination writes missing blocks, blob descriptors and entry descriptors
 in dependency order. It backs up the original compressed index and publishes
@@ -924,8 +959,12 @@ cross-file usage; multiple versions at one path alone do not. This avoids
 holding a full set of referring paths for every block.
 
 The method checks referenced metadata and size consistency, but it does not
-decompress block data. Local storage uses file-size lookups and S3 uses HEAD
-requests rather than content reads.
+decompress block data. Local storage uses file sizes. For multiple referenced
+S3 blocks, `Stats` consumes `ListBlobSizes` pages and counts only the first
+occurrence of each referenced ID. A completed listing missing a referenced
+block is an error. `Stats` uses individual HEAD requests for a single
+referenced block or when the provider denies or lacks listing support.
+Other listing failures are reported to the caller.
 
 ## Verification, fsck, and rebuild
 
@@ -1124,7 +1163,9 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | `internal/storage/tar_test.go`, `readonly_test.go`, `internal/fs/readonly_test.go`, `cmd/tar_backend_test.go` | Tar offset reads, bounds, hard links, malformed/replaced inputs, modern/legacy indexes, read-only API enforcement, early command rejection, configuration overrides, and S3 reads without write requests. |
 | `internal/fs/read_test.go` | Streaming across blocks, early close, missing/corrupt content. |
 | `internal/fs/remove*_test.go`, `cmd/remove_versions_test.go`, `cmd/remove_collision_test.go` | Partial/all-version removal, file/directory collisions, shared data retention, exact paths, persistence, cancellation, dry run, failed index writes and prompt I/O. |
-| `internal/fs/stats_test.go`, `cmd/stats_test.go` | Sharing calculations, stored sizes, compression expansion, report formatting. |
+| `internal/fs/stats_test.go`, `cmd/stats_test.go` | Sharing calculations, paginated S3 sizes and request counts, compression expansion, report formatting. |
+| `internal/fs/workers_test.go`, `cmd/workers_test.go` | Bounded parallelism, deduplication, progress order, rollback, cancellation, worker settings. |
+| `internal/storage/transfer_test.go` | S3 copy fallback after temporary failures, permission denial and unsupported operations. |
 | `internal/fs/fsck_test.go`, `cmd/fsck_test.go` | Corruption cascades, orphan recovery, stale plans, index discrepancies, I/O failures, confirmation, progress totals/percentages, clean rechecks. |
 | `internal/storage/*_test.go` | Backend contracts, fan-out layout, size fallback, pruning, no-follow inventory. |
 | `internal/storage/s3_test.go`, `internal/fs/s3_test.go`, `cmd/s3_test.go` | Endpoint/region/credential configuration, signed HTTP requests, pagination, prefix isolation, errors, full S3 command flow, corruption repair, orphan recovery. |

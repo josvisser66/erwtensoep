@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
 	"josvisser.nl/erwtensoep/internal/storage"
 	"josvisser.nl/erwtensoep/internal/tarutil"
 )
@@ -69,6 +70,9 @@ func configDefaults(command string) map[string]any {
 		"archive-dir": options.ArchiveDir, "storage-backend": options.StorageBackend,
 		"read-only": options.ReadOnly, "tar-prefix": options.TarPrefix,
 		"endpoint_url": options.S3.EndpointURL, "region": options.S3.Region,
+	}
+	if command == "merge" || command == "merge_repo" || command == "verify" {
+		v["workers"] = options.Workers
 	}
 	switch command {
 	case "merge":

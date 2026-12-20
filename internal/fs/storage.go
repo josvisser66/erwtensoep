@@ -6,6 +6,11 @@ import "josvisser.nl/erwtensoep/internal/storage"
 // as the CLI. An injected backend is reused, including a tar already indexed by
 // the CLI or a memory repository opened earlier in this process.
 func ensureStorage(options *Options) error {
+	if options.Workers != 0 {
+		if err := ValidateWorkers(options.Workers); err != nil {
+			return err
+		}
+	}
 	if err := options.ctx().Err(); err != nil {
 		return err
 	}

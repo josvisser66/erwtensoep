@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+
 	"josvisser.nl/erwtensoep/internal/testutil/s3test"
 )
 
@@ -259,5 +260,32 @@ func TestS3RejectsIncompleteOrOutOfScopeListings(t *testing.T) {
 				t.Fatal("accepted unsafe/incomplete inventory")
 			}
 		})
+	}
+}
+
+func TestS3ExistenceUsesOnlyHEAD(t *testing.T) {
+	s3Environment(t)
+	server := s3test.New(t)
+	b, err := NewS3Backend("s3://bucket/test", server.URL, "test-region-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := AsReadOnly(b)
+	server.Put("test/present", []byte("data"))
+	server.Fail("HEAD", "test/denied", "AccessDenied", 403)
+	for _, key := range []string{"present", "missing", "denied"} {
+		ok, err := BlobExists(view, key)
+		if ok != (key == "present") || (err != nil) != (key == "denied") {
+			t.Fatalf("probe %q: %v, %v", key, ok, err)
+		}
+	}
+	requests := server.Requests()
+	if len(requests) != 3 {
+		t.Fatalf("expected three HEADs, got %d requests", len(requests))
+	}
+	for _, r := range requests {
+		if r.Method != "HEAD" {
+			t.Fatalf("unexpected %s", r.Method)
+		}
 	}
 }

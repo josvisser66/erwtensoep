@@ -85,24 +85,35 @@ func (sb *Superblock) Verify(shallow bool) error {
 		if err := report("verify_scan", prefix, 0, -1); err != nil {
 			return err
 		}
+		queue := newWorkQueue(sb.options)
+		defer queue.wait()
 		err := sb.storage.ListBlobs(prefix+"/", func(key string) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			id := key[len(prefix)+1:]
-			stored[id] = struct{}{}
-			if !shallow {
-				if err := sb.verifyObject(key); err != nil {
-					if ctx.Err() != nil {
-						return ctx.Err()
-					}
-					addIssue(&corrupt, prefix, id, err.Error())
+			var problem error
+			record := func() error {
+				stored[id] = struct{}{}
+				if problem != nil {
+					addIssue(&corrupt, prefix, id, problem.Error())
 				}
+				scanned++
+				return report("verify_scan", prefix, scanned, -1)
 			}
-			scanned++
-			return report("verify_scan", prefix, scanned, -1)
+			if shallow {
+				return record()
+			}
+			return queue.submit(func() error {
+				problem = sb.verifyObject(key)
+				// Collect all corrupt objects. Only cancellation stops the scan.
+				return ctx.Err()
+			}, record)
 		})
 		if err != nil {
+			return err
+		}
+		if err := queue.flush(); err != nil {
 			return err
 		}
 		return report("verify_scan", prefix, scanned, scanned)

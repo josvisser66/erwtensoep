@@ -13,6 +13,8 @@ type Options struct {
 	Context context.Context
 	// Progress receives synchronous events. A nil reporter keeps library calls silent.
 	Progress progress.Reporter
+	// Workers bounds concurrent block operations. Zero selects the serial default.
+	Workers int
 	// ArchiveDir accepts a repository URL or a bare filesystem path.
 	ArchiveDir               string
 	StorageBackend           string

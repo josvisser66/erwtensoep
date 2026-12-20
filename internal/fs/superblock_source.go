@@ -23,10 +23,10 @@ func openStoredSuperblock(b storage.Backend) (io.ReadCloser, string, error) {
 	}
 	if !storage.IsReadOnly(b) {
 		// A missing modern index must not let writers or fsck shadow a legacy one.
-		if _, legacyErr := storage.BlobSize(b, "superblock.json"); legacyErr == nil {
-			return nil, key, errors.New("repository has a legacy read-only superblock; open it with --read-only")
-		} else if !errors.Is(legacyErr, os.ErrNotExist) {
+		if exists, legacyErr := storage.BlobExists(b, "superblock.json"); legacyErr != nil {
 			return nil, key, legacyErr
+		} else if exists {
+			return nil, key, errors.New("repository has a legacy read-only superblock; open it with --read-only")
 		}
 		return nil, key, err
 	}

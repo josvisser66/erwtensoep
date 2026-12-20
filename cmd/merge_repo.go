@@ -72,6 +72,7 @@ func init() {
 	}
 	command.Flags().BoolVar(&copyBlocks, "copy_blocks", false, "Copy missing blocks instead of creating local hard links")
 	command.Flags().BoolVar(&options.DryRun, "dry-run", false, "Preview additions and transfer sizes without writing to either repository")
+	addWorkersFlag(command)
 	rootCmd.AddCommand(command)
 }
 

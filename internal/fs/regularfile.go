@@ -18,35 +18,9 @@ type RegularFile struct {
 	Revision uint32 `json:"revision,omitempty"`
 }
 
-// Buffer pool for block reads; protects shared reuse across concurrent merges.
-var bufPool = &bufferPool{}
-
-type bufferPool struct {
-	mu   sync.Mutex
-	pool [][]byte
-}
-
-func (bp *bufferPool) Get() []byte {
-	bp.mu.Lock()
-	defer bp.mu.Unlock()
-	n := len(bp.pool)
-	if n == 0 {
-		return make([]byte, BlockSize)
-	}
-	buf := bp.pool[n-1]
-	bp.pool[n-1] = nil
-	bp.pool = bp.pool[:n-1]
-	return buf
-}
-
-func (bp *bufferPool) Put(buf []byte) {
-	if len(buf) != BlockSize {
-		return
-	}
-	bp.mu.Lock()
-	bp.pool = append(bp.pool, buf)
-	bp.mu.Unlock()
-}
+// Workers return their own input buffer after the last read. Idle buffers
+// can be released by the garbage collector after a highly parallel import.
+var bufPool = sync.Pool{New: func() any { return new([BlockSize]byte) }}
 
 func (rf *RegularFile) isEntry()                 {}
 func (rf *RegularFile) GetFileStats() *FileStats { return &rf.FileStats }
@@ -62,7 +36,7 @@ func (rf *RegularFile) blobify(sb *Superblock, path string) (*Blob, error) {
 }
 
 func (rf *RegularFile) blobifyReader(sb *Superblock, source io.Reader) (*Blob, error) {
-	blob, err := rf.readBlob(sb, source, sb.storeBlock)
+	blob, err := rf.readBlob(sb, source, sb.Blocks)
 	if err != nil {
 		return nil, err
 	}
@@ -76,72 +50,89 @@ func (rf *RegularFile) blobifyReader(sb *Superblock, source io.Reader) (*Blob, e
 	return blob, nil
 }
 
-func (sb *Superblock) storeBlock(id string, data []byte) error {
-	if sb.Blocks[id] != nil {
-		return nil
-	}
+// storeBlock checks for an unindexed object before writing a distinct new
+// block. Only the coordinator can decide which IDs need to be submitted.
+func (sb *Superblock) storeBlock(id string, data []byte) (bool, error) {
 	block := &Block{ID: id, Size: uint32(len(data))}
-	if add, err := (&mergeStage{dst: sb}).needsObject(sb.blocksDir, id, block); err != nil {
-		return err
-	} else if add {
-		if err := sb.dataWrite(sb.blocksDir, id, data); err != nil {
-			return err
-		}
-	} else {
-		sb.mergeEvent(progress.Event{Phase: "reuse", Path: id, Bytes: uint64(block.Size)})
+	add, err := (&mergeStage{dst: sb}).needsObject(sb.blocksDir, id, block)
+	if err != nil || !add {
+		return false, err
 	}
-	sb.Blocks[id] = block
-	return nil
+	return true, sb.putData(blobKey(sb.blocksDir, id), data)
 }
 
 // Full block reads keep content addressing independent of the source reader's
-// chunk sizes (local files, gzip streams, or tar members).
-// The caller controls when to publish the blocks and blob descriptor.
-func (rf *RegularFile) readBlob(sb *Superblock, source io.Reader, store func(string, []byte) error) (*Blob, error) {
+// chunk sizes (local files, gzip streams, or tar members). A single-pass tar
+// stages into a separate map until the entire stream has been validated.
+func (rf *RegularFile) readBlob(sb *Superblock, source io.Reader, staged map[string]*Block) (*Blob, error) {
 	start := time.Now()
 	sb.mergeEvent(progress.Event{Phase: "file", Path: rf.Path, Total: rf.size})
-	buf := bufPool.Get()
-	defer bufPool.Put(buf)
-
 	blob := &Blob{
 		Blocks: make([]string, 0, min(1024, 1+rf.size/BlockSize)),
-		Size:   rf.Size,
-		size:   rf.size,
+		Size:   rf.Size, size: rf.size,
 	}
-
-	// The blob ID is derived from the sequence of block IDs to make it content-addressed.
-	blobIDHash := crc64.New(crc64.MakeTable(crc64.ECMA))
+	table := crc64.MakeTable(crc64.ECMA)
+	blobIDHash := crc64.New(table)
 	var countBytesRead int64
+	pending := make(map[string]bool)
+	queue := newWorkQueue(sb.options)
+	defer queue.wait()
 
 	for {
 		if err := sb.options.ctx().Err(); err != nil {
 			return nil, err
 		}
-		n, err := io.ReadFull(source, buf)
-		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-			return nil, err
-		} else if n == 0 {
+		buf := bufPool.Get().(*[BlockSize]byte)
+		n, readErr := io.ReadFull(source, buf[:])
+		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+			bufPool.Put(buf)
+			return nil, readErr
+		}
+		if n == 0 {
+			bufPool.Put(buf)
 			break
 		}
 
-		countBytesRead += int64(n)
-		// Block IDs are CRC64 of the block content.
-		h := crc64.New(crc64.MakeTable(crc64.ECMA))
-		h.Write(buf[0:n])
-		id := fmt.Sprintf("%016x", h.Sum64())
-
-		if err := store(id, buf[:n]); err != nil {
-			return nil, err
+		id := fmt.Sprintf("%016x", crc64.Checksum(buf[:n], table))
+		unique := sb.Blocks[id] == nil && staged[id] == nil && !pending[id]
+		if unique {
+			pending[id] = true
 		}
-		blob.Blocks = append(blob.Blocks, id)
-		sb.mergeEvent(progress.Event{Phase: "read", Path: rf.Path, Bytes: uint64(countBytesRead), Total: rf.size, Blocks: uint64(len(blob.Blocks))})
-		if err := sb.options.ctx().Err(); err != nil {
-			return nil, err
-		}
-		blobIDHash.Write([]byte(id))
+		var added bool
+		err := queue.submit(func() error {
+			defer bufPool.Put(buf)
+			if !unique {
+				return nil
+			}
+			var err error
+			added, err = sb.storeBlock(id, buf[:n])
+			return err
+		}, func() error {
+			if unique {
+				delete(pending, id)
+				if added {
+					sb.recordWrite(uint64(n))
+				} else {
+					sb.mergeEvent(progress.Event{Phase: "reuse", Path: id, Bytes: uint64(n)})
+				}
+				staged[id] = &Block{ID: id, Size: uint32(n)}
+			}
+			// Repeated IDs still contribute to the blob hash and read progress.
+			countBytesRead += int64(n)
+			blob.Blocks = append(blob.Blocks, id)
+			blobIDHash.Write([]byte(id))
+			sb.mergeEvent(progress.Event{Phase: "read", Path: rf.Path, Bytes: uint64(countBytesRead), Total: rf.size, Blocks: uint64(len(blob.Blocks))})
+			return sb.options.ctx().Err()
+		})
 		if err != nil {
+			return nil, err
+		}
+		if readErr != nil {
 			break
 		}
+	}
+	if err := queue.flush(); err != nil {
+		return nil, err
 	}
 	if countBytesRead != rf.size {
 		return nil, fmt.Errorf("%s: read %d bytes, expected %d", rf.Path, countBytesRead, rf.size)

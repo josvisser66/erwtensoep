@@ -293,14 +293,27 @@ func (b *S3Backend) DeleteBlob(key string) error {
 	return s3ObjectError("delete", key, err)
 }
 
-func (b *S3Backend) BlobSize(key string) (int64, error) {
+func (b *S3Backend) head(key string) (*s3.HeadObjectOutput, error) {
 	object, err := b.objectKey(key)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	result, err := b.client.HeadObject(b.ctx, &s3.HeadObjectInput{Bucket: &b.bucket, Key: &object})
+	return result, s3ObjectError("stat", key, err)
+}
+
+func (b *S3Backend) BlobExists(key string) (bool, error) {
+	_, err := b.head(key)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (b *S3Backend) BlobSize(key string) (int64, error) {
+	result, err := b.head(key)
 	if err != nil {
-		return 0, s3ObjectError("stat", key, err)
+		return 0, err
 	}
 	if result.ContentLength == nil || *result.ContentLength < 0 {
 		return 0, fmt.Errorf("S3 object %s has no valid content length", key)
@@ -351,7 +364,7 @@ func canonicalS3Object(physical string) (string, bool) {
 	return section + "/" + hash, ok
 }
 
-func (b *S3Backend) ListBlobs(prefix string, fn func(string) error) error {
+func (b *S3Backend) listObjects(prefix string, fn func(string, *int64) error) error {
 	if prefix == "." {
 		prefix = ""
 	}
@@ -362,11 +375,54 @@ func (b *S3Backend) ListBlobs(prefix string, fn func(string) error) error {
 		}
 		prefix += "/"
 	}
-	var keys []string
-	if err := b.listPhysical(prefix, func(physical string, _ *int64) error {
+	return b.listPhysical(prefix, func(physical string, size *int64) error {
 		if key, ok := canonicalS3Object(physical); ok {
-			keys = append(keys, key)
+			return fn(key, size)
 		}
+		return nil
+	})
+}
+
+// Only cache a definite permission or capability failure. A timeout,
+// throttling, a missing key, or an unrecognized error may affect one request.
+func s3OperationUnavailable(err error) bool {
+	var api smithy.APIError
+	if errors.As(err, &api) {
+		switch api.ErrorCode() {
+		case "AccessDenied", "Forbidden", "MethodNotAllowed", "NotImplemented", "UnsupportedOperation", "NotSupported":
+			return true
+		}
+	}
+	var resp *smithyhttp.ResponseError
+	if errors.As(err, &resp) {
+		switch resp.HTTPStatusCode() {
+		case http.StatusMethodNotAllowed, http.StatusNotImplemented:
+			return true
+		case http.StatusForbidden:
+			return api == nil || api.ErrorCode() == "UnknownError" || api.ErrorCode() == ""
+		}
+	}
+	return false
+}
+
+func (b *S3Backend) ListBlobSizes(prefix string, fn func(string, int64) error) error {
+	err := b.listObjects(prefix, func(key string, size *int64) error {
+		if size == nil || *size < 0 {
+			return fmt.Errorf("S3 object %s has no valid listing size", key)
+		}
+		return fn(key, *size)
+	})
+	// Some credentials allow HEAD on known keys but not ListBucket.
+	if s3OperationUnavailable(err) {
+		return fmt.Errorf("%w: %w", errors.ErrUnsupported, err)
+	}
+	return err
+}
+
+func (b *S3Backend) ListBlobs(prefix string, fn func(string) error) error {
+	var keys []string
+	if err := b.listObjects(prefix, func(key string, _ *int64) error {
+		keys = append(keys, key)
 		return nil
 	}); err != nil {
 		return err
