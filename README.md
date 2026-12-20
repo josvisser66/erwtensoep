@@ -1,16 +1,110 @@
 # erwtensoep — a homegrown backup tool
 
-Build with `make build` and run tests with `make test`.
-Run `make test-filegen` to replay the seeded backup histories on their own.
-See [the filegen regression suite](cmd/testdata/filegen/README.md) to generate
-and replay additional workloads.
+Erwtensoep stores deduplicated backups in a directory or on S3. It keeps
+multiple versions of a path and can read repositories packed as tar, gzip
+tar or ZIP files.
 
-## Manuals
+[Quick start](#quick-start) · [All commands](#commands) ·
+[Interactive shell](#browsing-an-archive) · [User manual](docs/user-manual.md) ·
+[Technical manual](docs/technical-manual.md) · [Changes](CHANGES.md)
 
-- [User manual](docs/user-manual.md): setup, common tasks, configuration, every
-  subcommand, and the interactive shell.
-- [Technical manual](docs/technical-manual.md): repository structure, archive
-  format, implementation, storage, integrity checking, and development.
+## Quick start
+
+Run these commands from the project directory. The example leaves the source,
+repository and restored copy in a temporary directory for inspection.
+
+```sh
+make build
+demo=$(mktemp -d)
+mkdir "$demo/source"
+printf 'My first backup\n' > "$demo/source/notes.txt"
+repo="$demo/archive"
+./bin/erwtensoep -a "$repo" init
+./bin/erwtensoep -a "$repo" merge "$demo/source"
+./bin/erwtensoep -a "$repo" snapshot create first
+./bin/erwtensoep -a "$repo" verify
+./bin/erwtensoep -a "$repo" --snapshot first restore --latest -o "$demo/restored" notes.txt
+cmp "$demo/source/notes.txt" "$demo/restored/notes.txt"
+```
+
+A successful `cmp` prints nothing. Run `make test` for the full test suite or
+`make test-filegen` to replay the seeded backup histories. The
+[filegen guide](cmd/testdata/filegen/README.md) explains how to generate and
+replay additional workloads.
+
+## Commands
+
+Use `erwtensoep -a REPOSITORY COMMAND [OPTIONS] [ARGUMENTS...]`. The examples
+below assume `erwtensoep` is on your `PATH`. From the source tree, use
+`./bin/erwtensoep` instead. Each command links to its manual entry.
+
+- Select a [repository location](#repository-locations) with `-a` or configure
+  a default. For `merge_repo`, `replicate`, `migrate` and `heal`, `-a` selects
+  the **destination** and `SOURCE` is the repository to read.
+- Use `--snapshot NAME` to read a saved view. Use `--read-only` to protect a
+  writable repository, including during interactive browsing.
+- Run `erwtensoep --help` or `erwtensoep snapshot create --help` without an
+  archive. For the `help` and `completion` commands, `-a memory://` supplies
+  a temporary repository when no default is configured.
+
+### Back up and restore
+
+| Command | Purpose |
+| --- | --- |
+| [`init`](docs/user-manual.md#init) | Create an empty repository. Use `--encrypt` for encryption. Version 1 is the default. |
+| [`merge SOURCE...`](docs/user-manual.md#merge-source) | Import directories or the contents of `.tar`, `.tar.gz` and `.tgz` files. |
+| [`ls [PATTERN...]`](docs/user-manual.md#ls-pattern) | List matching archive paths, sizes, timestamps and version counts. |
+| [`history PATH`](docs/user-manual.md#history-path) | Show all saved versions of one path and which snapshots retain them. |
+| [`restore -o DIRECTORY PATTERN...`](docs/user-manual.md#restore--o-directory-pattern) | Restore selected files and symlinks. Use `--latest` to skip version prompts. |
+| [`export -o FILE [PATTERN...]`](docs/user-manual.md#export--o-file-pattern) | Write the latest selected files to an unencrypted tar or gzip tar. Use `-o -` for stdout. |
+| [`rm PATTERN...`](docs/user-manual.md#rm-pattern) | Select saved versions for removal and confirm before deleting. |
+
+### Browse and compare
+
+| Command | Purpose |
+| --- | --- |
+| [`cli`](docs/user-manual.md#cli) | Open the [interactive shell](#browsing-an-archive) to navigate, read files and remove versions. |
+| [`mc`](docs/user-manual.md#mc) | Browse two panels, inspect entries, view text, move paths and delete files. |
+| [`mount DIRECTORY`](docs/user-manual.md#mount-directory) | Mount a read-only view in an empty directory using FUSE or macFUSE. |
+| [`stats`](docs/user-manual.md#stats) | Report file and block sharing, compression and stored sizes. |
+| [`diff [RIGHT]`](docs/user-manual.md#diff-right) | Compare visible files and metadata across repositories or snapshots. |
+| [`compare [LEFT] RIGHT`](docs/user-manual.md#compare-left-right) | Compare physical repository files in both directions, including unindexed objects. |
+
+### Manage snapshots and storage
+
+| Command | Purpose |
+| --- | --- |
+| [`snapshot`](docs/user-manual.md#snapshot-commands) | Manage named read-only views of version 1 repositories. |
+| [`snapshot create NAME`](docs/user-manual.md#snapshot-create-name) | Capture the live index and all saved versions without copying data. |
+| [`snapshot list`](docs/user-manual.md#snapshot-list) | List snapshot names, generations and creation times. Alias `snapshot ls`. |
+| [`snapshot delete NAME`](docs/user-manual.md#snapshot-delete-name) | Remove a snapshot and release data only it retains. Alias `snapshot rm`. |
+| [`prune`](docs/user-manual.md#prune) | Apply version or snapshot retention rules. Preview with `--dry-run`. |
+| [`gc`](docs/user-manual.md#gc) | Collect unreachable objects and obsolete index segments. Preview with `--dry-run`. |
+| [`passwd`](docs/user-manual.md#passwd) | Replace repository passwords, or use `--add` to keep existing passwords and add another. |
+
+### Copy, check and repair
+
+| Command | Purpose |
+| --- | --- |
+| [`merge_repo SOURCE`](docs/user-manual.md#merge_repo-source) | Import missing live versions, reusing blocks and using hard links or server-side copies when possible. |
+| [`replicate SOURCE`](docs/user-manual.md#replicate-source) | Copy missing versions and snapshots while retaining destination history. |
+| [`migrate SOURCE`](docs/user-manual.md#migrate-source) | Convert a version 0 repository into a separate, empty version 1 destination. |
+| [`verify`](docs/user-manual.md#verify) | Check indexed data and stored objects, including snapshot data. Use `--shallow` for presence checks. |
+| [`fsck`](docs/user-manual.md#fsck) | Inspect the storage layout and offer repairs. Use `-n` to check without making changes. |
+| [`heal SOURCE`](docs/user-manual.md#heal-source) | Replace missing or damaged objects with verified copies from another repository. |
+| [`recover`](docs/user-manual.md#recover) | Resolve interrupted writes, list available indexes or explicitly restore a backup index. |
+| [`rebuild`](docs/user-manual.md#rebuild) | Construct a separate candidate index from stored metadata. |
+
+### Configure and get help
+
+| Command | Purpose |
+| --- | --- |
+| [`config [COMMAND]`](docs/user-manual.md#config-command) | Validate configuration and show effective settings with secrets redacted. Use `--check` for validation alone. |
+| [`config encrypt`](docs/user-manual.md#config-encrypt) | Encrypt literal S3 credentials in `~/.erwtensoep.json`. |
+| [`help [COMMAND]`](docs/user-manual.md#help-command) | Show general or command help. The `--help` flag works without a repository. |
+| [`completion SHELL`](docs/user-manual.md#completion-shell) | Generate a completion script with `completion bash`, `completion zsh`, `completion fish` or `completion powershell`. |
+| [`hello`](docs/user-manual.md#hello) | Print a greeting to check the executable. |
+| [`recipe`](docs/user-manual.md#recipe) | Print a Dutch pea soup recipe. |
 
 ## Backup and restore safety
 
@@ -115,9 +209,10 @@ erwtensoep compare @deepspace @snapshot
 erwtensoep -a @offsite verify
 ```
 
-The same names work with `-a`, `merge_repo`, `migrate` and either side of `compare`. An S3 name
-uses the settings for its bucket. For a literal directory starting with
-`@`, use `./@name`. See [named repositories](docs/user-manual.md#named-repositories).
+Use names with `-a`, as sources for `merge_repo`, `migrate`, `replicate` and
+`heal`, or on either side of `diff` and `compare`. An S3 name uses its bucket's
+settings. For a literal directory starting with `@`, use `./@name`. See
+[named repositories](docs/user-manual.md#named-repositories).
 
 ## S3-compatible storage
 
@@ -202,8 +297,9 @@ for local/S3 storage, but cannot make a packed repository writable. See the
 
 Use `erwtensoep -a /backup/new init` to publish an empty version 1 repository,
 optionally with `--encrypt`. Ordinary reads require a published index.
-An initial plaintext `merge` still defaults to version 0 for compatibility. Existing ones keep
-their format. Version 1 uses SHA-256 object IDs and a segmented index.
+A first plaintext `merge` without `init` defaults to version 0 for compatibility.
+Existing repositories keep their format. Version 1 uses SHA-256 object IDs and
+a segmented index.
 To create one directly, use
 `erwtensoep -a /backup/new merge --archive-version 1 /photos`.
 
@@ -242,10 +338,12 @@ paths and metadata. Object IDs, sizes and repeated content remain visible.
 For unattended use, supply `--password-file FILE` and store it outside
 the repository and the files you back up.
 
-To encrypt an existing repository, make a separate copy with
-`migrate --encrypt SOURCE` for version 0 or `merge_repo --encrypt SOURCE`
-for version 1. Verify the copy before retiring the original.
-`merge_repo` copies the live versions and leaves snapshots in the source.
+To encrypt an existing version 1 repository, use `replicate --encrypt SOURCE`
+to copy live versions and snapshots to a new destination. Use
+`merge_repo --encrypt SOURCE` if you need only live versions. For version 0,
+`migrate --encrypt SOURCE` creates an encrypted version 1 copy. Supply
+`--source-password-file FILE` if the source needs a separate password.
+Verify the copy before retiring the original.
 
 Snapshots work with encrypted and plaintext version 1 repositories.
 They retain every saved version in the captured generation and share the
@@ -307,6 +405,8 @@ that would pass through this machine.
 Missing blocks use hard links when possible on the same filesystem and
 server-side copies when possible on the same S3 service. Use `--copy_blocks`
 for independent local copies of new blocks. Existing links stay in place.
+Use `--verify-transfers` to read back transferred blocks before publishing
+the destination index, including hard links and S3 server-side copies.
 See the [repository merge reference](docs/user-manual.md#merge_repo-source).
 
 ## Parallel block processing
@@ -379,8 +479,11 @@ erwtensoep -a /path/to/archive recover
 erwtensoep -a /path/to/archive fsck -n
 ```
 
-Recovery keeps the active index. It removes staged additions if the index
-was never published, or finishes pending deletions if publication succeeded.
+Plain `recover` keeps the active index. It removes staged additions if the
+index was never published, or finishes pending deletions if publication succeeded.
+For a damaged index, `recover --list-indexes` lists available candidates.
+Read the [index recovery instructions](docs/user-manual.md#inspect-or-restore-an-index) before using
+`recover --restore-index`, which replaces the active index.
 If an S3 writer stopped without releasing its claim, see the
 [recovery instructions](docs/user-manual.md#recover) before releasing it.
 Use this version for all writers. Readers do not take locks, so keep the
@@ -393,22 +496,23 @@ and references. If the index is damaged, use `fsck -n` to inspect the stored
 objects without changing them. An unsupported archive version stops loading
 and repair. These checks keep the version 0 archive format unchanged.
 
-To compare two repositories, supply names, directories, tar files or S3
-locations in either position.
+To compare two repositories, supply names, directories, packed repositories
+or S3 locations in either position.
 
 ```sh
 erwtensoep compare file:///path/to/archive tar:///path/to/archive.tar
 erwtensoep -a /path/to/archive compare -v /path/to/other-archive
 erwtensoep compare --shallow first.tar second.tar.gz
+erwtensoep compare @work zip:///backups/work.zip
 ```
 
 `compare` reports files only on the left, files only on the right, and
 different contents, sizes, types, or symlink targets. It compares physical
 files, including all blocks, blobs, entries, superblocks, backups, and unindexed
 objects, without loading the index or extracting anything. Full comparison uses
-SHA-256 of stored bytes; `--shallow` skips content hashing. Tar and gzip-compressed
-tar inputs are supported. A containing directory prefix is detected automatically;
-use `--tar-prefix=.` for unwrapped contents, or `--left-tar-prefix` and
+SHA-256 of stored bytes. `--shallow` skips content hashing. Packed inputs
+can be tar, gzip tar or ZIP files. The enclosing directory is detected automatically.
+Use `--tar-prefix=.` for unwrapped contents, or `--left-tar-prefix` and
 `--right-tar-prefix` for different enclosing directories. Directory records,
 permissions, ownership, and timestamps are ignored. The comparison is always
 read-only; use `fsck` separately for internal integrity checks. Keep both inputs
@@ -599,10 +703,12 @@ erwtensoep:/ exit
 | `more FILE...` | `--latest` reads the newest versions without asking; `-n N` or `-N` sets page length; `+N` starts at line N; `-s` squeezes repeated empty lines. Space advances a page, Enter advances a line, and `q` stops. Input or output redirected away from a terminal disables paging. |
 | `du [PATH...]` | `--latest` counts the newest versions without asking; `-s` summarizes; `-a` includes individual files; `-h` formats sizes; `-b` uses bytes; `-k` uses KiB (default); `-m` uses MiB; `-c` prints a grand total; `-d N` / `--max-depth N` limits displayed depth. |
 | `rm PATH...` | Choose from a numbered list for files with multiple versions. `--all-versions` selects all; `-r` / `-R` / `--recursive` includes directory contents; `-f` / `--force` ignores missing paths and removes all versions without prompts; `-i` / `--interactive` also confirms single-version or `--all-versions` removals; `-v` / `--verbose` lists removals. The last `-f` or `-i` wins. |
+| `help [COMMAND]` | List shell commands or show one command's options. |
+| `exit`, `quit` | Leave the archive shell. EOF also ends the session. |
 
-Use `help` or `help COMMAND` for details and long option names. Short flags can
-be combined, and `--` ends options for filenames beginning with `-`. `exit`,
-`quit`, or EOF leaves the shell. Command errors return to the prompt.
+Use `COMMAND --help` for details and long option names. Short flags can be
+combined, and `--` ends options for filenames beginning with `-`. Command
+errors return to the prompt. See the [interactive command reference](docs/user-manual.md#interactive-command-reference).
 
 Relative paths, absolute paths, `.` and `..` all refer to the archive. Symbolic
 links are resolved inside the archive, including links with absolute targets.

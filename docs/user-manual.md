@@ -1,17 +1,18 @@
 # erwtensoep user manual
 
-[README](../README.md) · [Technical manual](technical-manual.md)
+[README](../README.md) · [Technical manual](technical-manual.md) · [Changes](../CHANGES.md)
 
-erwtensoep stores files in a local directory or S3-compatible object storage,
-and can open tar, gzip tar and ZIP copies for read-only access.
-It keeps saved versions,
-shares identical file contents and data blocks, and compresses stored objects
-with gzip. You can merge source directories or tar contents, browse archived files, restore
-them, remove paths, and check or repair the archive.
+Erwtensoep stores versioned backups in a local directory or on S3. It shares
+identical file contents and data blocks across versions and compresses stored
+objects with gzip. You can also browse and restore a read-only repository
+packed as a tar, gzip tar or ZIP file.
 
 ## Contents
 
 - [Build and run](#build-and-run)
+  - [Global options](#global-options)
+- [Subcommand reference](#subcommand-reference)
+- [Interactive command reference](#interactive-command-reference)
 - [Repository locations](#repository-locations)
   - [Named repositories](#named-repositories)
 - [Understand archive paths and versions](#understand-archive-paths-and-versions)
@@ -19,9 +20,8 @@ them, remove paths, and check or repair the archive.
 - [Common tasks](#common-tasks)
   - [Encrypt a repository](#encrypt-a-repository)
   - [Snapshot commands](#snapshot-commands)
+- [Exit status](#exit-status)
 - [Configuration](#configuration)
-- [Subcommand reference](#subcommand-reference)
-- [Interactive command reference](#interactive-command-reference)
 - [Troubleshooting](#troubleshooting)
 
 ## Build and run
@@ -40,10 +40,12 @@ and Linux are the intended environments.
 The examples below use `erwtensoep`, assuming the binary is on your `PATH`.
 Otherwise replace it with `./bin/erwtensoep` from the repository directory.
 
-The general command form is:
+### Global options
+
+Use `-a` to select a repository or set a default in [configuration](#configuration).
 
 ```text
-erwtensoep --archive-dir ARCHIVE SUBCOMMAND [OPTIONS] [ARGUMENTS...]
+erwtensoep [GLOBAL OPTIONS] SUBCOMMAND [OPTIONS] [ARGUMENTS...]
 ```
 
 | Global option | Meaning |
@@ -56,20 +58,23 @@ erwtensoep --archive-dir ARCHIVE SUBCOMMAND [OPTIONS] [ARGUMENTS...]
 | `--snapshot NAME` | Read a [saved version 1 generation](#snapshot-commands) with `ls`, `stats`, `restore`, `verify`, `cli`, `mc`, `diff`, `export` or `mount`. |
 | `-q`, `--quiet` | Suppress progress and timings. Keep results, warnings and errors. |
 | `--progress MODE` | Choose `auto` (default), `quiet` or `json`. See [progress and cancellation](#progress-and-cancellation). |
-| `--tar-prefix PREFIX` | Enclosing repository directory inside a tar. Default: detect from the first member; `.` disables prefix removal. |
+| `--tar-prefix PREFIX` | Enclosing directory inside a tar, gzip tar or ZIP repository. By default the first member determines the prefix. Use `.` to disable prefix removal. |
 | `--endpoint-url URL`, `--endpoint_url URL` | Override the configured S3 server. Every S3 bucket needs a service endpoint, including AWS buckets. |
 | `--region REGION` | Override the configured signing region. Without a configured region, S3 uses `AWS_REGION`, then `AWS_DEFAULT_REGION`, then `us-east-1`. |
 | `-h`, `--help` | Help for the selected command. |
 
-Use `erwtensoep help COMMAND` or `erwtensoep COMMAND --help` for built-in help.
-Inside `cli`, use `help COMMAND` or `COMMAND --help`; there, `-h` can mean
-human-readable sizes.
+Use `erwtensoep --help` or `erwtensoep COMMAND --help` to
+[read help](#help-command) without selecting a repository. Inside `cli`,
+use `help COMMAND` or `COMMAND --help`. Some shell commands use `-h`
+for human-readable sizes.
 
 ## Repository locations
 
-The same repository address works in `-a`, in the `archive-dir` configuration
-key, as the source of [`merge_repo`](#merge_repo-source), and on either side
-of `compare` for persistent repositories.
+Use a repository address for `-a` or the `archive-dir` setting. The same
+addresses work as the source of `merge_repo`, `migrate`, `replicate` or
+`heal`, and for either side of `diff` or `compare`. Use persistent storage
+for `compare`. The examples below use [names](#named-repositories) such as
+`@work` and `@backup` as placeholders for your repositories.
 
 | Backend | URL example | Meaning |
 | --- | --- | --- |
@@ -94,8 +99,9 @@ can stream gzip-compressed tars.
 `'/Volumes/S4/My Archive'` select the same directory. Bare paths are used
 literally. Prefix a relative name such as `file:notes` with `./` to distinguish
 it from a URL scheme. Repository URLs take no username, password, query, or fragment.
-Use `--tar-prefix` to select an enclosing tar directory. For S3, [configure
-each bucket](#configure-s3-by-bucket) or supply `--endpoint-url` and `--region`.
+Use `--tar-prefix` to select an enclosing directory in a packed repository.
+For S3, [configure each bucket](#configure-s3-by-bucket) or supply
+`--endpoint-url` and `--region`.
 
 The default `auto` and the older `local` backend setting both honor the URL.
 An explicit `tar`, `tgz`, `zip`, `s3`, or `memory` selector must agree with the URL.
@@ -344,15 +350,19 @@ top-level pattern matching never follows their targets.
 Suppose your source contains `documents/`, `photos/`, and `README.txt`:
 
 ```sh
-mkdir -p "$HOME/archives/work"
+erwtensoep -a "$HOME/archives/work" init
 erwtensoep -a "$HOME/archives/work" merge "$HOME/backup-source"
 erwtensoep -a "$HOME/archives/work" ls
 ```
 
-Keep local archives outside the source tree. If the archive directory does not
-exist, ordinary archive commands offer to create it; answer `y` or `yes`.
-Creating it in advance avoids that prompt. `fsck` and `recover` require existing storage.
-`compare` never creates either input. `--read-only` also disables creation.
+Keep the repository outside the source tree. [`init`](#init) creates the
+directory if needed and writes an empty version 1 index. This enables
+[snapshots](#snapshot-commands). A first plaintext `merge` without `init`
+defaults to version 0.
+
+When writing to a missing local destination, `merge`, `merge_repo`, `migrate`
+and `replicate` offer to create it. Answer `y` or `yes` to proceed. Read-only
+operations, `fsck` and `recover` require existing storage.
 
 Run the same merge again to add changed or new files:
 
@@ -445,7 +455,7 @@ the writer has stopped.
 | 0 | Success, including an unchanged merge or an explicitly skipped restore. |
 | 1 | Fatal error, such as an invalid option, missing input or failed final index save. |
 | 2 | Incomplete operation. A merge reported processing errors, or a merge or restore failed after completing earlier work. |
-| 3 | `compare` found differences, `verify` found integrity issues or `fsck` left discrepancies unrepaired. |
+| 3 | `diff` or `compare` found differences, `verify` found integrity issues or `fsck` left discrepancies unrepaired. |
 | 130 | Archive command canceled by Ctrl+C or SIGTERM. |
 
 Check the exit status even if some files were saved. A failed final index
@@ -794,9 +804,9 @@ interactive history retains its normal host-file behavior.
 Protection is enforced by the repository API as well as the commands: object
 writes, deletions, index writes, rebuilds, merges, removals, and fsck repairs
 return a read-only error. Missing repositories are never created in this mode.
-`--read-only=false` overrides a configured setting for writable backends. Tar
-storage remains intrinsically read-only regardless of that flag. To change a
-tar repository, extract it to a local directory. If it has only the legacy
+`--read-only=false` overrides a configured setting for writable backends.
+Tar, gzip tar and ZIP repositories always open read-only. To make changes,
+extract a copy to a local directory. If it has only the legacy
 `superblock.json`, first gzip that index into `superblock.json.gz` before using
 writable commands; legacy-index fallback is limited to read-only access.
 
@@ -1162,7 +1172,21 @@ writer lock and preserves the repository format.
 
 ## Subcommand reference
 
-The options below are in addition to global options and `--help`.
+Choose a command below for its arguments, examples and options. See also
+[global options](#global-options) and the [interactive shell](#interactive-command-reference).
+
+Uppercase words stand for values you supply. Brackets mark optional arguments
+and `...` means you can repeat the argument. Quote archive patterns in your
+host shell. For `merge_repo`, `replicate`, `migrate` and `heal`, `-a` selects
+the destination and `SOURCE` is the repository to read.
+
+| Task | Commands |
+| --- | --- |
+| Back up and restore | [`init`](#init) · [`merge SOURCE...`](#merge-source) · [`ls [PATTERN...]`](#ls-pattern) · [`history PATH`](#history-path) · [`restore -o DIRECTORY PATTERN...`](#restore--o-directory-pattern) · [`export -o FILE [PATTERN...]`](#export--o-file-pattern) · [`rm PATTERN...`](#rm-pattern) |
+| Browse and compare | [`cli`](#cli) · [`mc`](#mc) · [`mount DIRECTORY`](#mount-directory) · [`stats`](#stats) · [`diff [RIGHT]`](#diff-right) · [`compare [LEFT] RIGHT`](#compare-left-right) |
+| Manage snapshots and storage | [`snapshot`](#snapshot-commands) · [`snapshot create NAME`](#snapshot-create-name) · [`snapshot list`](#snapshot-list) · [`snapshot delete NAME`](#snapshot-delete-name) · [`prune`](#prune) · [`gc`](#gc) · [`passwd`](#passwd) |
+| Copy, check and repair | [`merge_repo SOURCE`](#merge_repo-source) · [`replicate SOURCE`](#replicate-source) · [`migrate SOURCE`](#migrate-source) · [`verify`](#verify) · [`fsck`](#fsck) · [`heal SOURCE`](#heal-source) · [`recover`](#recover) · [`rebuild`](#rebuild) |
+| Configure and get help | [`config [COMMAND]`](#config-command) · [`config encrypt`](#config-encrypt) · [`help [COMMAND]`](#help-command) · [`completion SHELL`](#completion-shell) · [`hello`](#hello) · [`recipe`](#recipe) |
 
 ### `config [COMMAND]`
 
@@ -1246,121 +1270,194 @@ credentials](#use-default-credentials).
 
 ### Repository maintenance and recovery
 
-Use `init` to create an empty repository and save its format before importing
-anything. The destination must be empty. The default for `init` is version 1.
-Use `--archive-version 0` for a legacy repository. A first plaintext `merge`
-still defaults to version 0. Reads such as `verify` fail if the index is
-missing. Use `fsck -n` to examine an unindexed repository.
+Use [`recover`](#recover) for unfinished writes or a damaged index. Use
+[`heal`](#heal-source) when the index identifies damaged or missing objects
+and you have a second copy. Before deleting data, stop other readers and
+writers, including mounts, and keep an independent backup.
+
+#### `init`
+
+Create an empty repository and write its first index. A missing local directory
+is created without a prompt. An existing destination must be empty. For S3,
+create the bucket first and select an empty prefix.
 
 ```sh
 erwtensoep -a /backup/work init --encrypt
 erwtensoep -a /backup/work merge /work
-erwtensoep -a /backup/work passwd --add
-erwtensoep -a /backup/work recover --list-indexes
+erwtensoep -a /backup/work verify
 ```
 
-`passwd --add` keeps the existing passwords and adds an independent password
-(up to eight). `passwd` without `--add` replaces all passwords in the live
-header. For unattended changes use `--password-file OLD` and
-`--new-password-file NEW`. Each change rewrites only `erwtensoep.key`.
-Keep a secure copy of the updated header. The first password change upgrades
-an older header, after which old binaries cannot open it. **An old password
-and a copy of an old header can still unlock the same archive data.** To
-change the underlying data key, replicate into a fresh encrypted repository.
+| Option | Effect |
+| --- | --- |
+| `--archive-version 1` | Default for `init`. Uses SHA-256 IDs and a segmented index. Supports snapshots. |
+| `--archive-version 0` | Create a legacy archive for compatibility. |
+| `--encrypt` | Set a repository password before adding data. Keep a backup of `erwtensoep.key`. |
 
-`recover --list-indexes` inspects the manifest and available index backups
-without writing. A listed generation may still have missing objects. To
-replace a damaged index, first keep a separate copy of the repository and
-resolve any pending journal. Then select an available generation explicitly.
+A first plaintext `merge` without `init` defaults to version 0. An existing
+repository keeps its format. Use [`migrate`](#migrate-source) to convert one.
+
+#### `passwd`
+
+Change the passwords for an encrypted repository. The command prompts for
+a current password and a new one. By default it **replaces all passwords**
+in the live key header. Use `--add` to retain the existing passwords and
+add an independent recovery password. The limit is eight.
 
 ```sh
-erwtensoep -a @work recover --restore-index previous
-erwtensoep -a @work verify
+erwtensoep -a @work passwd --add
+erwtensoep -a @work --password-file /secure/old.pass passwd --new-password-file /secure/new.pass
 ```
 
-The choices are `previous`, `fsck`, `rebuilt` and `recovery`. Promotion
-checks all referenced objects, including snapshots, before replacing the
-active index. It backs up a readable current index as `recovery`. Promoting
-an older generation can hide newer changes. Index backups alone cannot
-recover data files that have been deleted.
+The first example adds a password. The second replaces all passwords using
+files. Each change rewrites only `erwtensoep.key`. Back up the updated header.
+The first change to a legacy header upgrades it, after which older binaries
+cannot open it. **An old password and a copy of the old header can still
+unlock the data.** To change the underlying data key, use
+[`replicate --encrypt`](#replicate-source) with a fresh destination.
+For S3 credentials in the configuration file, use [`config encrypt`](#config-encrypt).
 
-#### Retention and cleanup
+#### `prune`
+
+Remove older live versions or named snapshots according to a retention policy.
+Specify at least one count. You can combine the two counts and an age limit.
 
 ```sh
 erwtensoep -a @work prune --keep-last 3 --older-than 720h --dry-run
 erwtensoep -a @work prune --keep-snapshots 12 --dry-run
-erwtensoep -a @work gc --dry-run
 ```
 
-`prune` retains at least N newest versions per path with `--keep-last N`
-(minimum one), or N newest named snapshots with `--keep-snapshots N`
-(zero removes all). You can combine them. `--older-than` additionally
-restricts removal to older file modification times or snapshot creation times.
-Retained snapshots protect all their versions. The object count and bytes
-refer to data released by the plan, excluding any new index writes.
+| Option | Effect |
+| --- | --- |
+| `--keep-last N` | Keep at least the newest N live versions of each path. Minimum 1. |
+| `--keep-snapshots N` | Keep the newest N snapshots by creation time. **Zero selects all snapshots for removal**, subject to the age limit. |
+| `--older-than DURATION` | Only remove eligible versions with older modification times or snapshots with older creation times. `720h` means 30 days. |
+| `--dry-run` | Show how many versions, snapshots, objects and bytes would be removed. |
+| `-y`, `--yes` | Apply the policy without a confirmation prompt. |
 
-`gc` removes unreferenced objects and obsolete index segments. It protects
-the current view, snapshots, and references in available index backups.
-An unreadable backup stops collection. Neither command is a substitute for
-an independent backup. Review the preview and run again without `--dry-run`
-to confirm interactively. Use `--yes` for unattended deletion. Stop other
-readers, including mounts, before pruning or collecting.
+Omitting either count leaves that category unchanged. Retained snapshots
+protect all their versions, so removing live versions may release no bytes.
+The preview excludes new index writes. Review the preview, then repeat
+without `--dry-run` to confirm interactively.
 
-#### Replication and repairs
+#### `gc`
+
+Collect unreachable repository objects and obsolete index segments.
+Collection protects the live index, all snapshots and references in available
+backup indexes. An unreadable backup stops collection. Use [`prune`](#prune)
+to change which versions and snapshots you retain.
+
+```sh
+erwtensoep -a @work gc --dry-run
+erwtensoep -a @work gc
+```
+
+The first command previews the object count and stored bytes. The second
+asks for confirmation. Use `-y` or `--yes` to delete without prompting.
+Both `gc` and `prune` require a writable repository even for previews.
+
+#### `replicate SOURCE`
+
+Copy missing live versions and named snapshots from `SOURCE` into the
+destination selected by `-a`. Destination-only history stays in place.
+A conflicting snapshot name stops the operation. An empty destination
+inherits the source format. Existing repositories must use the same format.
 
 ```sh
 erwtensoep -a @backup replicate --encrypt --dry-run @work
 erwtensoep -a @backup replicate --encrypt @work
 erwtensoep -a @backup verify
-erwtensoep -a @work heal --dry-run @backup
-erwtensoep -a @work heal @backup
 ```
 
-`-a` selects the destination. Use `--source-password-file FILE` for a
-separate source password. Both repositories must use the same format.
-Keep the source idle. `replicate` copies missing versions and named
-snapshots, preserving destination-only history. A conflicting snapshot
-name stops the operation. An empty destination inherits the source format.
-Use `--encrypt` to require an encrypted destination even if the source
-is encrypted. Replication uses independent block copies. It does not mirror
-deletions or repair already indexed objects.
+Keep the source idle. `--dry-run` previews transfers. `--encrypt` requires
+an encrypted destination. **A new destination otherwise defaults to plaintext**
+even when the source is encrypted. Use `--source-password-file FILE` for
+a separate source password. It defaults to `--password-file`.
 
-`heal` uses the destination index to identify missing or damaged blocks,
-descriptors and segments, and validates corresponding donor objects before
-replacing anything. It leaves the live index and passwords in place. If
-interrupted, rerun the command. Recover a damaged root with the index
-commands above. Always verify afterward.
+Replication makes independent copies of missing blocks. It preserves paths
+deleted from the source and skips objects already indexed at the destination.
+Use [`heal`](#heal-source) to repair those objects or
+[`merge_repo`](#merge_repo-source) to import only live versions.
+
+#### `heal SOURCE`
+
+Repair an existing destination selected by `-a` using a separate repository
+of the same format as a read-only donor. Keep both repositories idle.
+Use `--source-password-file FILE` if the donor uses a different password.
+
+```sh
+erwtensoep -a @work heal --dry-run @backup
+erwtensoep -a @work heal @backup
+erwtensoep -a @work verify
+```
+
+`--dry-run` checks the proposed replacements. Running without it writes
+repairs without a confirmation prompt. The command validates donor blocks,
+descriptors and index segments against the destination index before
+replacing anything. It leaves the live index and passwords in place.
+If interrupted, rerun it. For a damaged root index, see [`recover`](#recover).
 
 ### History, logical comparison and export
 
+#### `history PATH`
+
+List every saved version of one exact archive-relative path, including
+versions retained only by snapshots. Each row shows the entry ID, modification
+time, mode, size, status and snapshot names.
+
 ```sh
 erwtensoep -a @work history projects/notes.txt
-erwtensoep -a @work --snapshot friday diff
-erwtensoep -a @work diff --right-snapshot friday @backup
-erwtensoep -a @work --snapshot friday export -o /tmp/friday.tar.gz projects/
-erwtensoep -a @work export -o - | tar -tf -
 ```
 
-`history PATH` shows every saved version of an exact path, including
-versions retained only in named snapshots. `current` is the version selected
-by `restore --latest`. Reimporting an earlier payload with the same file
-timestamp can make that version current again without duplicating it.
+- `current` is the live version that `restore --latest` selects.
+- `saved` is another version still in the live index.
+- `snapshot only` means a named snapshot is needed to restore the version.
 
-`diff [RIGHT]` compares the latest visible versions, looking for added or
-removed paths, changed file contents, symlink targets, types and metadata.
-`--snapshot` selects the left view and `--right-snapshot` the right view.
-Omit RIGHT to compare two views of the same repository. Status 3 means
-differences were found. Matching formats use content IDs. Cross-format
-comparisons read file data. Use `verify` to check stored data and `compare`
-to check physical copies.
+For a single view, use [`versions FILE`](#versions-file) inside `cli`.
+Reimporting an earlier payload with the same timestamp can make that version
+current again without creating a duplicate.
 
-`export` writes a portable **plaintext tar**, including symlinks, using the
-same selection rules as restore. With no patterns it exports the whole view.
-Use a new filename. Files ending in `.tar.gz` or `.tgz` enable gzip, as does
-`--gzip`. Standard output (`-o -`) can contain a partial stream on failure.
-A file and its same-named directory must be exported separately.
+#### `diff [RIGHT]`
 
-### Read-only mount
+Compare the latest visible version of each path. Output identifies added
+and removed paths, type changes, changes to file contents or symlink targets,
+and metadata differences. Changes are reported from left to right.
+
+```sh
+erwtensoep -a @work --snapshot friday diff
+erwtensoep -a @work --snapshot friday diff --right-snapshot monday
+erwtensoep -a @work diff --right-snapshot friday @backup
+```
+
+`-a` selects the left repository. `--snapshot` selects its saved view.
+`RIGHT` defaults to the same repository, and `--right-snapshot` selects
+the right view. An unspecified view is live. With no `RIGHT` argument,
+supply at least one snapshot name. For a separate repository, use
+`--source-password-file FILE` to override `--password-file` for the right side.
+
+Status 0 means equal trees and 3 means differences. Matching formats use
+content IDs. Cross-format comparisons read file data. Use [`verify`](#verify)
+to check stored data and [`compare`](#compare-left-right) to check physical copies.
+
+#### `export -o FILE [PATTERN...]`
+
+Write the latest selected files and symlinks to an ordinary **unencrypted
+tar**, even when the repository is encrypted. With no patterns, export the
+whole view. Patterns follow [restore selection rules](#restore--o-directory-pattern).
+An explicit selection with no matches fails. Export a file and its same-named
+directory separately.
+
+```sh
+erwtensoep -a @work --snapshot friday export -o /tmp/friday.tar.gz projects/
+erwtensoep -a @work export --output - | tar -tf -
+```
+
+`-o FILE` or `--output FILE` is required. Use a new file outside the
+repository. A `.tar.gz` or `.tgz` suffix enables compression, as does `--gzip`.
+Use `-o -` for stdout. A failed export can leave a partial stream on stdout.
+The tar contains ordinary files, so use [`merge`](#merge-source) to import it.
+To copy repository history, use [`replicate`](#replicate-source).
+
+### `mount DIRECTORY`
 
 Install FUSE on Linux or macFUSE on macOS and create an empty directory
 outside the repository. Keep the foreground command running while browsing.
@@ -1370,54 +1467,64 @@ mkdir -p /tmp/work-view
 erwtensoep -a @work --snapshot friday mount /tmp/work-view
 ```
 
-The mount shows one generation and reads file blocks on demand. It refuses
-writes, execution, ambiguous file/directory trees and symlink targets that
-are absolute or contain `..` components. Unmount with the operating system
-or press Ctrl-C after closing open files. Stop the mount before changing
-the repository. Use `--index-cache-bytes N` to bound the compressed segment
-cache for index queries and snapshot walks (default 32 MiB, `-1` disables it).
-The cache limit excludes the full metadata tree used by a mount.
+The read-only mount shows one generation and fetches file blocks on demand.
+It refuses execution, ambiguous file/directory trees and symlink targets
+that are absolute or contain `..` components. Close open files, then unmount
+through the operating system or press Ctrl+C. Stop the mount before changing
+the repository. The [`--index-cache-bytes` limit](#global-options)
+covers compressed segments. The full metadata tree takes additional memory.
 
 ### Snapshot commands
 
-A snapshot captures the current published generation, including **all**
-versions of every file and symlink. It works in version 1, with or without
-encryption. Use [`migrate`](#migrate-source) for an older repository.
-Create a snapshot after a successful merge or before deleting live paths.
+A version 1 snapshot captures **every saved version** of all live paths.
+Both plaintext and encrypted repositories support snapshots. Use
+[`migrate`](#migrate-source) to convert a version 0 repository.
+
+#### `snapshot create NAME`
+
+Save the current generation without copying file data. Choose a unique,
+case-sensitive name up to 255 UTF-8 bytes. Empty names, `.`, `..`, slashes,
+backslashes, control characters and leading or trailing whitespace are invalid.
 
 ```sh
 erwtensoep -a @backup snapshot create friday
+```
+
+#### `snapshot list`
+
+List names, captured generations and creation times. The alias is `snapshot ls`.
+Listing works on read-only and packed repositories. Creating or deleting a
+snapshot requires write access and advances the live generation.
+
+```sh
 erwtensoep -a @backup snapshot list
 erwtensoep -a @backup --snapshot friday ls
 erwtensoep -a @backup --snapshot friday mc
 erwtensoep -a @backup --snapshot friday verify
 erwtensoep -a @backup --snapshot friday restore --latest -o /tmp/recovered '*'
+```
+
+`--snapshot NAME` selects a read-only view for `ls`, `restore`, `stats`,
+`verify`, `cli`, `mc`, `diff`, `export` and `mount`. The shell and file
+manager block edits. `--latest` selects the newest version **within that view**.
+
+#### `snapshot delete NAME`
+
+Delete a snapshot after confirmation. The alias is `snapshot rm`.
+Use `-y` or `--yes` to skip the prompt.
+
+```sh
 erwtensoep -a @backup snapshot delete friday
 ```
 
-- `snapshot create NAME` records the current index without copying file data.
-  Names are case-sensitive and unique, up to 255 UTF-8 bytes. Use a nonempty
-  name without slashes, backslashes, control characters or leading or trailing
-  whitespace. The names `.` and `..` are reserved.
-- `snapshot list` (alias `ls`) shows names, captured generations and creation
-  times. The current generation advances when you create or delete a snapshot.
-- `--snapshot NAME` opens that view read-only for `ls`, `restore`, `stats`,
-  `verify`, `cli`, `mc`, `diff`, `export` and `mount`. The shell and file manager block changes. Restore
-  writes to your chosen output directory. `--latest` selects the latest saved
-  version **within that view**.
-- `snapshot delete NAME` (alias `rm`) asks for confirmation. Use `--yes` to
-  skip it. This releases entries, blobs and blocks only when neither the
-  live repository nor another snapshot needs them. Superseded index segments
-  and catalogs can still occupy space. Deletion is irreversible.
-
-Read-only and packed repositories allow listing and reading snapshots. Creating
-or deleting one requires write access. Keep the repository idle during reads,
-especially during a restore. A snapshot shares storage with the live archive.
-Keep an independent backup against damage or loss of the repository.
+Deletion is irreversible. It releases entries, blobs and blocks only when
+no other snapshot or live path needs them. Superseded index segments can
+still occupy space. See [`gc`](#gc) for cleanup. Snapshots share storage
+with the live archive, so keep an independent backup against damage or loss.
 
 ### `merge SOURCE...`
 
-New plaintext repositories default to version 0. `merge --encrypt` defaults
+A first plaintext `merge` without `init` defaults to version 0. `merge --encrypt` defaults
 to version 1 unless you explicitly select version 0. For SHA-256 object names and a
 segmented index, start with an empty destination and run
 `erwtensoep -a /backup/new merge --archive-version 1 /photos`.
@@ -1461,6 +1568,8 @@ Use a directory, S3 URL or named repository on either side. The source can
 also be a packed repository. A read-only source is fine.
 The destination must allow writes, including when previewing.
 To create an [encrypted copy](#encrypt-a-repository), add `--encrypt`.
+Use `--password-file FILE` for the destination. For an encrypted source
+with a different password, also supply `--source-password-file FILE`.
 
 ```sh
 erwtensoep -a @new migrate --dry-run @old
@@ -1493,20 +1602,20 @@ bytes, so a migrated copy will differ from the original. Use `verify`,
 
 ### `merge_repo SOURCE`
 
-`--verify-transfers` checks transferred blocks at the destination, including
-hard links and S3 server-side copies, before publishing the index. This adds
-read traffic. Direct copies validate the source bytes as part of transfer.
-
-An empty destination adopts the source version. Two existing repositories
-must have the same version. To combine versions 0 and 1, migrate the
-version 0 repository into an empty location first.
-
 Add missing saved versions from the source's live index. Source snapshots
-stay in the source. Destination snapshots remain unchanged. Use `--encrypt`
-to require an [encrypted destination](#encrypt-a-repository).
-The destination is the repository selected by `-a` or the configured
-`archive-dir`. The single argument is always the source. Both accept
-[named repositories](#named-repositories).
+stay in the source. Destination snapshots remain unchanged. To copy snapshots
+as well, use [`replicate`](#replicate-source).
+
+Select the destination with `-a` or `archive-dir`. The single argument is
+always the source. Both accept [named repositories](#named-repositories).
+An empty destination adopts the source format. Two existing repositories
+must have the same format. To combine versions 0 and 1, [migrate](#migrate-source)
+the version 0 repository into an empty location first.
+
+Use `--encrypt` to require an [encrypted destination](#encrypt-a-repository).
+A new destination otherwise defaults to plaintext, even for an encrypted
+source. `--password-file FILE` applies to both repositories unless you
+override the source password with `--source-password-file FILE`.
 
 ```sh
 erwtensoep -a /backup/main merge_repo --dry-run /backup/older
@@ -1517,10 +1626,11 @@ erwtensoep -a /backup/main merge_repo /snapshots/repository.tar
 erwtensoep -a /backup/independent merge_repo --copy_blocks /backup/main
 ```
 
-The source opens read-only and must have a readable index. An uncompressed
-tar of a repository works as a source, including with `--tar-prefix`. For a
-tar containing ordinary files, use [`merge`](#merge-source) instead. The
-destination must be writable. Keep both repositories idle during the merge.
+The source opens read-only and must have a readable index. You can use
+a tar, gzip tar or ZIP copy of a repository. Use `--tar-prefix PREFIX` to
+specify its enclosing directory. To import a tar of ordinary files, use
+[`merge`](#merge-source). The destination must be writable. Keep both
+repositories idle during the merge.
 
 For a tar repository, erwtensoep first indexes the tar members. It then
 checks both repositories and lists each missing version on stderr as it
@@ -1570,6 +1680,11 @@ The flag affects new blocks only. S3 server-side copies remain enabled.
 When a link or server-side copy is unavailable, erwtensoep copies the
 compressed block directly.
 
+Use `--verify-transfers` to check transferred blocks at the destination
+before publishing the index. This adds read traffic and also checks hard
+links and S3 server-side copies. Direct transfers validate the source bytes
+as they are read.
+
 The completed merge summary counts new versions, blobs and transferred blocks. The byte
 count is the uncompressed size of those blocks, including links and
 server-side copies. Actual disk use and network traffic can be much lower.
@@ -1578,19 +1693,21 @@ data before merging a suspect repository or after an interruption.
 
 ### `ls [PATTERN...]`
 
-Print modification time, byte size, and path for each matching entry. An explicit
-file operand offers version selection; `--latest` skips the chooser. Directory,
-pattern, and no-argument listings show newest versions. Append `(N versions)`
-when that path has multiple saved versions, for example
-`documents/notes.txt (3 versions)`. With no patterns,
-list all paths. Output is a flat list and is not guaranteed to be sorted.
-There are no command-specific flags; `-l`, `-R`,
-and `-a` as a hidden-file switch belong to the interactive `ls`, not this command.
+List matching paths in sorted order with modification time and byte size.
+A path with multiple saved versions has a suffix such as `(3 versions)`.
+Naming a file directly offers a version choice. Use `--latest` to skip
+the prompt. Directory and glob listings show the newest versions. With no
+arguments, `ls` lists all paths.
 
-Use archive-relative names such as `documents`, without a leading or trailing
-slash. A plain name matches itself and descendants. A glob matches the full
-archived path; `*` does not cross `/`. Quote globs in your host shell, for example
-`erwtensoep -a ARCHIVE ls 'documents/*.txt'`.
+```sh
+erwtensoep -a @work ls --latest documents/notes.txt
+erwtensoep -a @work ls 'documents/*.txt'
+```
+
+Use names relative to the archive root. `documents` matches the exact path
+and its descendants. `documents/` selects only the descendants. A glob
+matches the full path and `*` does not cross `/`. For directory-style
+listings with `-l`, `-R` or `-a`, use [`ls` inside `cli`](#ls-path).
 
 ### `cli`
 
@@ -1712,9 +1829,10 @@ for physical layout checks, recovery and repairs, or if the index fails to load.
 Compare the physical storage of two repositories. This includes ciphertext
 and snapshot catalogs. The command needs no repository password and rejects
 `--snapshot`. Independently encrypted copies differ even with identical files.
-Either operand accepts
-a [repository name](#named-repositories) such as `@deepspace`, a `file:///`,
-`tar:///` or `s3://` URL, a bare directory or a bare tar filename.
+Each side accepts a [repository name](#named-repositories) such as
+`@deepspace`, a bare directory or tar file, or a repository URL
+(`file:///`, `tar:///`, `tgz:///`, `zip:///` or `s3://`). For ZIP files,
+use `zip:///path/to/repo.zip` or select the `zip` backend explicitly.
 The temporary `memory://` backend has no stored repository to compare.
 Supply both locations as arguments, or select `LEFT` with `-a` /
 `--archive-dir` or configuration and provide only `RIGHT`. Do not provide both
@@ -1724,6 +1842,7 @@ a positional left location and `-a`.
 erwtensoep compare -v /Volumes/S4/archive.DeepSpaceX tar:///Volumes/S4/tmp/archive.DeepSpaceX.tar
 erwtensoep -a /path/to/archive compare /path/to/other-archive
 erwtensoep compare --shallow first.tar second.tar.gz
+erwtensoep compare @work zip:///backups/work.zip
 erwtensoep compare /path/to/archive s3://bucket/backup \
   --endpoint-url https://s3.us-east-1.amazonaws.com --region us-east-1
 ```
@@ -1732,19 +1851,18 @@ erwtensoep compare /path/to/archive s3://bucket/backup \
 | --- | --- |
 | `--shallow` | Compare names, types, sizes and symlink targets without hashing file contents. Same-sized changes will not be detected. |
 | `-v`, `--verbose` | Print scan progress to stderr about every two seconds, with comma-separated path counts and file bytes scaled in binary units (Ki, Mi, Gi, Ti). |
-| `--tar-prefix PREFIX` | Remove this enclosing directory from tar member names on either side. Use `.` for no prefix; the default detects each input's prefix from its first member. |
+| `--tar-prefix PREFIX` | Remove this enclosing directory from packed member names on either side. Use `.` for no prefix. By default the first member of each input determines its prefix. |
 | `--left-tar-prefix PREFIX` | Override `--tar-prefix` for the left input only. |
 | `--right-tar-prefix PREFIX` | Override `--tar-prefix` for the right input only. |
-| `--storage-backend BACKEND` | Select the left backend: `auto`, `local`, `tar`, or `s3`. |
+| `--storage-backend BACKEND` | Select the left backend from `auto`, `local`, `tar`, `tgz`, `zip` and `s3`. |
 | `--right-backend BACKEND` | Select the right backend; defaults to `auto` independently of the left. |
 | `--endpoint-url URL`, `--region REGION` | Override the configured server and signing region for both S3 inputs. |
 | `--right-endpoint-url URL`, `--right-region REGION` | Override the S3 endpoint and signing region for the right input. |
 
 Each S3 input independently resolves its [server, signing region and
 credentials](#configure-s3-by-bucket). Comparison requires only
-list/read permissions. Unlike direct tar repository browsing, comparison also
-supports gzip containers and recognizes local regular files regardless of
-their filename suffix.
+list and read permissions. For local files without a conventional extension,
+select the format explicitly with a URL or a backend flag.
 
 Auto-detection accepts `archive-name/blocks/...` and unwrapped `./blocks/...`
 or `blocks/...`. A leading directory other than `blocks`, `blobs`, or `entries`
@@ -1801,8 +1919,16 @@ A temporary storage error fails the check.
 
 ### `recover`
 
-For index inspection and explicit promotion see [repository maintenance](#repository-maintenance-and-recovery).
-The instructions below apply to journal recovery without `--restore-index`.
+Choose one mode. Only `--list-indexes` works on a read-only repository.
+
+| Command | When to use it |
+| --- | --- |
+| `recover` | Finish cleanup after an interrupted write. The active index stays in place. |
+| `recover --release-lock CLAIM` | Release a stopped S3 writer's exact claim and run journal recovery. |
+| `recover --list-indexes` | Inspect the active index and backup generations without changing them. |
+| `recover --restore-index NAME` | Validate a backup and replace the active index with it. |
+
+#### Interrupted writes
 
 Use this command when erwtensoep reports an unfinished transaction after
 a crash, failed cleanup or uncertain index update. First confirm that the
@@ -1831,10 +1957,28 @@ erwtensoep -a s3://bucket/archive fsck -n
 ```
 
 Claims never expire automatically. Releasing a live writer's claim can
-cause data loss. Recovery requires a writable repository. It can take time
+cause data loss. Journal recovery requires write access. It can take time
 to inspect S3 object metadata after a crash during staging. Use `fsck -n`
 afterward to identify any remaining problems, including incomplete repairs
 of a previously damaged index.
+
+#### Inspect or restore an index
+
+Inspect available indexes first. A listed generation can still have missing
+objects. Before replacing a damaged index, make an independent copy of the
+repository and resolve any unfinished transaction. Choose an available backup
+explicitly. This example restores the previous generation.
+
+```sh
+erwtensoep -a @work recover --list-indexes
+erwtensoep -a @work recover --restore-index previous
+erwtensoep -a @work verify
+```
+
+The choices are `previous`, `fsck`, `rebuilt` and `recovery`.
+`--restore-index` checks all referenced objects, including snapshots, before
+replacing the active index. It saves a readable current index as `recovery`.
+**Restoring an older generation can hide newer changes.**
 
 Ordinary writes save the previous index as `superblock.json.gz.bak`.
 Repairs use `superblock.json.gz.fsck.bak`. These files contain metadata
@@ -1923,28 +2067,54 @@ Print a recipe for Dutch pea soup. No arguments or archive are required.
 
 ### `help [COMMAND]`
 
-Print general or command-specific help. Help does not require an archive.
+Use `--help` at any level without selecting a repository.
+
+```sh
+erwtensoep --help
+erwtensoep merge --help
+erwtensoep snapshot create --help
+```
+
+The `help` subcommand prints general help or accepts a command and optional
+subcommand. It requires a repository setting. If you have no default, use
+`-a memory://` to supply a temporary one.
+
+```sh
+erwtensoep -a memory:// help
+erwtensoep -a memory:// help snapshot create
+```
 
 ### `completion SHELL`
 
-Generate a host-shell completion script for `bash`, `zsh`, `fish`, or
-`powershell`. Use `erwtensoep completion SHELL --help` for installation examples.
-The generated commands and flag completions are separate from the archive-path
-completion already built into `cli`.
+Generate a completion script for your host shell. Each command writes to
+standard output and leaves your shell startup files unchanged. The examples
+use a temporary repository setting so they work without a configured default.
 
-The current command initialization requires `--archive-dir` (or a configured
-archive location) when generating a script. A local directory must already
-exist; an S3 location requires its endpoint and credentials. For example:
+| Shell | Generate a script in the current directory |
+| --- | --- |
+| Bash | `erwtensoep -a memory:// completion bash > erwtensoep.bash` |
+| Zsh | `erwtensoep -a memory:// completion zsh > _erwtensoep` |
+| Fish | `erwtensoep -a memory:// completion fish > erwtensoep.fish` |
+| PowerShell | `erwtensoep -a memory:// completion powershell > erwtensoep.ps1` |
 
-```sh
-erwtensoep -a "$HOME/archives/work" completion zsh > /tmp/_erwtensoep
-```
-
-Generation prints the script and does not edit your shell startup files. All
-four shell subcommands accept `--no-descriptions` to omit descriptions. Check
-the selected shell's help for its installation instructions.
+All four accept `--no-descriptions` to omit descriptions. For installation
+instructions, run `erwtensoep completion SHELL --help`, replacing `SHELL`
+with the shell name. The [interactive shell](#interactive-command-reference)
+already completes command names and archive paths.
 
 ## Interactive command reference
+
+Start the shell with `erwtensoep -a @work cli`. Enter one command per line.
+
+| Task | Shell commands |
+| --- | --- |
+| Navigate | [`cd` and `pwd`](#cd-dir--and-pwd) · [`ls`](#ls-path) |
+| Inspect files | [`versions`](#versions-file) · [`cat`](#cat-file) · [`more`](#more-file) · [`du`](#du-path) |
+| Remove versions | [`rm`](#rm-path) |
+| Get help or leave | [`help`, `exit` and `quit`](#help-command-exit-and-quit) |
+
+Use `versions FILE` for versions in the open view. To include versions held
+only by other snapshots, run [`history PATH`](#history-path) from your host shell.
 
 ### Paths, quoting, completion, and history
 
