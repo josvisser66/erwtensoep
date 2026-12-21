@@ -80,6 +80,26 @@ func (m *mcBrowser) edit(n *archiveNode, move bool) {
 	m.app.SetRoot(form, true).SetFocus(input)
 }
 
+// A tombstone always covers the exact name and the whole subtree, even
+// when the selected row is just one of two entries with the same name.
+func (m *mcBrowser) tombstone(n *archiveNode) {
+	names := []string{strings.TrimPrefix(n.path, "/")}
+	m.status.SetText(" Checking live versions and snapshots…")
+	m.app.ForceDraw()
+	report, err := m.sb.PreviewTombstones(names)
+	m.status.SetText("")
+	if err != nil {
+		m.showText("Tombstone error", mcName(err.Error()))
+		return
+	}
+	message := fmt.Sprintf("Tombstone %s?\n\nPermanently delete this path and its descendants from the live archive and ALL snapshots. Future imports will skip them.\n\n%s, %s affected.",
+		mcName(n.path), mergeCount(report.Versions, "version"), mergeCount(report.Snapshots, "snapshot"))
+	m.confirm("Tombstone", message, func() error {
+		_, err := m.sb.ChangeTombstones(names, false)
+		return err
+	})
+}
+
 func (m *mcBrowser) confirm(action, message string, apply func() error) {
 	dialog := tview.NewModal().SetText(tview.Escape(message)).AddButtons([]string{"Cancel", action})
 	dialog.SetDoneFunc(func(button int, _ string) {

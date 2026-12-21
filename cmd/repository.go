@@ -39,12 +39,15 @@ var policies = map[string]commandPolicy{
 }
 
 func commandKey(cmd *cobra.Command) string {
-	if cmd.Parent() != nil && cmd.Parent().Name() == "snapshot" {
-		return "snapshot"
+	if parent := cmd.Parent(); parent != nil && (parent.Name() == "snapshot" || parent.Name() == "tombstone") {
+		return parent.Name()
 	}
 	return cmd.Name()
 }
 func policyFor(cmd *cobra.Command) commandPolicy {
+	if commandKey(cmd) == "tombstone" {
+		return commandPolicy{mode: fs.OpenExisting, writes: cmd.Name() == "add" || cmd.Name() == "remove"}
+	}
 	if commandKey(cmd) == "snapshot" {
 		return commandPolicy{mode: fs.OpenExisting, writes: cmd.Name() != "list"}
 	}

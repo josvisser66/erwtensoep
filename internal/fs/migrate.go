@@ -59,6 +59,7 @@ func MigrateRepository(destination, source Options) (report MergeRepoReport, err
 		}
 	}
 	dst = tx.work
+	dst.tombstones = src.tombstones
 	blockIDs, err := dst.migrateBlocks(src, &report)
 	if err != nil {
 		return report, err

@@ -86,7 +86,7 @@ func configDefaults(command string) map[string]any {
 		v["change-detection"] = options.ChangeDetection
 		v["min-size"], v["max-size"] = options.MinSize, options.MaxSize
 		v["dry-run"], v["sb-write-threshold"] = options.DryRun, options.SuperblockWriteThreshold
-	case "migrate", "gc", "prune", "heal", "replicate":
+	case "migrate", "gc", "prune", "heal", "replicate", "tombstone":
 		v["dry-run"] = options.DryRun
 	case "merge_repo":
 		v["copy_blocks"], v["dry-run"] = false, options.DryRun

@@ -53,6 +53,7 @@ type config struct {
 	VerifyTransfers *bool   `json:"verify-transfers"`
 	Init            *config `json:"init"`
 	Snapshot        *config `json:"snapshot"`
+	Tombstone       *config `json:"tombstone"`
 	Passwd          *config `json:"passwd"`
 	Gc              *config `json:"gc"`
 	Prune           *config `json:"prune"`
@@ -171,7 +172,8 @@ func applyConfig(cmd *cobra.Command) (repositoryAliases, error) {
 func (cfg *config) sections() map[string]*config {
 	return map[string]*config{
 		"init": cfg.Init, "snapshot": cfg.Snapshot, "passwd": cfg.Passwd, "gc": cfg.Gc, "prune": cfg.Prune, "heal": cfg.Heal, "replicate": cfg.Replicate, "diff": cfg.Diff, "history": cfg.History, "export": cfg.Export, "mount": cfg.Mount,
-		"merge": cfg.Merge, "merge_repo": cfg.MergeRepo, "migrate": cfg.Migrate, "ls": cfg.Ls, "cli": cfg.Cli, "mc": cfg.MC,
+		"tombstone": cfg.Tombstone,
+		"merge":     cfg.Merge, "merge_repo": cfg.MergeRepo, "migrate": cfg.Migrate, "ls": cfg.Ls, "cli": cfg.Cli, "mc": cfg.MC,
 		"rm": cfg.Rm, "restore": cfg.Restore, "verify": cfg.Verify,
 		"compare": cfg.Compare, "fsck": cfg.Fsck, "stats": cfg.Stats,
 		"rebuild": cfg.Rebuild, "recover": cfg.Recover, "hello": cfg.Hello, "recipe": cfg.Recipe,

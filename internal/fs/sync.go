@@ -199,6 +199,26 @@ func Heal(dst, src Options) (report SyncReport, result error) {
 	return report, nil
 }
 
+// Filter the private source view before transfer planning. An original
+// snapshot segment can contain excluded records, so build its replacement
+// at the destination and transfer only objects the filtered view references.
+func (src *Superblock) replicationObjects(dst *Superblock) (objectSet, error) {
+	if len(dst.tombstones) == 0 {
+		return src.reachable()
+	}
+	if _, err := src.excludePaths(dst.tombstones, nil); err != nil {
+		return nil, err
+	}
+	objects := make(objectSet)
+	objects.include(src)
+	catalog, _, err := dst.filterSnapshots(src, nil, objects)
+	if err != nil {
+		return nil, err
+	}
+	src.snapshots = catalog
+	return objects, nil
+}
+
 // Replicate is additive. Preserve destination-only versions and snapshots,
 // import source-only history, and never replace a conflicting named view.
 func Replicate(dst, src Options) (report SyncReport, result error) {
@@ -229,6 +249,13 @@ func Replicate(dst, src Options) (report SyncReport, result error) {
 	defer func() { result = tx.finish(result) }()
 	tx.detach()
 	w := tx.work
+	objects, err := source.replicationObjects(w)
+	if err != nil {
+		return report, err
+	}
+	if !target.readFromDisk {
+		w.tombstones = source.tombstones
+	}
 	w.snapshots = maps.Clone(target.snapshots)
 	if w.snapshots == nil {
 		w.snapshots = make(map[string]snapshotRecord)
@@ -245,10 +272,6 @@ func Replicate(dst, src Options) (report SyncReport, result error) {
 	}
 	m := repoMerge{mergeStage: mergeStage{dst: w}, src: source}
 	if err := m.plan(); err != nil {
-		return report, err
-	}
-	objects, err := source.reachable()
-	if err != nil {
 		return report, err
 	}
 	// Build the union catalog locally. Only historical segments must be

@@ -308,6 +308,9 @@ func CheckArchive(options *Options, onCount func(phase string, count, total int)
 		if err := opts.ctx().Err(); err != nil {
 			return nil, err
 		}
+		if r.sb.tombstones.covers(entry.GetPath()) {
+			return nil, fmt.Errorf("cannot restore entry %q over a tombstone", entry.GetPath())
+		}
 		r.sb.addEntry(id, entry)
 	}
 	if err := r.recoverBlobs(entries); err != nil {
@@ -387,6 +390,10 @@ func (r *CheckReport) recoverBlobs(entries map[string]Entry) error {
 		name := "lost+found/" + id
 		for suffix := 1; occupied[name]; suffix++ {
 			name = fmt.Sprintf("lost+found/%s-%d", id, suffix)
+		}
+		if r.sb.tombstones.covers(name) {
+			r.add("recovery blocked", name, "recovery path is covered by a tombstone", "remove the tombstone before recovering this blob")
+			return fmt.Errorf("cannot recover orphan blob at tombstoned path %q", name)
 		}
 		blob := r.sb.Blobs[id]
 		entry := &RegularFile{Path: name, BlobID: id, FileStats: FileStats{

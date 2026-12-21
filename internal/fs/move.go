@@ -74,6 +74,9 @@ func (sb *Superblock) MovePath(source, dest string, directory bool) (result erro
 			return err
 		}
 		target := dest + strings.TrimPrefix(name, source)
+		if sb.tombstones.covers(target) {
+			return fmt.Errorf("destination %q is blocked by a tombstone", target)
+		}
 		versions := make(Versions, len(sb.Entries[name]))
 		for id, original := range sb.Entries[name] {
 			var moved Entry

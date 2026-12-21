@@ -21,6 +21,7 @@ import (
 // Slots are stable across insertions and independent of iteration order.
 type manifest struct {
 	Directories map[string]uint16 `json:"directories,omitempty"`
+	Tombstones  []string          `json:"tombstones,omitempty"`
 	Version     int               `json:"version"`
 	Generation  int               `json:"generation"`
 	LastUpdate  time.Time         `json:"last_update"`
@@ -61,14 +62,7 @@ func (sb *Superblock) encodeManifest() ([]byte, error) {
 		sb.changed = sb.changedSlots()
 		defer func() { sb.changed = nil }()
 		sb.reuseClean(segments)
-		plan := sb.pendingRemoval()
-		if err := stageSection(sb, segments, "blocks", sb.Blocks, plan.blockRecord); err != nil {
-			return nil, err
-		}
-		if err := stageSection(sb, segments, "blobs", sb.Blobs, plan.blobRecord); err != nil {
-			return nil, err
-		}
-		if err := stageSection(sb, segments, "entries", sb.Entries, plan.entryRecord); err != nil {
+		if err := sb.stageRecords(segments, sb, sb.pendingRemoval()); err != nil {
 			return nil, err
 		}
 	}
@@ -80,12 +74,26 @@ func (sb *Superblock) encodeManifest() ([]byte, error) {
 	var out bytes.Buffer
 	gz := gzip.NewWriter(&out)
 	sb.directories = sb.directoryHints()
-	err := json.NewEncoder(gz).Encode(manifest{sb.directories, sb.Version, sb.Generation, sb.LastUpdate, segments})
+	err := json.NewEncoder(gz).Encode(manifest{
+		Directories: sb.directories, Tombstones: sb.Tombstones(), Version: sb.Version,
+		Generation: sb.Generation, LastUpdate: sb.LastUpdate, Segments: segments,
+	})
 	if err := errors.Join(err, gz.Close()); err != nil {
 		return nil, err
 	}
 	sb.segments = segments
 	return out.Bytes(), nil
+}
+
+// Write a live or filtered historical view using the destination transaction.
+func (sb *Superblock) stageRecords(segments map[string]string, view *Superblock, plan *removalPlan) error {
+	if err := stageSection(sb, segments, "blocks", view.Blocks, plan.blockRecord); err != nil {
+		return err
+	}
+	if err := stageSection(sb, segments, "blobs", view.Blobs, plan.blobRecord); err != nil {
+		return err
+	}
+	return stageSection(sb, segments, "entries", view.Entries, plan.entryRecord)
 }
 
 func stageSection[T any](sb *Superblock, next map[string]string, section string, records map[string]T, selectRecord func(string, T) (T, bool)) error {
@@ -118,7 +126,7 @@ func stageSection[T any](sb *Superblock, next map[string]string, section string,
 		}
 		id := indexDigest(out.Bytes())
 		next[name] = id
-		if sb.segments[name] == id {
+		if sb.segments[name] == id || sb.options.DryRun {
 			continue
 		}
 		key := segmentKey(name, id)

@@ -5,6 +5,15 @@ import (
 	"testing"
 )
 
+func TestDecodeIndexRefusesInvalidTombstones(t *testing.T) {
+	const start = `{"version":1,"generation":1,"last_update":"2026-12-01T00:00:00Z","segments":{},"tombstones":`
+	for _, field := range []string{`null`, `[42]`, `[""]`, `["../x"]`, `["/"]`, `["a/"]`, `["a","a"]`, `["b","a"]`, `[],"tombstones":[]`} {
+		if idx, err := DecodeIndex(strings.NewReader(start+field+"}"), false); err == nil || idx != nil {
+			t.Errorf("accepted invalid markers %s", field)
+		}
+	}
+}
+
 func TestDecodeIndexPreservesUsableSections(t *testing.T) {
 	// The header may follow a damaged section. Keep the good sibling record
 	// available to fsck even when a version group has the wrong JSON type.

@@ -130,7 +130,7 @@ func TestMCReadOnly(t *testing.T) {
 		}
 		m := newMC(sb, opts)
 		key := mcTestScreen(t, m)
-		for _, k := range []tcell.Key{tcell.KeyF6, tcell.KeyF8, tcell.KeyDelete} {
+		for _, k := range []tcell.Key{tcell.KeyF6, tcell.KeyF7, tcell.KeyF8, tcell.KeyDelete} {
 			key(k, 0)
 			if m.app.GetFocus() != m.panes[0].table || !strings.Contains(m.status.GetText(false), "Read-only") {
 				t.Fatal("write command was not blocked")

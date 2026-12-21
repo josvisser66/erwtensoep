@@ -106,6 +106,7 @@ func (sb *Superblock) beginTransaction(ctx context.Context) (*transaction, error
 	w := newSuperblock(sb.options)
 	w.storage, w.sbFile, w.tx = sb.storage, sb.sbFile, tx
 	w.directories = sb.directories
+	w.tombstones = sb.tombstones
 	w.Version, w.segments, w.snapshots = sb.Version, sb.segments, sb.snapshots
 	w.Entries, w.Blobs, w.Blocks = sb.Entries, sb.Blobs, sb.Blocks
 	w.Generation, w.LastUpdate, w.readFromDisk, w.indexID = sb.Generation, sb.LastUpdate, sb.readFromDisk, sb.indexID
@@ -319,6 +320,7 @@ func (tx *transaction) commit() error {
 	tx.published = true
 
 	sb.directories = w.directories
+	sb.tombstones = w.tombstones
 	sb.Version, sb.segments, sb.snapshots = w.Version, w.segments, w.snapshots
 	sb.Entries, sb.Blobs, sb.Blocks = w.Entries, w.Blobs, w.Blocks
 	sb.refsValid = false

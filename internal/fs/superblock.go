@@ -35,6 +35,7 @@ type Superblock struct {
 	readFromDisk bool
 	refsValid    bool // Derived counts are invalidated by non-removal publications.
 	snapshots    map[string]snapshotRecord
+	tombstones   pathSet // repository-wide, immutable between publications
 	historical   bool
 	cache        *segmentCache
 	directories  map[string]uint16

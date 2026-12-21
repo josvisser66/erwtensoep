@@ -147,6 +147,9 @@ func RebuildSuperblock(options *Options) (result error) {
 		if err := sb.checkEntryReference(entry); err != nil {
 			return fmt.Errorf("%s: %q: %w", key, entry.GetPath(), err)
 		}
+		if sb.tombstones.covers(entry.GetPath()) {
+			return fmt.Errorf("cannot rebuild: entry %q conflicts with a tombstone", entry.GetPath())
+		}
 		sb.addEntry(id, entry)
 		n++
 		options.Progress.Emit(progress.Event{Operation: "rebuild", Phase: "entries", Path: id, Entries: uint64(n)})

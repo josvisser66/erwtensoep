@@ -55,12 +55,37 @@ func (sb *Superblock) merge(fullPath string, info os.FileInfo) (int, error) {
 
 type ignorePatterns struct {
 	patterns []string
+	anchored pathSet
 	prev     *ignorePatterns
 }
 
-func (ip *ignorePatterns) match(name string, sb *Superblock) bool {
+// A leading slash was never a valid basename match. Reserve it for literal
+// paths rooted at the directory containing this rules file. A matched
+// directory prunes its subtree, just as it does for ordinary basename globs.
+func parseIgnorePatterns(dir string, lines []string) *ignorePatterns {
+	ip := &ignorePatterns{}
+	for _, line := range lines {
+		if raw, ok := strings.CutPrefix(line, "/"); ok {
+			name := unescapeIgnorePath.Replace(raw)
+			if archiveformat.ValidPath(name) {
+				if ip.anchored == nil {
+					ip.anchored = make(pathSet)
+				}
+				ip.anchored[path.Join(dir, name)] = true
+			}
+		} else if line != "" {
+			ip.patterns = append(ip.patterns, line)
+		}
+	}
+	return ip
+}
+
+func (ip *ignorePatterns) match(name, relative string, sb *Superblock) bool {
 	// Patterns are inherited from parent directories.
 	for ip != nil {
+		if ip.anchored[relative] {
+			return true
+		}
 		for _, pattern := range ip.patterns {
 			if m, err := path.Match(pattern, name); err != nil {
 				sb.mergeEvent(progress.Event{Phase: "bad_pattern", Level: "warning", Path: pattern})
@@ -76,23 +101,24 @@ func (ip *ignorePatterns) match(name string, sb *Superblock) bool {
 	return false
 }
 
-func (sb *Superblock) readIgnorePatterns(fullPath string, prev *ignorePatterns) (*ignorePatterns, error) {
-	ip := &ignorePatterns{prev: prev}
+func (sb *Superblock) readIgnorePatterns(fullPath, relative string, prev *ignorePatterns) (*ignorePatterns, error) {
 	filename := path.Join(fullPath, ".erwtensoep")
 	data, err := os.ReadFile(filename)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return ip, nil
+			return prev, nil
 		}
 		return nil, err
 	}
 
-	ip.patterns = strings.Split(string(data), "\n")
-	sb.mergeEvent(progress.Event{Phase: "patterns", Path: filename, Related: ip.patterns})
+	lines := strings.Split(string(data), "\n")
+	ip := parseIgnorePatterns(relative, lines)
+	ip.prev = prev
+	sb.mergeEvent(progress.Event{Phase: "patterns", Path: filename, Related: lines})
 	return ip, nil
 }
 
-func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int, errors int, err error) {
+func (sb *Superblock) walkDir(fullPath, relative string, ip *ignorePatterns) (changes int, errors int, err error) {
 	// Skip the archive directory to avoid self-ingesting metadata.
 	root := sb.options.localArchiveDir
 	if root != "" && (fullPath == root || strings.HasPrefix(fullPath, strings.TrimSuffix(root, "/")+"/")) {
@@ -100,7 +126,7 @@ func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int,
 		return
 	}
 
-	ip, err = sb.readIgnorePatterns(fullPath, ip)
+	ip, err = sb.readIgnorePatterns(fullPath, relative, ip)
 	if err != nil {
 		// An unreadable rules file must never cause excluded files to leak.
 		sb.mergeEvent(progress.Event{Phase: "skip_directory", Level: "error", Path: fullPath, Detail: err.Error()})
@@ -122,14 +148,15 @@ func (sb *Superblock) walkDir(fullPath string, ip *ignorePatterns) (changes int,
 		if sb.options.ctx().Err() != nil {
 			return changes, errors, sb.options.ctx().Err()
 		}
-		if ip.match(e.Name(), sb) {
+		child := path.Join(relative, e.Name())
+		if sb.tombstones[child] || ip.match(e.Name(), child, sb) {
 			continue
 		}
 
 		newFullPath := path.Join(fullPath, e.Name())
 
 		if e.IsDir() {
-			c, e, err := sb.walkDir(newFullPath, ip)
+			c, e, err := sb.walkDir(newFullPath, child, ip)
 			changes += c
 			errors += e
 			if err != nil {
@@ -270,5 +297,5 @@ func (sb *Superblock) mergeSource(srcDir string) (changes int, errors int, err e
 			return 0, 0, nil
 		}
 	}
-	return sb.walkDir(sb.srcDir, nil)
+	return sb.walkDir(sb.srcDir, "", nil)
 }

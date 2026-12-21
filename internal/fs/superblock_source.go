@@ -73,6 +73,10 @@ func (sb *Superblock) readStoredIndex(reader io.ReadCloser, key string) (*archiv
 		}
 	}
 	sb.Version = idx.Version
+	sb.tombstones = make(pathSet, len(idx.Tombstones))
+	for _, name := range idx.Tombstones {
+		sb.tombstones[name] = true
+	}
 	return idx, nil
 }
 

@@ -80,6 +80,9 @@ func (m *repoMerge) plan() error {
 		}
 	}
 	for name, versions := range m.src.Entries {
+		if m.dst.tombstones.covers(name) {
+			continue
+		}
 		if err := m.dst.options.ctx().Err(); err != nil {
 			return err
 		}

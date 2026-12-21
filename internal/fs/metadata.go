@@ -214,7 +214,7 @@ func (sb *Superblock) consumeRecords(index *archiveformat.Index) error {
 		if err := sb.options.ctx().Err(); err != nil {
 			return err
 		}
-		saved, err := parseVersions(sb.Version, name, versions)
+		saved, err := sb.parseVersions(name, versions)
 		if err != nil {
 			return err
 		}
@@ -237,7 +237,11 @@ func (sb *Superblock) consumeRecords(index *archiveformat.Index) error {
 	return nil
 }
 
-func parseVersions(version int, name string, versions map[string]json.RawMessage) (Versions, error) {
+func (sb *Superblock) parseVersions(name string, versions map[string]json.RawMessage) (Versions, error) {
+	if sb.tombstones.covers(name) {
+		return nil, fmt.Errorf("entry %q is blocked by a tombstone", name)
+	}
+	version := sb.Version
 	if len(versions) == 0 {
 		return nil, fmt.Errorf("entry %q: empty version group", name)
 	}

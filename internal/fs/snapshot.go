@@ -92,6 +92,7 @@ func (sb *Superblock) selectSnapshot(idx *archiveformat.Index, name string) erro
 func (sb *Superblock) snapshotView(name string) (*Superblock, error) {
 	view := newSuperblock(sb.options)
 	view.cache = sb.cache
+	view.tombstones = sb.tombstones
 	view.Version, view.storage, view.snapshots = sb.Version, sb.storage, sb.snapshots
 	idx := &archiveformat.Index{Version: sb.Version}
 	if err := view.selectSnapshot(idx, name); err != nil {

@@ -63,8 +63,8 @@ below assume `erwtensoep` is on your `PATH`. From the source tree, use
 
 | Command | Purpose |
 | --- | --- |
-| [`cli`](docs/user-manual.md#cli) | Open the [interactive shell](#browsing-an-archive) to navigate, read files and remove versions. |
-| [`mc`](docs/user-manual.md#mc) | Browse two panels, inspect entries, view text, move paths and delete files. |
+| [`cli`](docs/user-manual.md#cli) | Open the [interactive shell](#browsing-an-archive) to browse, read files, remove versions or place tombstones. |
+| [`mc`](docs/user-manual.md#mc) | Browse two panels, inspect entries, view text, move paths, delete files or place tombstones. |
 | [`mount DIRECTORY`](docs/user-manual.md#mount-directory) | Mount a read-only view in an empty directory using FUSE or macFUSE. |
 | [`stats`](docs/user-manual.md#stats) | Report file and block sharing, compression and stored sizes. |
 | [`diff [RIGHT]`](docs/user-manual.md#diff-right) | Compare visible files and metadata across repositories or snapshots. |
@@ -81,6 +81,37 @@ below assume `erwtensoep` is on your `PATH`. From the source tree, use
 | [`prune`](docs/user-manual.md#prune) | Apply version or snapshot retention rules. Preview with `--dry-run`. |
 | [`gc`](docs/user-manual.md#gc) | Collect unreachable objects and obsolete index segments. Preview with `--dry-run`. |
 | [`passwd`](docs/user-manual.md#passwd) | Replace repository passwords, or use `--add` to keep existing passwords and add another. |
+
+### Exclude paths permanently
+
+**Adding a tombstone deletes every matching version from the live archive
+and all named snapshots.** It also blocks that path and everything below it
+from future imports. Use a literal archive-relative path. For example,
+`projects/cache` also covers `projects/cache/data` and leaves `projects/cache2` alone.
+
+```sh
+erwtensoep -a @work tombstone add --dry-run projects/cache
+erwtensoep -a @work tombstone add projects/cache
+erwtensoep -a @work tombstone list
+erwtensoep -a @work tombstone export "$HOME/backup-source"
+```
+
+In [`cli`](#browsing-an-archive), run `tombstone add projects/cache`
+or `tombstone projects/cache`. In [`mc`](#two-panel-archive-file-manager),
+select a file, link or directory and press **F7** or **t**. Check the
+affected versions and snapshots before confirming.
+
+| [Tombstone commands](docs/user-manual.md#tombstone-commands) | Purpose |
+| --- | --- |
+| [`tombstone add PATH...`](docs/user-manual.md#tombstone-add-path) | Preview with `--dry-run`. Without it, confirm the permanent deletion or use `--yes`. |
+| [`tombstone list`](docs/user-manual.md#tombstone-list) | List blocked paths. Alias `tombstone ls`. |
+| [`tombstone export [DIRECTORY]`](docs/user-manual.md#tombstone-export-directory) | Add missing rules to `.erwtensoep` in the source directory, defaulting to the current directory. |
+| [`tombstone remove PATH...`](docs/user-manual.md#tombstone-remove-path) | Allow future imports again. Deleted versions stay deleted and exported rules remain in place. |
+
+Export is optional. The repository already enforces its own markers.
+Exported rules such as `/projects/cache` apply when other repositories
+import the same source. Use tombstone-aware versions of erwtensoep for
+all writers to keep markers intact.
 
 ### Copy, check and repair
 
@@ -285,8 +316,9 @@ any filename. Use `--tar-prefix` to specify the enclosing directory.
 
 On any read-only destination, `init`, `merge`, `merge_repo`, `migrate`, `rm`, `rebuild`,
 `passwd`, `prune`, `gc`, `heal`, `replicate`, mutating `recover` operations,
-`snapshot create`, `snapshot delete` and `fsck -y` fail before
-opening the repository or prompting. The shell blocks `rm`, and the file manager blocks Move and Delete. `fsck`
+`snapshot create`, `snapshot delete`, `tombstone add`, `tombstone remove` and `fsck -y` fail before
+opening the repository or prompting. The shell blocks `rm` and tombstone
+placement. The file manager blocks Move, Tombstone and Delete. `fsck`
 automatically checks without offering repairs; restore still writes its output
 to the requested destination. The storage API independently rejects writes,
 deletions, and repair operations. `--read-only=false` can override configuration
@@ -347,7 +379,8 @@ Verify the copy before retiring the original.
 
 Snapshots work with encrypted and plaintext version 1 repositories.
 They retain every saved version in the captured generation and share the
-underlying blocks. `snapshot delete friday` releases data used only by
+underlying blocks. [Tombstones](#exclude-paths-permanently) remove matching versions
+from every snapshot. `snapshot delete friday` releases data used only by
 that snapshot. Keep an independent backup against storage failure.
 See [repository encryption](docs/user-manual.md#encrypt-a-repository)
 and [snapshot commands](docs/user-manual.md#snapshot-commands).
@@ -615,10 +648,11 @@ erwtensoep -a /path/to/archive mc
 
 Press **Tab** to switch panels, **Enter** to open an entry, and **Backspace** to
 go up. **F2** shows information, **F3** views the newest version of a text
-file, **F6** moves or renames, **F8** deletes, and **F10** quits. Move and
-Delete ask for confirmation and affect every saved version of the selected
-path or directory tree. Both panels browse the same archive. Tar repositories
-and `--read-only` support browsing, information, and text viewing.
+file, **F6** moves or renames, **F7** places a tombstone, **F8** deletes
+live versions, and **F10** quits. Each edit asks for confirmation.
+**F7 also deletes matching versions in every snapshot and blocks future imports.**
+Both panels browse the same archive. Read-only repositories support browsing,
+information and text viewing.
 [File manager controls and examples](docs/user-manual.md#mc)
 
 ## Browsing an archive
@@ -635,10 +669,14 @@ Use `versions FILE` to list every saved version of a file in the current directo
 `ls` appends `(N versions)` to files and symlinks with more than one saved
 version, for example `notes.txt (3 versions)`, including in long listings.
 The `rm` command can remove individual saved versions or all versions of a path.
+Use [`tombstone add`](docs/user-manual.md#tombstones-in-the-shell) to
+delete a path and its descendants from every snapshot and the live archive
+and prevent them from returning on the next merge.
 
 If a file and directory share a name, the CLI, top-level `rm`, and `restore`
 treat `a` as the file and `a/` as the directory; `cd a` enters the directory. Listings and Tab
-completion show both. `rm -r a/` leaves the file `a` intact. Restore rejects
+completion show both. `rm -r a/` leaves the file `a` intact. A tombstone
+on either `a` or `a/` covers both. Restore rejects
 selections containing both a file and its descendants before writing output.
 See the manual's [detailed rules and examples](docs/user-manual.md#files-and-directories-with-the-same-name).
 
@@ -703,6 +741,8 @@ erwtensoep:/ exit
 | `more FILE...` | `--latest` reads the newest versions without asking; `-n N` or `-N` sets page length; `+N` starts at line N; `-s` squeezes repeated empty lines. Space advances a page, Enter advances a line, and `q` stops. Input or output redirected away from a terminal disables paging. |
 | `du [PATH...]` | `--latest` counts the newest versions without asking; `-s` summarizes; `-a` includes individual files; `-h` formats sizes; `-b` uses bytes; `-k` uses KiB (default); `-m` uses MiB; `-c` prints a grand total; `-d N` / `--max-depth N` limits displayed depth. |
 | `rm PATH...` | Choose from a numbered list for files with multiple versions. `--all-versions` selects all; `-r` / `-R` / `--recursive` includes directory contents; `-f` / `--force` ignores missing paths and removes all versions without prompts; `-i` / `--interactive` also confirms single-version or `--all-versions` removals; `-v` / `--verbose` lists removals. The last `-f` or `-i` wins. |
+| `tombstone [add] PATH...` | Preview with `--dry-run`. Confirm once for all selected paths or use `-y` to skip confirmation. |
+| `tombstone list` | List blocked paths from the archive root. |
 | `help [COMMAND]` | List shell commands or show one command's options. |
 | `exit`, `quit` | Leave the archive shell. EOF also ends the session. |
 

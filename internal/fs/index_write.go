@@ -34,6 +34,14 @@ func (sb *Superblock) writeIndex(dst io.Writer) error {
 	}
 	w.WriteString(`,"last_update":`)
 	w.Write(stamp)
+	if len(sb.tombstones) > 0 {
+		data, err := json.Marshal(sb.Tombstones())
+		if err != nil {
+			return err
+		}
+		w.WriteString(`,"tombstones":`)
+		w.Write(data)
+	}
 	w.WriteString("}\n")
 	return w.Flush()
 }

@@ -142,6 +142,9 @@ func checkRepositoryAccess(cmd *cobra.Command, loc storage.RepositoryLocation) e
 		}
 		options.ReadOnly = true
 	}
+	if commandKey(cmd) == "tombstone" && !policy.writes {
+		options.ReadOnly = true
+	}
 	if cmd.Parent() != nil && cmd.Parent().Name() == "snapshot" {
 		if cmd.Name() == "list" {
 			options.ReadOnly = true

@@ -24,6 +24,31 @@ type Index interface {
 // Full validation (GetSuperblock, verify, fsck and writers) also follows
 // references between sections. Query reads validate only requested records.
 func OpenIndex(options *Options) (Index, error) {
+	sb, err := openIndexRoot(options)
+	if err != nil {
+		return nil, err
+	}
+	if sb.Version == archiveformat.SegmentedVersion {
+		return &segmentIndex{sb: sb}, nil
+	}
+	return sb, nil
+}
+
+// TombstoneIndex lets marker queries skip the data segments in version 1.
+type TombstoneIndex interface {
+	Tombstones() []string
+	ExportTombstones(dir string) (int, error)
+}
+
+func OpenTombstones(options *Options) (TombstoneIndex, error) {
+	sb, err := openIndexRoot(options)
+	if err != nil {
+		return nil, err
+	}
+	return sb, nil
+}
+
+func openIndexRoot(options *Options) (*Superblock, error) {
 	if options.ArchiveDir == "" {
 		return nil, errors.New("archive-dir is required")
 	}
@@ -34,9 +59,6 @@ func OpenIndex(options *Options) (Index, error) {
 	sb := newSuperblock(options)
 	if err := sb.loadIndex(true); err != nil {
 		return nil, err
-	}
-	if sb.Version == archiveformat.SegmentedVersion {
-		return &segmentIndex{sb: sb}, nil
 	}
 	return sb, nil
 }
@@ -74,7 +96,7 @@ func (s *segmentIndex) Lookup(name string) (Versions, error) {
 	if _, ok := rows[name]; !ok {
 		return nil, nil
 	}
-	return parseVersions(s.sb.Version, name, rows[name])
+	return s.sb.parseVersions(name, rows[name])
 }
 
 func (s *segmentIndex) List(prefix string, visit func(string, Versions) error) error {
@@ -97,7 +119,7 @@ func (s *segmentIndex) List(prefix string, visit func(string, Versions) error) e
 			if !strings.HasPrefix(name, prefix) {
 				continue
 			}
-			v, err := parseVersions(s.sb.Version, name, raw)
+			v, err := s.sb.parseVersions(name, raw)
 			if err != nil {
 				return err
 			}

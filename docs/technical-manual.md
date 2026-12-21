@@ -64,6 +64,7 @@ erwtensoep/
 | [`internal/archiveformat`](../internal/archiveformat), [`internal/fs/metadata.go`](../internal/fs/metadata.go), [`objects.go`](../internal/fs/objects.go) | Shared index decoding, record validation, reference checks and compressed object readers. |
 | [`internal/fs/fsck.go`](../internal/fs/fsck.go) | Inspection, repair planning and repair execution. |
 | [`cmd/snapshot.go`](../cmd/snapshot.go), [`internal/fs/snapshot.go`](../internal/fs/snapshot.go) | Snapshot catalog, historical views and object retention. |
+| [`cmd/tombstone.go`](../cmd/tombstone.go), [`internal/fs/tombstone.go`](../internal/fs/tombstone.go), [`internal/fs/ignore_export.go`](../internal/fs/ignore_export.go) | Repository exclusions, historical removal and export to source rules. |
 | [`cmd/repository_password.go`](../cmd/repository_password.go), [`internal/storage/encryption.go`](../internal/storage/encryption.go) | Repository password input, authenticated object encryption and transaction support. |
 | `internal/fs/verify.go`, `rebuild.go` | Object verification and separate index reconstruction. |
 | [`index.go`](../internal/fs/index.go), [`segments.go`](../internal/fs/segments.go) | Index query interface and version 1 segment storage. |
@@ -327,6 +328,39 @@ causes a conservative refusal until a valid manifest is restored. Old
 segments and catalogs are retained, but only current snapshot references
 protect file data against reclamation.
 
+### Tombstones
+
+Both the version 0 index and version 1 root manifest can contain a
+`tombstones` array of sorted, unique, validated relative paths. Empty sets
+are omitted. The set belongs to the repository and applies across all views.
+Readers predating this field can drop it on write. A missing root cannot be
+used to infer exclusions from stored objects.
+
+Placing a marker filters the live graph and each historical graph. Changed
+snapshots retain their creation metadata and point to replacement immutable
+segments. The writer stages these segments in the same transaction as the
+new catalog, remaining live entries and marker list. Entries are counted once
+by ID across views. The writer subtracts live and surviving snapshot references
+from retirement candidates before deleting objects after publication. Marker
+removal changes only the exclusion policy. Old metadata can survive in index
+backups and obsolete segments.
+
+Directory imports skip a matching child before descending. Tar selection and
+repository merges check the path and its slash-delimited ancestors.
+Single-pass imports can temporarily stage an excluded payload because an
+included hard link can still reference it. Replication filters the donor's
+live and historical views before copying the referenced objects. Migration
+and initial replication carry the source policy into a new repository.
+
+The [shell](../cmd/cli_tombstone.go) resolves all operands before calling
+`ChangeTombstones` once. The [file manager](../cmd/mc_edit.go) passes the
+selected row's literal path to the same operation. `PreviewTombstones` runs
+the removal plan with a private copy of the session options in dry-run mode.
+This supplies the shell preview and the F7 confirmation counts without
+holding the writer lock during user input. The eventual write checks that
+the original index is still current. Both interfaces rebuild their path
+list after publication.
+
 ### Record schemas
 
 A regular-file entry contains `path`, `blob_id`, optional `revision`, and the flattened `FileStats`
@@ -550,8 +584,9 @@ check the capability before changing in-memory indexes or reading write inputs.
 Read-only fsck reports proposals but its `Repair` method refuses execution.
 The interactive command registry records each handler's write-access requirement.
 The dispatcher checks it before glob expansion or invoking a write handler;
-explicit help requests remain available. The `rm` handler and storage API retain
-their own checks as well, so direct callers also cannot mutate the repository.
+explicit help requests remain available. The `rm` and `tombstone` handlers
+and the storage API retain their own write checks. `tombstone list` is a
+read-only query recognized before expansion.
 
 ### Tar repository storage
 
@@ -813,7 +848,9 @@ when a later source returns an error. The recursive walker:
 1. Resolves the source root to an absolute host path and checks for archive
    directories to skip.
 2. Reads `.erwtensoep` patterns in each directory, inheriting parent patterns.
-   `path.Match` applies patterns to each child basename.
+   `path.Match` applies globs to each child basename. Leading-slash rules
+   are exact paths rooted at the containing directory. Both the directory
+   and tar readers use `parseIgnorePatterns` for these rules.
 3. Recurses into directories, captures symlinks without following them, and
    skips sockets, named pipes, and device files.
 4. Computes a relative path and `FileStats`. Regular files outside inclusive
@@ -1426,6 +1463,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | `internal/storage/tar_test.go`, `readonly_test.go`, `internal/fs/readonly_test.go`, `cmd/tar_backend_test.go` | Tar offset reads, bounds, hard links, malformed/replaced inputs, modern/legacy indexes, read-only API enforcement, early command rejection, configuration overrides, and S3 reads without write requests. |
 | `internal/fs/read_test.go` | Streaming across blocks, early close, missing/corrupt content. |
 | `internal/fs/remove*_test.go`, `cmd/remove_versions_test.go`, `cmd/remove_collision_test.go` | Partial/all-version removal, file/directory collisions, shared data retention, exact paths, persistence, cancellation, dry run, failed index writes and prompt I/O. |
+| `internal/fs/tombstone_test.go`, `cmd/tombstone_test.go`, `cmd/interactive_tombstone_test.go` | Tombstones across snapshots and merges, rule exports, confirmation, shell navigation and simulated file manager edits. |
 | `internal/fs/stats_test.go`, `cmd/stats_test.go` | Sharing calculations, paginated S3 sizes and request counts, compression expansion, report formatting. |
 | `internal/fs/workers_test.go`, `cmd/workers_test.go` | Bounded parallelism, deduplication, progress order, rollback, cancellation, worker settings. |
 | `internal/storage/transfer_test.go` | S3 copy fallback after temporary failures, permission denial and unsupported operations. |

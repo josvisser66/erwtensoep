@@ -63,20 +63,25 @@ func tarStats(h *tar.Header) FileStats {
 		Mode: h.FileInfo().Mode(), MTime: h.ModTime}
 }
 
-func (sb *Superblock) tarIgnored(name string, patterns map[string][]string) bool {
+func (sb *Superblock) tarIgnored(name string, patterns map[string]*ignorePatterns) bool {
+	if sb.tombstones.covers(name) {
+		return true
+	}
 	if len(patterns) == 0 {
 		return false
 	}
 	var inherited *ignorePatterns
 	dir := "."
 	for _, component := range strings.Split(name, "/") {
-		if rules := patterns[dir]; len(rules) > 0 {
-			inherited = &ignorePatterns{patterns: rules, prev: inherited}
-		}
-		if inherited.match(component, sb) {
-			return true
+		if rules := patterns[dir]; rules != nil {
+			level := *rules
+			level.prev = inherited
+			inherited = &level
 		}
 		dir = path.Join(dir, component)
+		if inherited.match(component, dir, sb) {
+			return true
+		}
 	}
 	return false
 }
@@ -270,7 +275,7 @@ func (sb *Superblock) scanTar(input io.Reader, compressed bool, stage func(*Regu
 	var members []*tarMember
 	seen := make(map[string]*tarMember)
 	pending := make(map[string][]*tarMember)
-	patterns := make(map[string][]string)
+	patterns := make(map[string]*ignorePatterns)
 	phase := "Validating"
 	if stage != nil {
 		phase = "Streaming"
@@ -325,7 +330,8 @@ func (sb *Superblock) scanTar(input io.Reader, compressed bool, stage func(*Regu
 			if err != nil {
 				return err
 			}
-			patterns[path.Dir(name)] = strings.Split(string(contents), "\n")
+			dir := path.Dir(name)
+			patterns[dir] = parseIgnorePatterns(dir, strings.Split(string(contents), "\n"))
 			payload = bytes.NewReader(contents)
 		}
 		if stage != nil && h.Size >= sb.options.MinSize && h.Size <= sb.options.MaxSize {

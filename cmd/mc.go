@@ -26,7 +26,11 @@ func init() { rootCmd.AddCommand(mcCmd) }
 var mcCmd = &cobra.Command{
 	Use:   "mc",
 	Short: "Browse and manage an archive in a two-panel terminal file manager",
-	Long:  "Browse two directories of the same archive. Press Tab to switch panels, F2 for information, F3 to view text, F6 to move or rename, F8 to delete, and F10 to quit. Move and Delete affect every saved version and require confirmation. Tar and --read-only repositories support browsing only.",
+	Long: "Browse two directories of the same archive. Tab switches panels.\n" +
+		"F2 shows information, F3 views text, F6 moves or renames, F8 deletes live\n" +
+		"versions and F10 quits. F7 places a tombstone, deleting all versions from\n" +
+		"the live archive and all snapshots and blocking future imports.\n" +
+		"Edits require confirmation. Read-only repositories support browsing only.",
 	Args: func(cmd *cobra.Command, args []string) error {
 		if err := cobra.NoArgs(cmd, args); err != nil {
 			return err
@@ -156,7 +160,7 @@ func newMC(sb *fs.Superblock, opts *fs.Options) *mcBrowser {
 		p.open(m.nodes.lookup("/"), 0)
 		row.AddItem(p.table, 0, 1, i == 0)
 	}
-	keys := " F1 Help  F2 Info  F3 View  F6 Move  F8 Delete  F10 Quit"
+	keys := " F1 Help  F2 Info  F3 View  F6 Move  F7 Tombstone  F8 Delete  F10 Quit"
 	if sb.ReadOnly() {
 		keys = " READ ONLY   F1 Help  F2 Info  F3 View  F10 Quit"
 	}
@@ -199,6 +203,8 @@ func (m *mcBrowser) browserKey(ev *tcell.EventKey) *tcell.EventKey {
 			key = tcell.KeyF3
 		case 'm':
 			key = tcell.KeyF6
+		case 't':
+			key = tcell.KeyF7
 		case 'd':
 			key = tcell.KeyF8
 		case 'q':
@@ -229,11 +235,15 @@ func (m *mcBrowser) browserKey(ev *tcell.EventKey) *tcell.EventKey {
 		if n != nil {
 			m.open(n, false)
 		}
-	case tcell.KeyF6, tcell.KeyF8, tcell.KeyDelete:
+	case tcell.KeyF6, tcell.KeyF7, tcell.KeyF8, tcell.KeyDelete:
 		if m.sb.ReadOnly() {
-			m.status.SetText(" Read-only repository. Move and Delete require write access.")
+			m.status.SetText(" Read-only repository. Move, Tombstone and Delete require write access.")
 		} else if n != nil {
-			m.edit(n, key == tcell.KeyF6)
+			if key == tcell.KeyF7 {
+				m.tombstone(n)
+			} else {
+				m.edit(n, key == tcell.KeyF6)
+			}
 		}
 	default:
 		return ev
@@ -327,8 +337,11 @@ Backspace     Go to the parent directory
 F2 / i        Get information about the selected entry
 F3 / v        View UTF-8 text. In large files, n/p changes section.
 F6 / m        Move or rename all versions
-F8 / d        Delete all versions
+F7 / t        Tombstone the path and block future imports
+F8 / d        Delete all live versions
 F10 / q       Quit
 Esc           Close a dialog or cancel an operation
 
-Directory operations include descendants. Move and Delete act on a selected symbolic link itself. Opening a link follows its target inside the archive.`
+Tombstone permanently removes every version of the path and its descendants from the live archive and ALL snapshots. It covers both the file and directory when they share a name.
+
+Directory operations include descendants. Edits act on a selected symbolic link itself. Opening a link follows its target inside the archive.`

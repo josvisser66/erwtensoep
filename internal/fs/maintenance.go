@@ -128,6 +128,28 @@ type Retention struct {
 	Before                  time.Time
 }
 
+// Rebuild the graph after removing entries. Data shared with another
+// retained version stays reachable even if it occurs under a different name.
+func (sb *Superblock) retainReferencedData() {
+	blobs, blocks := sb.Blobs, sb.Blocks
+	sb.Blobs = make(map[string]*Blob)
+	sb.Blocks = make(map[string]*Block)
+	sb.refsValid = false
+	for _, versions := range sb.Entries {
+		for _, e := range versions {
+			file, ok := e.(*RegularFile)
+			if !ok || sb.Blobs[file.BlobID] != nil {
+				continue
+			}
+			blob := blobs[file.BlobID]
+			sb.Blobs[file.BlobID] = blob
+			for _, id := range blob.Blocks {
+				sb.Blocks[id] = blocks[id]
+			}
+		}
+	}
+}
+
 func (sb *Superblock) Prune(p Retention) (report MaintenanceReport, result error) {
 	if p.KeepLast == 0 || p.KeepLast < -1 || p.KeepSnapshots < -1 || p.KeepLast < 0 && p.KeepSnapshots < 0 {
 		return report, errors.New("set --keep-last to at least 1 or --keep-snapshots to a nonnegative count")
@@ -179,22 +201,7 @@ func (sb *Superblock) Prune(p Retention) (report MaintenanceReport, result error
 	if report.Versions+report.Snapshots == 0 {
 		return report, nil
 	}
-	// Derive the live graph anew. A retained snapshot keeps its own graph.
-	w.Blocks = make(map[string]*Block)
-	w.Blobs = make(map[string]*Blob)
-	for _, v := range w.Entries {
-		for _, e := range v {
-			file, ok := e.(*RegularFile)
-			if !ok || w.Blobs[file.BlobID] != nil {
-				continue
-			}
-			blob := sb.Blobs[file.BlobID]
-			w.Blobs[file.BlobID] = blob
-			for _, id := range blob.Blocks {
-				w.Blocks[id] = sb.Blocks[id]
-			}
-		}
-	}
+	w.retainReferencedData()
 	old, err := sb.reachable()
 	if err != nil {
 		return report, err

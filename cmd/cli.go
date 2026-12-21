@@ -23,8 +23,13 @@ func init() { rootCmd.AddCommand(cliCmd) }
 var cliCmd = &cobra.Command{
 	Use:   "cli",
 	Short: "Browse an archive with an interactive Unix-style shell",
-	Long:  "Browse archived files using cd, pwd, ls, cat, more, and du.\nFile commands offer version selection; --latest uses the newest without prompting.\nDirectory listings show the newest versions; versions FILE lists every version.\nUse rm to choose versions to remove, or rm --all-versions to remove them all.\nPaths and symbolic links are resolved inside the archive. Type help for commands.",
-	Args:  cobra.NoArgs,
+	Long: "Browse archived files using cd, pwd, ls, cat, more, and du.\n" +
+		"File commands offer version selection. Use --latest to skip the prompt.\n" +
+		"Directory listings show the newest versions. Use versions FILE for all versions.\n" +
+		"Use rm to remove live versions or tombstone add PATH to delete all versions\n" +
+		"from the live archive and all snapshots and block future imports.\n" +
+		"Paths and symbolic links resolve inside the archive. Type help for commands.",
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		sb, err := fs.GetSuperblock(&options)
 		if err != nil {
@@ -107,6 +112,8 @@ const shellHelp = `Commands (use COMMAND --help for flags):
   more [-s] [-n LINES] [+LINE] [--latest] FILE...  Page through file contents
   du [-ahskbmc] [-d DEPTH] [--latest] [PATH...]  Show uncompressed sizes
   rm [-rRfiv] [--all-versions] PATH...  Remove saved versions (requires write access)
+  tombstone [add] [-y] [--dry-run] PATH...  Delete all versions, including in snapshots, and block imports
+  tombstone list          List blocked paths from the archive root
   help [COMMAND]         Show help
   exit, quit             Leave the shell (EOF also exits)
 
@@ -134,8 +141,10 @@ is printed without paging. rm lists numbered versions when several are saved;
 enter numbers/ranges, all, Enter to skip, or q to cancel the command.
 --all-versions skips version selection; -i also confirms single-version/all-version
 removals. -r/-R includes directory contents; -f skips missing paths, removes all
-versions without prompts; -v lists removals. Other commands leave the
-archive unchanged. Shared file data is retained while another entry needs it.
+versions without prompts. -v lists removals. Tombstones cover the exact name
+and all descendants, even when a file and directory share a name. Preview
+with --dry-run. Use -y to skip confirmation. Shared file data is retained
+while another entry needs it.
 Read-only repositories, including tar repositories, block write commands before
 argument expansion or confirmation. Help for these commands remains available.
 `
@@ -148,14 +157,15 @@ type shellCommand struct {
 }
 
 var shellCommandHandlers = map[string]shellCommand{
-	"cd":       {run: (*archiveShell).cd},
-	"pwd":      {run: (*archiveShell).pwd},
-	"ls":       {run: (*archiveShell).ls},
-	"versions": {run: (*archiveShell).versions},
-	"cat":      {run: (*archiveShell).cat},
-	"more":     {run: (*archiveShell).more},
-	"du":       {run: (*archiveShell).du},
-	"rm":       {run: (*archiveShell).rm, requiresWrite: true},
+	"cd":        {run: (*archiveShell).cd},
+	"pwd":       {run: (*archiveShell).pwd},
+	"ls":        {run: (*archiveShell).ls},
+	"versions":  {run: (*archiveShell).versions},
+	"cat":       {run: (*archiveShell).cat},
+	"more":      {run: (*archiveShell).more},
+	"du":        {run: (*archiveShell).du},
+	"rm":        {run: (*archiveShell).rm, requiresWrite: true},
+	"tombstone": {run: (*archiveShell).tombstone, requiresWrite: true},
 }
 
 // A help request may reach a write command's flag parser, which returns before
@@ -182,13 +192,27 @@ func (s *archiveShell) execute(line string) error {
 		return err
 	}
 	name := words[0].text
+	// Recognize the read-only form before dispatching the placement command.
+	// An expanded file name must never become a subcommand.
+	if name == "tombstone" && len(words) == 2 && (words[1].text == "list" || words[1].text == "ls") {
+		return printTombstones(s.out, s.sb.Tombstones())
+	}
 	command, known := shellCommandHandlers[name]
 	if known && command.requiresWrite && s.sb.ReadOnly() && !shellHelpRequested(words[1:]) {
 		return fmt.Errorf("%s: requires write access: %w", name, storage.ErrReadOnly)
 	}
 	var args []string
 	for _, word := range words[1:] {
-		args = append(args, s.expand(word)...)
+		expanded := s.expand(word)
+		if name == "tombstone" && word.glob {
+			// A match such as "-y" must not bypass confirmation.
+			for i, match := range expanded {
+				if strings.HasPrefix(match, "-") || !strings.Contains(match, "/") {
+					expanded[i] = "./" + match
+				}
+			}
+		}
+		args = append(args, expanded...)
 	}
 	switch name {
 	case "exit", "quit":
@@ -200,7 +224,12 @@ func (s *archiveShell) execute(line string) error {
 		if len(args) == 0 {
 			_, err = fmt.Fprint(s.out, shellHelp)
 		} else if len(args) == 1 && args[0] != "help" {
-			err = s.execute(args[0] + " --help")
+			// A quoted help operand is a command name, never a command line.
+			handler, ok := shellCommandHandlers[args[0]]
+			if !ok {
+				return fmt.Errorf("help: unknown command %q", args[0])
+			}
+			err = handler.run(s, []string{"--help"})
 		} else {
 			err = fmt.Errorf("usage: help [COMMAND]")
 		}

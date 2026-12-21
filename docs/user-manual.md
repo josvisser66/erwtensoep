@@ -20,6 +20,7 @@ packed as a tar, gzip tar or ZIP file.
 - [Common tasks](#common-tasks)
   - [Encrypt a repository](#encrypt-a-repository)
   - [Snapshot commands](#snapshot-commands)
+  - [Tombstone commands](#tombstone-commands)
 - [Exit status](#exit-status)
 - [Configuration](#configuration)
 - [Troubleshooting](#troubleshooting)
@@ -205,10 +206,11 @@ version for every writer, including interactive sessions.
 
 ## Files and directories with the same name
 
-**In the interactive CLI, top-level `rm`, and `restore`, `a` selects the file;
-`a/` selects only the directory and its contents.** A bare name falls back to a directory
-only when there is no file or symlink at that exact path. `cd a` is the exception:
-`cd` always requests a directory, so it enters `a/` even when the file exists.
+For browsing, `rm` and `restore`, **`a` selects the file and `a/` selects
+the directory and its contents.** A bare name falls back to a directory
+when no file or symlink has that exact path. `cd` always requests a directory.
+**A [tombstone](#tombstone-commands) on either name covers both** and
+removes all matching versions from every named snapshot too.
 
 This situation is valid in an archive. One backup might contain a file named
 `a`, while another contains `a/child.txt`. Since merges retain older entries,
@@ -241,6 +243,7 @@ a/
 | `rm a` | Remove selected versions of the file `a`; keep `a/child.txt`. |
 | `rm -r a` | Also selects only the file `a`; `-r` does not change name resolution. |
 | `rm -r a/` | Remove selected versions below `a/`; keep every version of the file `a`. |
+| `tombstone add a` or `tombstone add a/` | Delete all versions of `a` and its descendants from the live archive and all snapshots, then block future imports. |
 
 **The trailing slash selects the object before any version question is asked.**
 For example, `cat a/` never asks about versions of the file `a`, and
@@ -789,13 +792,13 @@ erwtensoep --read-only -a /path/to/archive fsck
 
 `init`, `merge` (including `--dry-run`), `merge_repo`, `migrate`, `replicate`,
 `heal`, `passwd`, `gc`, `prune`, top-level `rm`, `rebuild`, mutating `recover`
-operations, `snapshot create`, `snapshot delete` and `fsck -y` fail
+operations, `snapshot create`, `snapshot delete`, `tombstone add`,
+`tombstone remove` and `fsck -y` fail
 before opening or indexing the repository, accessing S3, or prompting to create
-storage. The interactive command dispatcher checks each command's write-access
-requirement before argument expansion or running its handler. `rm` is the current
-write command; it fails before selecting versions or confirming removal.
-`help rm` and `rm --help` remain available, as do navigation and read commands.
-In `mc`, the footer shows **READ ONLY** and the browser blocks Move and Delete.
+storage. The interactive shell blocks `rm` and tombstone placement before
+expanding patterns or prompting. `tombstone list`, command help, navigation
+and read commands remain available. In `mc`, the footer shows **READ ONLY**
+and the browser blocks Move, Tombstone and Delete.
 `fsck` automatically runs as check-only and never asks to apply repairs; it
 exits nonzero if discrepancies remain. Reads, statistics, verification and
 restore are available. Restore writes to its chosen output directory, and
@@ -916,11 +919,20 @@ node_modules
 *.tmp
 ```
 
-Each line is a case-sensitive glob matched against an individual child name.
-Patterns apply in that directory and its descendants; a matched directory is
-skipped entirely. This is not `.gitignore` syntax: there are no comments,
-negation rules, recursive `**` rules, or whitespace trimming. The `.erwtensoep`
-file itself is archived unless excluded, for example by a `.erwtensoep` line.
+Ordinary lines are case-sensitive globs matched against individual child
+names. Patterns apply in that directory and its descendants. A matching
+directory is skipped entirely. There are no comments, negation rules,
+recursive `**` rules or whitespace trimming.
+
+A line starting with `/` is a literal path relative to the directory containing
+the rules file. For example, `/build/cache` skips that path and its subtree
+while keeping `src/build/cache`. Characters such as `*` and `[` are literal
+in these rules. Use `\\` for a backslash, `\n` for a newline and `\r` for a
+carriage return. [`tombstone export`](#tombstone-export-directory) writes
+this form automatically. Both rule types work in directories and tar imports.
+
+The `.erwtensoep` file itself is archived unless excluded, for example by a
+`.erwtensoep` line.
 
 ### Browse and read archived files
 
@@ -1136,7 +1148,7 @@ overrides top-level configuration; top-level values override built-in defaults.
 Flag settings apply where the command has a corresponding flag. Recognized
 command sections include `init`, `merge`, `merge_repo`, `migrate`, `ls`, `cli`,
 `mc`, `rm`, `restore`, `verify`, `compare`, `fsck`, `stats`, `rebuild`, `recover`,
-`snapshot`, `passwd`, `prune`, `gc`, `replicate`, `heal`, `diff`, `history`,
+`snapshot`, `tombstone`, `passwd`, `prune`, `gc`, `replicate`, `heal`, `diff`, `history`,
 `export`, `mount`, `hello` and `recipe`.
 
 Use the top-level [`repositories` map](#named-repositories) to define names.
@@ -1185,6 +1197,7 @@ the destination and `SOURCE` is the repository to read.
 | Back up and restore | [`init`](#init) · [`merge SOURCE...`](#merge-source) · [`ls [PATTERN...]`](#ls-pattern) · [`history PATH`](#history-path) · [`restore -o DIRECTORY PATTERN...`](#restore--o-directory-pattern) · [`export -o FILE [PATTERN...]`](#export--o-file-pattern) · [`rm PATTERN...`](#rm-pattern) |
 | Browse and compare | [`cli`](#cli) · [`mc`](#mc) · [`mount DIRECTORY`](#mount-directory) · [`stats`](#stats) · [`diff [RIGHT]`](#diff-right) · [`compare [LEFT] RIGHT`](#compare-left-right) |
 | Manage snapshots and storage | [`snapshot`](#snapshot-commands) · [`snapshot create NAME`](#snapshot-create-name) · [`snapshot list`](#snapshot-list) · [`snapshot delete NAME`](#snapshot-delete-name) · [`prune`](#prune) · [`gc`](#gc) · [`passwd`](#passwd) |
+| [Block paths](#tombstone-commands) | [`tombstone add PATH...`](#tombstone-add-path) · [`tombstone list`](#tombstone-list) · [`tombstone export [DIRECTORY]`](#tombstone-export-directory) · [`tombstone remove PATH...`](#tombstone-remove-path) |
 | Copy, check and repair | [`merge_repo SOURCE`](#merge_repo-source) · [`replicate SOURCE`](#replicate-source) · [`migrate SOURCE`](#migrate-source) · [`verify`](#verify) · [`fsck`](#fsck) · [`heal SOURCE`](#heal-source) · [`recover`](#recover) · [`rebuild`](#rebuild) |
 | Configure and get help | [`config [COMMAND]`](#config-command) · [`config encrypt`](#config-encrypt) · [`help [COMMAND]`](#help-command) · [`completion SHELL`](#completion-shell) · [`hello`](#hello) · [`recipe`](#recipe) |
 
@@ -1477,6 +1490,8 @@ covers compressed segments. The full metadata tree takes additional memory.
 ### Snapshot commands
 
 A version 1 snapshot captures **every saved version** of all live paths.
+Ordinary live deletions leave snapshots intact. Adding a
+[`tombstone`](#tombstone-commands) also deletes matching versions in snapshots.
 Both plaintext and encrypted repositories support snapshots. Use
 [`migrate`](#migrate-source) to convert a version 0 repository.
 
@@ -1521,6 +1536,106 @@ Deletion is irreversible. It releases entries, blobs and blocks only when
 no other snapshot or live path needs them. Superseded index segments can
 still occupy space. See [`gc`](#gc) for cleanup. Snapshots share storage
 with the live archive, so keep an independent backup against damage or loss.
+
+### Tombstone commands
+
+A tombstone permanently removes a path and prevents later imports from
+putting it back. It works in version 0 and version 1 repositories.
+**Adding a tombstone also changes existing snapshots.** To delete only
+live versions and keep the snapshots intact, use [`rm`](#rm-pattern).
+To exclude future source files without deleting anything, use
+[`.erwtensoep` rules](#preview-or-limit-a-merge).
+
+To place a marker while browsing, use [`tombstone add` in the shell](#tombstones-in-the-shell)
+or [F7 in the file manager](#mc). All three interfaces enforce the same
+path and snapshot rules.
+
+#### `tombstone add PATH...`
+
+Supply literal paths relative to the archive root. Quote shell metacharacters.
+A marker for `projects/cache` covers that exact file or symlink **and**
+every path below `projects/cache/`, even if the archive holds both a file
+and a directory with that name. It leaves `projects/cache2` and
+`other/projects/cache` alone. A trailing slash is optional. The command
+rejects absolute paths, the root, empty components, `.` and `..` components.
+You can block a path before it appears in the archive.
+
+```sh
+erwtensoep -a @work tombstone add --dry-run projects/cache old.log
+erwtensoep -a @work tombstone add projects/cache old.log
+erwtensoep -a @work tombstone list
+erwtensoep -a @work verify
+```
+
+Review the preview first. It counts new markers, distinct versions across
+all views and affected snapshots. Adding the same marker twice has no
+additional effect. Without `--dry-run`, the command asks for confirmation.
+Use `-y` or `--yes` to skip the prompt. Each affected snapshot keeps its name
+and creation time, even if empty. Removing a marker cannot restore the
+deleted versions. Keep an independent backup if you may need them again.
+
+The deletion releases stored data only when no remaining path or snapshot
+references it. It leaves source files, independent copies and shared blocks
+intact. Old index backups and superseded segments can retain metadata.
+Restoring an earlier index can change the set of markers. Use a version of
+erwtensoep with tombstone support for **all writers** to this repository.
+Older writers can drop the markers when saving the index.
+
+The destination's markers apply to directory and tar imports, both tar
+processing modes, `merge_repo` and `replicate`, including incoming snapshots.
+Moving a file onto a blocked path in `mc` fails. `merge_repo` imports live
+versions only. `migrate` and `replicate` to a new, uninitialized repository
+carry the source markers forward. Replication into an existing repository
+keeps its own markers and never applies source deletions to destination files.
+
+#### `tombstone list`
+
+Print one marker per line in sorted order. Paths containing control characters
+are quoted and escaped. The alias is `tombstone ls`. Ordinary
+`ls` and restore operations only see surviving entries. You can list and
+export markers from read-only and packed repositories. Adding or removing
+markers requires write access, including for previews.
+
+#### `tombstone export [DIRECTORY]`
+
+Add all missing markers to `DIRECTORY/.erwtensoep`. Choose the directory
+you pass to `merge` as the source. Omitting it uses the current directory.
+Use `--dry-run` to count additions without writing. The command preserves
+existing rules, creates the file if needed and skips duplicate marker lines.
+It refuses a symlink in place of the rules file.
+
+```sh
+erwtensoep -a @work tombstone export --dry-run "$HOME/backup-source"
+erwtensoep -a @work tombstone export "$HOME/backup-source"
+```
+
+For the earlier example, the following lines let other repositories skip
+these paths when they import this source. The leading slash anchors each
+literal rule to the directory containing `.erwtensoep`.
+
+```text
+/old.log
+/projects/cache
+```
+
+Export writes the path names in plaintext, even for an encrypted repository.
+It does not change any other repository's saved versions. The rules file
+is itself eligible for backup unless you exclude it.
+
+#### `tombstone remove PATH...`
+
+Remove only the exact named markers. Aliases are `tombstone rm` and
+`tombstone delete`. Use `--dry-run` to preview. A parent marker still blocks
+its descendants, and removing a parent leaves any explicit child markers
+in place.
+
+```sh
+erwtensoep -a @work tombstone remove projects/cache
+```
+
+To resume importing this path, also remove any matching rules from the
+source's `.erwtensoep` files, then run `merge` again. Exported rules remain
+independent of the archive.
 
 ### `merge SOURCE...`
 
@@ -1715,7 +1830,8 @@ Open the interactive archive shell at `/`. No positional arguments or
 command-specific flags are accepted. Directory browsing shows the latest versions;
 [`versions FILE`](#versions-file) lists every saved version of a file relative
 to the current archive directory. Reopen the CLI to see changes made by another
-process. Its own `rm` refreshes the view immediately. See the
+process. The shell refreshes immediately after `rm` or a
+[`tombstone`](#tombstones-in-the-shell) operation. See the
 [interactive reference](#interactive-command-reference).
 
 ### `mc`
@@ -1738,7 +1854,8 @@ erwtensoep -a /Volumes/S4/tmp/archive.DeepSpaceX.tar mc
 | F2 or `i` | Show metadata and the number of saved versions |
 | F3 or `v` | Show UTF-8 text. Scroll with the arrows or page keys. For large files, use `n` and `p` to change sections. |
 | F6 or `m` | Move or rename |
-| F8 or `d` | Delete |
+| F7 or `t` | Place a tombstone, delete matching versions from all views and block future imports |
+| F8 or `d` | Delete live versions and preserve snapshots |
 | Esc | Close the viewer or cancel a dialog |
 | F10 or `q` | Quit from the two-panel view |
 
@@ -1755,10 +1872,22 @@ confirm. A directory (marked `/`) includes all descendants. A symlink
 link acts on the link itself and preserves its target text when moved. Other
 links pointing to an old name may stop resolving after a move.
 
-Packed repositories and repositories opened with `--read-only` support Info
-and View. Each move or deletion acquires the writer lock. If the index
-changes during a session, reopen `mc` before making more changes. The `mc` configuration section accepts the usual archive
-and storage settings.
+To place a [tombstone](#tombstone-commands), highlight a file, link or
+directory and press **F7** or **t**. The dialog shows the number of distinct
+versions and snapshots affected. **This permanently deletes all versions of
+the path and everything below it, including in named snapshots.** Selecting
+a link marks the link itself. If a file and directory share a name, selecting
+either row covers both.
+
+Press **Tab** to select **Tombstone**, then **Enter** to confirm. **Cancel**
+is selected initially. **Esc** cancels. Both panels refresh after placement.
+A panel inside a deleted directory returns to its nearest surviving parent.
+
+Packed repositories, snapshot views and repositories opened with
+`--read-only` support Info and View. Each edit acquires the writer lock.
+If the index changes during a session, reopen `mc` before making more
+changes. The `mc` configuration section accepts the usual archive and
+storage settings.
 
 ### `restore -o DIRECTORY PATTERN...`
 
@@ -2110,7 +2239,7 @@ Start the shell with `erwtensoep -a @work cli`. Enter one command per line.
 | --- | --- |
 | Navigate | [`cd` and `pwd`](#cd-dir--and-pwd) · [`ls`](#ls-path) |
 | Inspect files | [`versions`](#versions-file) · [`cat`](#cat-file) · [`more`](#more-file) · [`du`](#du-path) |
-| Remove versions | [`rm`](#rm-path) |
+| Remove versions or block paths | [`rm`](#rm-path) · [`tombstone`](#tombstones-in-the-shell) |
 | Get help or leave | [`help`, `exit` and `quit`](#help-command-exit-and-quit) |
 
 Use `versions FILE` for versions in the open view. To include versions held
@@ -2320,6 +2449,40 @@ selects a separate inferred directory at that name. Intermediate
 symlinks are resolved inside the archive, and recursion does not traverse
 symlink targets. If removal empties the current inferred directory, the prompt
 moves to its nearest surviving ancestor.
+
+### Tombstones in the shell
+
+Use `tombstone add PATH...` or its shorter form `tombstone PATH...`.
+The following example previews a directory, marks it after confirmation,
+then lists the archive's markers.
+
+```text
+cd /projects
+tombstone add --dry-run cache
+tombstone add cache
+tombstone list
+```
+
+**Placement permanently deletes every version of each path and its
+descendants from the live archive and all snapshots.** The marker blocks
+future imports. The shell shows the resolved paths and asks once for the
+whole selection. Answer `y` or `yes` to confirm. Press Enter to cancel.
+`-y` or `--yes` skips confirmation. `--dry-run` reports counts without
+changing the archive or prompting.
+
+Relative paths start in the current directory. Use `/` at the beginning
+for a path from the archive root. Intermediate directory links resolve
+inside the archive. A final link is marked directly. Both `a` and `a/`
+include the exact name and all descendants. The root and operands ending
+in `.` or `..` are refused. You can also mark paths absent from the live view.
+
+Unquoted globs expand against the current archive. Quote literal special
+characters, as in `tombstone add 'report[1].txt'`. Use `tombstone add -- -draft`
+for a leading dash and `tombstone add list` for a file called `list`.
+
+`tombstone list` (alias `tombstone ls`) prints paths relative to the archive
+root and works in read-only sessions. To [remove a marker](#tombstone-remove-path)
+or [export rules](#tombstone-export-directory), use the host command line.
 
 ### `help [COMMAND]`, `exit`, and `quit`
 

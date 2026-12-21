@@ -24,6 +24,7 @@ const (
 // prevent fsck from recovering the others.
 type Index struct {
 	Directories   map[string]uint16
+	Tombstones    []string
 	HasVersion    bool
 	Version       int
 	Segments      map[string]string
@@ -125,6 +126,18 @@ func DecodeIndex(r io.Reader, compressed bool) (*Index, error) {
 					return nil, err
 				}
 			}
+			continue
+		}
+		if name == "tombstones" {
+			if err := d.Decode(&idx.Tombstones); err != nil || idx.Tombstones == nil {
+				return nil, errors.New("invalid tombstone list")
+			}
+			for i, p := range idx.Tombstones {
+				if !ValidPath(p) || i > 0 && p <= idx.Tombstones[i-1] {
+					return nil, fmt.Errorf("invalid or unsorted tombstone path %q", p)
+				}
+			}
+			valid[name] = true
 			continue
 		}
 		if name == "segments" {

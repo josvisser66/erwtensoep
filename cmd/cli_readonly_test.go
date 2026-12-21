@@ -28,6 +28,7 @@ func TestShellReadOnlyDispatch(t *testing.T) {
 		"rm file.txt", "rm -i file.txt", "rm --all-versions file.txt", "rm -rf *",
 		"rm --force missing", "rm --invalid-option *", "rm -- --help",
 		"rm --help=false file.txt", "rm --help --help=false file.txt",
+		"tombstone add -y *", "tombstone /file.txt", "tombstone -- --help", "tombstone add --dry-run file.txt",
 	} {
 		out.Reset()
 		err := s.execute(command)
@@ -49,6 +50,12 @@ func TestShellReadOnlyDispatch(t *testing.T) {
 	for _, command := range []string{"ls", "pwd", "cd /", "versions file.txt", "cat --latest file.txt", "more --latest file.txt", "du --latest -s /", "help"} {
 		shellOutput(t, s, &out, command)
 	}
+	for _, command := range []string{"help tombstone", "tombstone add --help"} {
+		if got := shellOutput(t, s, &out, command); !strings.Contains(got, "Usage: tombstone") {
+			t.Fatalf("%s: %s", command, got)
+		}
+	}
+	shellOutput(t, s, &out, "tombstone list")
 	if got := shellOutput(t, s, &out, "cat file.txt"); got != "hello from repository" {
 		t.Fatal(got)
 	}
