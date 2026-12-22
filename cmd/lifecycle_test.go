@@ -148,8 +148,8 @@ func TestEqualTimeReversionAndCheckedCopy(t *testing.T) {
 		}
 		dst := t.TempDir()
 		l.write(l.object(repo, "blocks"), "broken")
-		l.run(dst, 1, "merge_repo", "--copy_blocks", repo)
-		l.run(dst, 1, "merge_repo", "--verify-transfers", repo)
+		reportedMergeLog(t, l.run(dst, 1, "merge_repo", "--copy_blocks", repo))
+		reportedMergeLog(t, l.run(dst, 1, "merge_repo", "--verify-transfers", repo))
 		if _, err := os.Stat(filepath.Join(dst, "superblock.json.gz")); !os.IsNotExist(err) {
 			t.Fatal("published broken transfer")
 		}

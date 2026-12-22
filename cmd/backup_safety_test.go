@@ -58,8 +58,12 @@ func TestBackupSafetyCLI(t *testing.T) {
 			t.Skip("this account can read mode 000 files")
 		}
 		write(filepath.Join(src, "ok"), "saved")
-		if output := run(2, "-a", repo, "merge", src); !strings.Contains(output, "1 changes, 1 errors") {
+		output := run(2, "-a", repo, "merge", src)
+		if !strings.Contains(output, "1 changes, 1 errors") {
 			t.Fatal(output)
+		}
+		if log := reportedMergeLog(t, output); !strings.Contains(log, "Error processing file") || !strings.Contains(log, "unreadable") {
+			t.Fatal(log)
 		}
 		run(0, "-a", repo, "restore", "--latest", "-o", out, "ok")
 		expect(filepath.Join(out, "ok"), "saved")
@@ -83,7 +87,9 @@ func TestBackupSafetyCLI(t *testing.T) {
 		}
 	}
 	update("alpha")
-	run(2, "-a", repo, "merge", src)
+	if log := reportedMergeLog(t, run(2, "-a", repo, "merge", src)); !strings.Contains(log, "private/.erwtensoep") {
+		t.Fatal(log)
+	}
 	if listing := run(0, "-a", repo, "ls"); !strings.Contains(listing, "file") || strings.Contains(listing, "secret") {
 		t.Fatalf("unexpected partial result: %s", listing)
 	}
@@ -104,7 +110,7 @@ func TestBackupSafetyCLI(t *testing.T) {
 	expect(target, "bravo")
 	run(1, "-a", repo, "restore", "--overwrite=typo", "-o", out, "file")
 	run(1, "-a", repo, "merge", "--change-detection=typo", src)
-	run(1, "-a", repo, "merge", filepath.Join(home, "missing"))
+	reportedMergeLog(t, run(1, "-a", repo, "merge", filepath.Join(home, "missing")))
 	run(3, "compare", repo, t.TempDir())
 	run(0, "compare", repo, repo)
 

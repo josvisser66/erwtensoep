@@ -114,6 +114,9 @@ func checkMergeTarSources(t *testing.T, bin string, sources []string, backend st
 		t.Fatalf("dry run wrote local objects: %v", err)
 	}
 	imported, warnings := run(false, append([]string{"merge"}, sources...)...)
+	if strings.Contains(warnings, "Merge error log") {
+		t.Fatalf("successful tar import reported an error log: %s", warnings)
+	}
 	if strings.Count(warnings, "WARNING: merging files from tar archive") != 3 || !strings.Contains(warnings, "skipping unsupported tar member") {
 		t.Fatalf("wrong import warnings: %s", warnings)
 	}
@@ -176,7 +179,10 @@ func checkMergeTarSources(t *testing.T, bin string, sources []string, backend st
 	if err := os.WriteFile(bad, damaged.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
-	run(true, "merge", "--sb-write-threshold=1", earlier, bad)
+	_, diag := run(true, "merge", "--sb-write-threshold=1", earlier, bad)
+	if log := reportedMergeLog(t, diag); !strings.Contains(log, "bad.tgz") || strings.Contains(log, "WARNING") {
+		t.Fatalf("expected only the damaged tar error in the log: %s", log)
+	}
 	if out, _ := run(false, "ls"); !strings.Contains(out, "before-error.txt") || strings.Contains(out, "bad.txt") {
 		t.Fatalf("unexpected entries after later error: %s", out)
 	}

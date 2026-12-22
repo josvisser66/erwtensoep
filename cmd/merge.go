@@ -32,6 +32,8 @@ var mergeCmd = &cobra.Command{
 		"listed during import. Content detection rereads files even if their size\n" +
 		"and modification time match. Use precise for nanosecond metadata checks\n" +
 		"or fast for legacy whole-second checks. Partial merges exit with code 2.\n" +
+		"Merge errors go to a private log in /tmp. Its path appears on stderr\n" +
+		"at the end of the run, even with --quiet.\n" +
 		"Use --encrypt to create an encrypted repository in an empty destination.\n" +
 		"New encrypted archives default to version 1. Keep the password and\n" +
 		"erwtensoep.key safe. Later commands detect encryption automatically.\n" +
@@ -39,12 +41,16 @@ var mergeCmd = &cobra.Command{
 		"With --single_pass, blocks are staged as the tar is read. Excluded data\n" +
 		"may reach the destination, including S3, before cleanup. The index is\n" +
 		"updated only after the stream validates. Directory sources are unchanged.",
-	RunE: func(cmd *cobra.Command, args []string) error {
+	RunE: func(cmd *cobra.Command, args []string) (result error) {
 		if len(args) == 0 {
 			return errors.New("no sources specified")
 		}
 
-		sb, err := fs.GetSuperblock(&options)
+		var log mergeErrorLog
+		defer func() { result = log.finish(cmd.Name(), result) }()
+		opts := options
+		opts.Progress = log.reporter(opts.Progress)
+		sb, err := fs.GetSuperblock(&opts)
 		if err != nil {
 			return err
 		}

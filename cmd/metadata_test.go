@@ -78,6 +78,9 @@ func TestCommandsRejectDamagedIndexBeforeWriting(t *testing.T) {
 			if err == nil || !strings.Contains(string(out), tc.want) || bytes.Contains(out, []byte("panic:")) {
 				t.Fatalf("%v: expected %q, got %v\n%s", args, tc.want, err, out)
 			}
+			if args[0] == "merge" && !strings.Contains(reportedMergeLog(t, string(out)), tc.want) {
+				t.Fatalf("merge log did not identify %q", tc.want)
+			}
 			if !reflect.DeepEqual(before, snapshot()) {
 				t.Fatalf("%v changed the damaged archive", args)
 			}

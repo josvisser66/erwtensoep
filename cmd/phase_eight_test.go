@@ -40,8 +40,8 @@ func TestPhaseEightRepositoryCommands(t *testing.T) {
 
 	run(legacy, filepath.Join(home, "absent"), "", "", "ls")
 	run(legacy, "", "", "version 1", "snapshot", "create", "old")
-	run(legacy, "", "", "empty", "merge_repo", "--encrypt", "--dry-run", legacy)
-	run(legacy, "", "", "empty", "merge", "--encrypt", home)
+	reportedMergeLog(t, run(legacy, "", "", "empty", "merge_repo", "--encrypt", "--dry-run", legacy))
+	reportedMergeLog(t, run(legacy, "", "", "empty", "merge", "--encrypt", home))
 	if out := run(dst, "", "", "", "merge_repo", "--encrypt", "--dry-run", legacy); !strings.Contains(out, "1 direct copy") {
 		t.Fatal(out)
 	}

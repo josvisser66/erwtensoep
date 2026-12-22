@@ -54,7 +54,9 @@ func TestMergeRepoCommand(t *testing.T) {
 	run(true, "read-only", "-a", "@input", "merge_repo", "@output")
 	run(true, "read-only", "--read-only", "merge_repo", "@input")
 	run(true, "unknown repository", "merge_repo", "@missing")
-	run(true, "no superblock", "merge_repo", "missing-input")
+	if log := reportedMergeLog(t, run(true, "no superblock", "merge_repo", "missing-input")); !strings.Contains(log, "no superblock") {
+		t.Fatal(log)
+	}
 	if _, err := os.Stat(filepath.Join(home, "missing-input")); !os.IsNotExist(err) {
 		t.Fatal("created the missing source")
 	}

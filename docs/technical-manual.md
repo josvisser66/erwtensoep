@@ -748,6 +748,13 @@ operation. The command layer owns terminal formatting, throttling, JSON
 encoding, process signals and exit codes. During edits `mc` uses its status
 line for move and cleanup counts. See [CLI event fields](user-manual.md#progress-and-cancellation).
 
+The CLI writes [merge error logs](../cmd/merge_log.go) on demand under
+`/tmp`. The `merge` command forwards progress events to the usual reporter
+and records individual error diagnostics as they arrive. Both `merge` and
+`merge_repo` also record errors returned by the operation before closing
+the log. Logging failures preserve the original exit status. Direct calls
+to the repository library leave logging to the caller.
+
 `storage.WithContext` scopes a backend to the operation while preserving
 the concrete implementation for locking, hard links and native S3 copies.
 S3 reads, writes, listings, server-side copies and conditional index PUTs

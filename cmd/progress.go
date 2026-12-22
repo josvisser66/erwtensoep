@@ -69,6 +69,19 @@ func (p *terminalProgress) due(key string, force bool) bool {
 	return true
 }
 
+func mergeDiagnostic(e progress.Event) string {
+	switch e.Phase {
+	case "skip_directory":
+		return fmt.Sprintf("Skipping %s: %s", e.Path, e.Detail)
+	case "stat_failed":
+		return fmt.Sprintf("Error reading file info for %s: %s", e.Path, e.Detail)
+	case "file_failed":
+		return fmt.Sprintf("Error processing file %s: %s", e.Path, e.Detail)
+	default:
+		return fmt.Sprintf("%s %s: %s", e.Phase, e.Path, e.Detail)
+	}
+}
+
 func (p *terminalProgress) show(e progress.Event) {
 	out, diag := p.out, p.err
 	switch e.Phase {
@@ -100,12 +113,8 @@ func (p *terminalProgress) show(e progress.Event) {
 		fmt.Fprintln(out, "Patterns", e.Related)
 	case "skip_archive":
 		fmt.Fprintln(diag, "WARNING: the archive directory is in the source directory (skipped)")
-	case "skip_directory":
-		fmt.Fprintf(diag, "Skipping %s: %s\n", e.Path, e.Detail)
-	case "stat_failed":
-		fmt.Fprintf(diag, "Error reading file info for %s: %s\n", e.Path, e.Detail)
-	case "file_failed":
-		fmt.Fprintf(diag, "Error processing file %s: %s\n", e.Path, e.Detail)
+	case "skip_directory", "stat_failed", "file_failed":
+		fmt.Fprintln(diag, mergeDiagnostic(e))
 	case "tar_source":
 		fmt.Fprintf(diag, "WARNING: merging files from tar archive %q; the tar file itself will not be archived.\n", e.Path)
 		for _, phase := range []string{"Validating", "Reading", "Streaming"} {

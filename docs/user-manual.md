@@ -378,6 +378,17 @@ completed files and exits with status 2. An unreadable file, unreadable
 directory or unreadable exclusion file counts as a failure. If erwtensoep
 cannot read the exclusion rules it skips that directory and its descendants.
 
+On the first error, `merge` or `merge_repo` creates a private log such as
+`/tmp/erwtensoep-merge-123456789.log`. All sources in the same command share
+one log. It records failed paths and reasons, including errors that stop
+the merge. The usual diagnostics still appear on standard error, followed
+by the log path at the end, even with `--quiet`. Successful runs and
+warnings alone create no log. This also applies to `--dry-run`.
+
+The log is a plain text file with owner-only permissions, even for an
+encrypted repository. It can contain private file names. Remove it when
+you are finished or save a copy before the system cleans up `/tmp`.
+
 ### Change detection
 
 ```sh
@@ -437,6 +448,9 @@ A typical block update looks like this.
   index generation. A final `finished` or `error` event reports command
   completion. Always check the process exit status. Logs can contain private
   file names, link targets and exclusion rules.
+- When a merge writes an error log, an `error_log` event gives its `path`
+  just before the final `error` event. A `warning` level on `error_log`
+  means the log could not be created or may be incomplete.
 
 Ctrl+C or SIGTERM requests cancellation, including an in-flight S3 request.
 Wait for cleanup to finish. A second signal can terminate the process

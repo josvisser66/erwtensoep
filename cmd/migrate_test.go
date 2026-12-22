@@ -24,6 +24,9 @@ func TestMigrateCommand(t *testing.T) {
 		if (err != nil) != fail || !strings.Contains(string(out), want) {
 			t.Fatalf("%v: %v\n%s", args, err, out)
 		}
+		if fail && strings.Contains(string(out), "Merge error log: ") {
+			reportedMergeLog(t, string(out))
+		}
 	}
 	run(false, "workers", "config", "migrate")
 	fresh := t.TempDir()

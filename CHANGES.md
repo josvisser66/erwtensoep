@@ -1,11 +1,29 @@
 # erwtensoep changes
 
-Each entry links to a commit on `master`, newest first. Command names and
+Each dated entry links to a commit on `master`, newest first. Command names and
 defaults reflect the code at the time. See the [user manual](docs/user-manual.md)
 for current behavior.
 
+## Unreleased
+
+- `merge` and `merge_repo` now save errors from all sources in one private
+  log under `/tmp` per run. They print the log path on standard error at the
+  end, even with `--quiet`. With `--progress=json`, the `error_log` event
+  carries the path. Successful runs and warnings alone create no log.
+
+## 2026-12-21
+
+- [`9dc742b`](https://github.com/josvisser66/erwtensoep/commit/9dc742b6e4c12ccdefb5a8d8ff17e796f33fa486)
+  Added tombstones to the command line, `cli` and `mc`. Placing a tombstone
+  removes every version of a path and its descendants from the live archive
+  and all named snapshots. Future merges skip those paths. Added commands
+  to list and remove tombstones and export them as rules in `.erwtensoep`.
+
 ## 2026-12-20
 
+- [`80b909a`](https://github.com/josvisser66/erwtensoep/commit/80b909a0b24dd3eaa4afd624655c730d7b24c282)
+  Documented all commands in the README and user manual and added a
+  changelog with a summary and link for each commit.
 - [`6894cb0`](https://github.com/josvisser66/erwtensoep/commit/6894cb0dc9764252340fe4e13f4436f0b8e5b4ee)
   Added `init`, password rotation with `passwd`, and index recovery from backups.
   New maintenance commands include `prune`, `gc`, `heal` and `replicate`. Users can

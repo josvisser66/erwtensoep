@@ -84,6 +84,12 @@ func TestProgressCommandOutput(t *testing.T) {
 	if last := events[len(events)-1]; last.Phase != "error" || last.Level != "error" || last.Detail == "" {
 		t.Fatalf("missing diagnostic: %+v", events)
 	}
+	if len(events) < 2 || events[len(events)-2].Phase != "error_log" {
+		t.Fatalf("missing merge error log event: %+v", events)
+	}
+	if log := readMergeLog(t, events[len(events)-2].Path); !strings.Contains(log, events[len(events)-1].Detail) {
+		t.Fatalf("missing source error in log: %s", log)
+	}
 	run(1, "--progress=invalid", "verify")
 	run(1, "--progress=json", "--quiet", "verify")
 	if err := os.RemoveAll(filepath.Join(repo, "blocks")); err != nil {

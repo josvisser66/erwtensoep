@@ -154,6 +154,10 @@ symlinks in parent directories inside the output tree.
 
 For automated backups, check the [exit status](docs/user-manual.md#exit-status).
 A partial merge returns 2 and preserves successfully archived entries.
+If `merge` or `merge_repo` encounters errors, it prints the path to a
+private log under `/tmp` on standard error at the end of the run, even
+with `-q`. All sources in one run share that log. Successful runs and
+warnings alone create no log.
 
 ## Progress and cancellation
 

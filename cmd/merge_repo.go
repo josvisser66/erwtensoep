@@ -29,13 +29,16 @@ func init() {
 			"Reuse existing blocks, hard-link missing local blocks when possible, and\n" +
 			"prefer server-side copies on the same S3 endpoint. Keep both repositories\n" +
 			"idle during the merge. Use --copy_blocks for independent local copies.\n" +
-			"Use --dry-run to preview entries, blobs, blocks and estimated transfer bytes.",
+			"Use --dry-run to preview entries, blobs, blocks and estimated transfer bytes.\n" +
+			"On a merge error, stderr shows the path to a private log in /tmp.",
 		Example: "  erwtensoep -a /backup/main merge_repo --dry-run /backup/old\n" +
 			"  erwtensoep -a /backup/main merge_repo /backup/old\n" +
 			"  erwtensoep -a @independent merge_repo --copy_blocks @main",
 		Args:              cobra.ExactArgs(1),
 		PersistentPreRunE: repositorySource(&source),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (result error) {
+			var log mergeErrorLog
+			defer func() { result = log.finish(cmd.Name(), result) }()
 			src, err := sourceOptions(cmd, source)
 			if err != nil {
 				return err
