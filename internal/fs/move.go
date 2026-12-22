@@ -6,7 +6,7 @@ import (
 	"maps"
 	"os"
 	"path"
-	"sort"
+	"slices"
 	"strings"
 
 	"josvisser.nl/erwtensoep/internal/archiveformat"
@@ -29,53 +29,167 @@ func (sb *Superblock) PathEntries(name string, directory bool) []string {
 			names = append(names, p)
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
-// MovePath renames all versions of a file, symlink or inferred directory.
-// Entry IDs include the path, so persist new descriptors before switching the
-// index, then retire the old descriptors. Blobs and blocks are shared as before.
-func (sb *Superblock) MovePath(source, dest string, directory bool) (result error) {
-	if err := sb.requireWritable(); err != nil {
+// PathMove names a literal file or symlink, or the descendants of a directory.
+type PathMove struct {
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	Directory   bool   `json:"directory,omitempty"`
+}
+
+// MovePath keeps the file manager's requirement that the parent already exists.
+func (sb *Superblock) MovePath(source, dest string, directory bool) error {
+	moves := []PathMove{{source, dest, directory}}
+	targets, err := sb.moveTargets(moves, true)
+	if err != nil {
 		return err
 	}
-	for _, name := range []string{source, dest} {
-		if !archiveformat.ValidPath(name) {
-			return fmt.Errorf("invalid archive path %q", name)
+	return sb.moveEntries(targets, "")
+}
+
+// MovePlan holds only the original operands and the identity of the published
+// index. A caller can preview, release the index and reopen it before applying.
+type MovePlan struct {
+	Paths, Versions   int
+	moves             []PathMove
+	snapshot, indexID string
+}
+
+// PlanMoves validates a batch against one live tree. Missing parent directories
+// are inferred from the new paths. Nothing is written, including the snapshot.
+func (sb *Superblock) PlanMoves(moves []PathMove, snapshot string) (*MovePlan, error) {
+	if snapshot != "" {
+		if err := sb.checkSnapshotChange(snapshot, false); err != nil {
+			return nil, err
 		}
 	}
-	if source == dest || (directory && strings.HasPrefix(dest, source+"/")) {
-		return errors.New("choose a different destination outside the selected entry")
+	targets, err := sb.moveTargets(moves, false)
+	if err != nil {
+		return nil, err
 	}
-	names := sb.PathEntries(source, directory)
-	if len(names) == 0 {
-		return fmt.Errorf("%q: %w", source, os.ErrNotExist)
+	plan := &MovePlan{Paths: len(targets), moves: slices.Clone(moves), snapshot: snapshot, indexID: sb.indexID}
+	for name := range targets {
+		plan.Versions += len(sb.Entries[name])
 	}
-	parent := path.Dir(dest)
-	parentExists := parent == "."
-	for p := range sb.Entries {
-		if p == dest || strings.HasPrefix(p, dest+"/") {
-			return fmt.Errorf("destination %q already exists", dest)
+	return plan, nil
+}
+
+// ApplyMoves publishes the complete batch and optional pre-move snapshot in
+// one transaction. beginTransaction rechecks the index under the writer lock.
+func (sb *Superblock) ApplyMoves(plan *MovePlan) error {
+	if plan == nil || plan.indexID != sb.indexID {
+		return ErrChanged
+	}
+	targets, err := sb.moveTargets(plan.moves, false)
+	if err != nil {
+		return err
+	}
+	return sb.moveEntries(targets, plan.snapshot)
+}
+
+func (sb *Superblock) moveTargets(moves []PathMove, existingParent bool) (map[string]string, error) {
+	if err := sb.requireWritable(); err != nil {
+		return nil, err
+	}
+	if len(moves) == 0 {
+		return nil, errors.New("at least one move is required")
+	}
+	destinations := make(pathSet)
+	sources := make(map[string]int)
+	for i, m := range moves {
+		for _, name := range []string{m.Source, m.Destination} {
+			if !archiveformat.ValidPath(name) {
+				return nil, fmt.Errorf("invalid archive path %q", name)
+			}
 		}
-		if strings.HasPrefix(p, parent+"/") {
-			parentExists = true
+		if m.Source == m.Destination || (m.Directory && strings.HasPrefix(m.Destination, m.Source+"/")) {
+			return nil, errors.New("choose a different destination outside the selected entry")
 		}
+		if destinations[m.Destination] {
+			return nil, fmt.Errorf("duplicate destination %q", m.Destination)
+		}
+		destinations[m.Destination] = true
+		source := m.Source
+		if m.Directory {
+			source += "/"
+		}
+		if _, exists := sources[source]; exists {
+			return nil, fmt.Errorf("duplicate source %q", source)
+		}
+		sources[source] = i
 	}
-	if !parentExists {
-		return fmt.Errorf("destination directory %q does not exist", parent)
+	if !existingParent {
+		for _, m := range moves {
+			for dir := path.Dir(m.Destination); dir != "."; dir = path.Dir(dir) {
+				if destinations[dir] || len(sb.Entries[dir]) != 0 {
+					return nil, fmt.Errorf("destination %q conflicts with parent %q", m.Destination, dir)
+				}
+			}
+		}
 	}
 
+	// Match the exact name and all directory prefixes in one pass over the
+	// index, regardless of how many subtrees the batch moves.
+	parent := path.Dir(moves[0].Destination)
+	parentExists := parent == "."
+	matched := make([]bool, len(moves))
+	targets := make(map[string]string)
+	for name := range sb.Entries {
+		if err := sb.options.ctx().Err(); err != nil {
+			return nil, err
+		}
+		if destinations.covers(name) {
+			return nil, fmt.Errorf("destination conflicts with existing path %q", name)
+		}
+		if existingParent && strings.HasPrefix(name, parent+"/") {
+			parentExists = true
+		}
+		i, found := sources[name]
+		for pos, c := range name {
+			if c != '/' {
+				continue
+			}
+			if j, ok := sources[name[:pos+1]]; ok {
+				if found {
+					return nil, fmt.Errorf("overlapping sources select %q twice", name)
+				}
+				i, found = j, true
+			}
+		}
+		if !found {
+			continue
+		}
+		matched[i] = true
+		m := moves[i]
+		target := m.Destination + name[len(m.Source):]
+		if sb.tombstones.covers(target) {
+			return nil, fmt.Errorf("destination %q is blocked by a tombstone", target)
+		}
+		targets[name] = target
+	}
+	if existingParent && !parentExists {
+		return nil, fmt.Errorf("destination directory %q does not exist", parent)
+	}
+	for i, ok := range matched {
+		if !ok {
+			return nil, fmt.Errorf("%q: %w", moves[i].Source, os.ErrNotExist)
+		}
+	}
+	return targets, nil
+}
+
+// Entry IDs include the path, so persist new descriptors before switching the
+// index, then retire the old descriptors. Blobs and blocks are shared as before.
+func (sb *Superblock) moveEntries(targets map[string]string, snapshot string) (result error) {
 	next := maps.Clone(sb.Entries)
 	newRecords := make(map[string]Entry)
 	var oldIDs []string
-	for _, name := range names {
+	for name, target := range targets {
 		if err := sb.options.ctx().Err(); err != nil {
 			return err
-		}
-		target := dest + strings.TrimPrefix(name, source)
-		if sb.tombstones.covers(target) {
-			return fmt.Errorf("destination %q is blocked by a tombstone", target)
 		}
 		versions := make(Versions, len(sb.Entries[name]))
 		for id, original := range sb.Entries[name] {
@@ -101,7 +215,9 @@ func (sb *Superblock) MovePath(source, dest string, directory bool) (result erro
 			}
 			newRecords[newID] = moved
 			versions[newID] = moved
-			oldIDs = append(oldIDs, id)
+			if snapshot == "" {
+				oldIDs = append(oldIDs, id)
+			}
 		}
 		delete(next, name)
 		next[target] = versions
@@ -159,8 +275,13 @@ func (sb *Superblock) MovePath(source, dest string, directory bool) (result erro
 		}
 	}
 	tx.work.Entries = next
-	for _, id := range oldIDs {
-		tx.plan.Retire = append(tx.plan.Retire, blobKey(sb.entriesDir, id))
+	if snapshot != "" {
+		// Every old descriptor remains pinned by this snapshot.
+		tx.captureSnapshot(snapshot)
+	} else {
+		for _, id := range oldIDs {
+			tx.plan.Retire = append(tx.plan.Retire, blobKey(sb.entriesDir, id))
+		}
 	}
 	return tx.commit()
 }

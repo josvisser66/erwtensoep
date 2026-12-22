@@ -116,7 +116,7 @@ func (sb *Superblock) Snapshots() []SnapshotInfo {
 func (sb *Superblock) CreateSnapshot(name string) error { return sb.changeSnapshot(name, false) }
 func (sb *Superblock) DeleteSnapshot(name string) error { return sb.changeSnapshot(name, true) }
 
-func (sb *Superblock) changeSnapshot(name string, remove bool) (err error) {
+func (sb *Superblock) checkSnapshotChange(name string, remove bool) error {
 	if err := sb.requireWritable(); err != nil {
 		return err
 	}
@@ -133,32 +133,43 @@ func (sb *Superblock) changeSnapshot(name string, remove bool) (err error) {
 	if !remove && exists {
 		return fmt.Errorf("snapshot %q already exists", name)
 	}
+	return nil
+}
+
+// Capture the published view, even if this transaction also changes live paths.
+func (tx *transaction) captureSnapshot(name string) {
+	sb := tx.live
+	segments := maps.Clone(sb.segments)
+	delete(segments, snapshotSlot)
+	tx.work.snapshots = make(map[string]snapshotRecord, len(sb.snapshots)+1)
+	maps.Copy(tx.work.snapshots, sb.snapshots)
+	tx.work.snapshots[name] = snapshotRecord{sb.Generation, time.Now().UTC(), sb.LastUpdate, segments}
+}
+
+func (sb *Superblock) changeSnapshot(name string, remove bool) (err error) {
+	if err := sb.checkSnapshotChange(name, remove); err != nil {
+		return err
+	}
 	tx, err := sb.beginTransaction(sb.options.ctx())
 	if err != nil {
 		return err
 	}
 	defer func() { err = tx.finish(err) }()
-	w := tx.work
-	w.snapshots = maps.Clone(sb.snapshots)
 	tx.catalogOnly = true
 	if remove {
 		old, err := sb.snapshotView(name)
 		if err != nil {
 			return err
 		}
-		delete(w.snapshots, name)
+		tx.work.snapshots = maps.Clone(sb.snapshots)
+		delete(tx.work.snapshots, name)
 		// Start with the old view's objects, then subtract live references.
 		// The commit path protects all remaining snapshots as well.
 		candidates := old.objectKeys()
 		sb.eachObject(func(key string) { delete(candidates, key) })
 		tx.plan.Retire = slices.Sorted(maps.Keys(candidates))
 	} else {
-		if w.snapshots == nil {
-			w.snapshots = make(map[string]snapshotRecord)
-		}
-		segments := maps.Clone(sb.segments)
-		delete(segments, snapshotSlot)
-		w.snapshots[name] = snapshotRecord{sb.Generation, time.Now().UTC(), sb.LastUpdate, segments}
+		tx.captureSnapshot(name)
 	}
 	return tx.commit()
 }

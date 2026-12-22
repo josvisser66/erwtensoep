@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "erwtensoep": {
+      "command": "./bin/erwtensoep",
+      "args": ["mcp"],
+      "cwd": "."
+    }
+  }
+}

@@ -12,6 +12,7 @@ packed as a tar, gzip tar or ZIP file.
 - [Build and run](#build-and-run)
   - [Global options](#global-options)
 - [Subcommand reference](#subcommand-reference)
+  - [Codex plugin and MCP server](#mcp)
 - [Interactive command reference](#interactive-command-reference)
 - [Repository locations](#repository-locations)
   - [Named repositories](#named-repositories)
@@ -1161,7 +1162,7 @@ Explicit command-line flags override configuration. A command's section
 overrides top-level configuration; top-level values override built-in defaults.
 Flag settings apply where the command has a corresponding flag. Recognized
 command sections include `init`, `merge`, `merge_repo`, `migrate`, `ls`, `cli`,
-`mc`, `rm`, `restore`, `verify`, `compare`, `fsck`, `stats`, `rebuild`, `recover`,
+`mc`, `mcp`, `rm`, `restore`, `verify`, `compare`, `fsck`, `stats`, `rebuild`, `recover`,
 `snapshot`, `tombstone`, `passwd`, `prune`, `gc`, `replicate`, `heal`, `diff`, `history`,
 `export`, `mount`, `hello` and `recipe`.
 
@@ -1209,7 +1210,7 @@ the destination and `SOURCE` is the repository to read.
 | Task | Commands |
 | --- | --- |
 | Back up and restore | [`init`](#init) · [`merge SOURCE...`](#merge-source) · [`ls [PATTERN...]`](#ls-pattern) · [`history PATH`](#history-path) · [`restore -o DIRECTORY PATTERN...`](#restore--o-directory-pattern) · [`export -o FILE [PATTERN...]`](#export--o-file-pattern) · [`rm PATTERN...`](#rm-pattern) |
-| Browse and compare | [`cli`](#cli) · [`mc`](#mc) · [`mount DIRECTORY`](#mount-directory) · [`stats`](#stats) · [`diff [RIGHT]`](#diff-right) · [`compare [LEFT] RIGHT`](#compare-left-right) |
+| Browse and compare | [`cli`](#cli) · [`mc`](#mc) · [`mcp`](#mcp) · [`mount DIRECTORY`](#mount-directory) · [`stats`](#stats) · [`diff [RIGHT]`](#diff-right) · [`compare [LEFT] RIGHT`](#compare-left-right) |
 | Manage snapshots and storage | [`snapshot`](#snapshot-commands) · [`snapshot create NAME`](#snapshot-create-name) · [`snapshot list`](#snapshot-list) · [`snapshot delete NAME`](#snapshot-delete-name) · [`prune`](#prune) · [`gc`](#gc) · [`passwd`](#passwd) |
 | [Block paths](#tombstone-commands) | [`tombstone add PATH...`](#tombstone-add-path) · [`tombstone list`](#tombstone-list) · [`tombstone export [DIRECTORY]`](#tombstone-export-directory) · [`tombstone remove PATH...`](#tombstone-remove-path) |
 | Copy, check and repair | [`merge_repo SOURCE`](#merge_repo-source) · [`replicate SOURCE`](#replicate-source) · [`migrate SOURCE`](#migrate-source) · [`verify`](#verify) · [`fsck`](#fsck) · [`heal SOURCE`](#heal-source) · [`recover`](#recover) · [`rebuild`](#rebuild) |
@@ -1902,6 +1903,95 @@ Packed repositories, snapshot views and repositories opened with
 If the index changes during a session, reopen `mc` before making more
 changes. The `mc` configuration section accepts the usual archive and
 storage settings.
+
+### `mcp`
+
+The [Codex plugin](../README.md#codex-plugin) starts `erwtensoep mcp` as
+a local process over standard input and output. Run `make plugin` on the
+machine where you will install it. The native executable goes into
+`plugins/erwtensoep/bin/` and is excluded from Git. Codex copies the plugin
+at installation. To pick up source changes, run `make plugin` again, then
+remove and re-add `erwtensoep@erwtensoep-local` with `codex plugin`.
+
+#### Organize an archive
+
+1. Ask Codex to “List the top level of my erwtensoep archive `@work` and
+   show what is under `inbox`.” Use an absolute archive path, repository
+   URL or configured `@name`. You can omit the archive for a configured default.
+2. Ask “Preview moving `inbox/receipts` to `Finance/Receipts` and renaming
+   `notes.txt` to `Projects/notes.txt`. Call the snapshot `before-sort`.”
+3. Review the paths and version counts. Ask “Apply that preview and
+   compare the result with `before-sort`.” To inspect the old layout, ask
+   to list `inbox` in that snapshot.
+
+| Tool | Behavior |
+| --- | --- |
+| `list_archive` | List a `directory` or the root, including hidden entries. Set `recursive` for files and links throughout that subtree. |
+| `read_text` | Return up to 8 KiB of the newest archived UTF-8 file. Symlinks are never followed. |
+| `preview_moves` | Check up to 500 moves without writing. Return counts, the planned snapshot name and a one-use `preview_id`. |
+| `apply_moves` | Apply exactly that preview in a single publication. An intervening repository change invalidates the preview. |
+| `list_snapshots` | List saved generations, names and creation times. |
+| `create_snapshot` | Capture a separate checkpoint using a new `name`. |
+| `diff_snapshot` | Compare the newest versions in `snapshot` against the live tree or another snapshot named by `right`. Moves appear as removed and added paths. |
+| `delete_snapshot` | Requires `name`, the saved `generation` and `confirm: true`. Data retained only by this snapshot may be permanently deleted. |
+
+List and diff results include a total. Pass `next_offset` back as `offset`
+to continue, with an optional `limit` up to 200. Both `list_archive` and
+`read_text` accept `snapshot` to read historical data.
+
+Example arguments for `preview_moves` follow.
+
+```json
+{
+  "archive": "@work",
+  "before_snapshot": "before-sort",
+  "moves": [
+    {"source": "inbox/receipts", "destination": "Finance/Receipts", "directory": true},
+    {"source": "notes.txt", "destination": "Projects/notes.txt"}
+  ]
+}
+```
+
+All paths are literal, relative to the archive root and have no trailing
+slash. `directory: true` moves descendants and leaves any same-named file
+alone. Missing parent directories are inferred. The batch rejects overlapping
+selections, occupied or overlapping destinations and tombstoned targets.
+Symlink targets are preserved, so moving a link or its target can break it.
+The original host files stay in place. Importing them again can recreate the
+old archive paths.
+
+The server remembers the last eight pending previews for its lifetime.
+After a restart or an expired preview, ask for a fresh preview. Version 1
+captures all original versions in the same transaction as the moves. The
+default name is `codex-before-gN` using the original generation number.
+**Version 0 moves have no snapshot protection.** Use [migration](#migrate-source)
+first if you need snapshots. To undo a move, inspect the saved layout and
+preview the inverse move. For a separate copy, use [restore](#restore--o-directory-pattern)
+with `--snapshot NAME` in the CLI.
+
+#### Access and configuration
+
+Tool results, including names and any text read, enter the Codex conversation.
+The server opens existing repositories only. It uses the shared configuration
+and optional `mcp` section in `~/.erwtensoep.json` at startup. Use
+`"mcp": {"read-only": true}` there to disable all edits. Packed archives and
+read-only names allow browsing. The tools do not expose shell commands,
+file removal, tombstones or extraction to the host.
+
+To limit the server to one repository, launch it with `-a`. For example,
+the following commands show two possible client launch configurations.
+
+```sh
+erwtensoep mcp -a @work --read-only
+erwtensoep mcp -a @private --password-file /private/path/to/password
+```
+
+For the bundled plugin, set these arguments in `plugins/erwtensoep/mcp.json`
+and the compatibility file `plugins/erwtensoep/.mcp.json` before installation.
+For example, set `args` to `["mcp", "-a", "@work", "--read-only"]`.
+Use a password file outside the plugin and repository for encrypted archives.
+The server cannot prompt for passwords. For S3, use noninteractive credentials
+available to the server process.
 
 ### `restore -o DIRECTORY PATTERN...`
 

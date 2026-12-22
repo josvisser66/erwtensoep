@@ -5,7 +5,7 @@ multiple versions of a path and can read repositories packed as tar, gzip
 tar or ZIP files.
 
 [Quick start](#quick-start) · [All commands](#commands) ·
-[Interactive shell](#browsing-an-archive) · [User manual](docs/user-manual.md) ·
+[Codex plugin](#codex-plugin) · [Interactive shell](#browsing-an-archive) · [User manual](docs/user-manual.md) ·
 [Technical manual](docs/technical-manual.md) · [Changes](CHANGES.md)
 
 ## Quick start
@@ -31,6 +31,25 @@ A successful `cmp` prints nothing. Run `make test` for the full test suite or
 `make test-filegen` to replay the seeded backup histories. The
 [filegen guide](cmd/testdata/filegen/README.md) explains how to generate and
 replay additional workloads.
+
+## Codex plugin
+
+Build and install the local plugin from this checkout with Go and the Codex CLI.
+
+```sh
+make plugin
+codex plugin marketplace add "$PWD"
+codex plugin add erwtensoep@erwtensoep-local
+```
+
+In a new Codex conversation, try “Use Erwtensoep to preview organizing the
+loose files in `@work` into folders by year. Show me the moves first.”
+Replace `@work` with a configured repository name or an absolute archive path.
+
+The plugin moves all saved versions together. On version 1 it saves the
+original layout as a named snapshot in the same transaction. See the
+[MCP and snapshot guide](docs/user-manual.md#mcp) for access controls,
+encrypted archives and examples.
 
 ## Commands
 
@@ -65,6 +84,7 @@ below assume `erwtensoep` is on your `PATH`. From the source tree, use
 | --- | --- |
 | [`cli`](docs/user-manual.md#cli) | Open the [interactive shell](#browsing-an-archive) to browse, read files, remove versions or place tombstones. |
 | [`mc`](docs/user-manual.md#mc) | Browse two panels, inspect entries, view text, move paths, delete files or place tombstones. |
+| [`mcp`](docs/user-manual.md#mcp) | Serve local Codex tools to inspect archives, preview and apply moves, and manage snapshots. |
 | [`mount DIRECTORY`](docs/user-manual.md#mount-directory) | Mount a read-only view in an empty directory using FUSE or macFUSE. |
 | [`stats`](docs/user-manual.md#stats) | Report file and block sharing, compression and stored sizes. |
 | [`diff [RIGHT]`](docs/user-manual.md#diff-right) | Compare visible files and metadata across repositories or snapshots. |

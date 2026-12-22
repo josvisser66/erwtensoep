@@ -1,0 +1,25 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "erwtensoep",
+  "version": "0.1.0",
+  "description": "Browse and reorganize erwtensoep archives with previewed batch moves and named snapshots.",
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Erwtensoep",
+        "shortDescription": "Organize backup archives",
+        "longDescription": "Explore archive paths, preview and apply renames or folder moves, and compare the live tree with saved snapshots. Runs locally using erwtensoep.",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"],
+        "logo": "./assets/icon.svg",
+        "composerIcon": "./assets/icon.svg",
+        "defaultPrompt": [
+          "Inspect my erwtensoep archive and suggest a folder structure without changing anything.",
+          "Preview grouping the loose files in my archive by year.",
+          "Compare my archive with its latest snapshot."
+        ]
+      }
+    }
+  }
+}

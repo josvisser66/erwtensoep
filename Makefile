@@ -3,6 +3,10 @@ all: build
 build:
 	go build -o bin/erwtensoep ./cmd
 
+.PHONY: plugin
+plugin:
+	go build -o plugins/erwtensoep/bin/erwtensoep ./cmd
+
 test:
 	go test ./...
 
