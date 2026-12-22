@@ -4,15 +4,22 @@ Each dated entry links to a commit on `master`, newest first. Command names and
 defaults reflect the code at the time. See the [user manual](docs/user-manual.md)
 for current behavior.
 
-## Unreleased
+## 2026-12-22
 
-- `merge` and `merge_repo` now save errors from all sources in one private
-  log under `/tmp` per run. They print the log path on standard error at the
-  end, even with `--quiet`. With `--progress=json`, the `error_log` event
-  carries the path. Successful runs and warnings alone create no log.
+- [`5d159fd`](https://github.com/josvisser66/erwtensoep/commit/5d159fd295866a7b4d359a277f11ef7f903695c8)
+  Added a [local Codex plugin](README.md#codex-plugin) and the `mcp` command.
+  Preview and apply batch moves and renames while preserving every saved
+  version. Version 1 archives capture the original layout in a named snapshot
+  in the same transaction. The plugin can also create, list, browse, compare
+  and delete snapshots.
 
 ## 2026-12-21
 
+- [`59e61b2`](https://github.com/josvisser66/erwtensoep/commit/59e61b2e2344ae0bc987d33ed57c0a737eac3089)
+  `merge` and `merge_repo` now save errors from all sources in one private
+  log under `/tmp` per run. They print the log path on standard error at the
+  end, even with `--quiet`. With `--progress=json`, the `error_log` event
+  carries the path. Successful runs and warnings alone create no log.
 - [`9dc742b`](https://github.com/josvisser66/erwtensoep/commit/9dc742b6e4c12ccdefb5a8d8ff17e796f33fa486)
   Added tombstones to the command line, `cli` and `mc`. Placing a tombstone
   removes every version of a path and its descendants from the live archive
