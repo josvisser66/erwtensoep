@@ -6,6 +6,16 @@ for current behavior.
 
 ## 2026-12-25
 
+- [`9aae3cf`](https://github.com/josvisser66/erwtensoep/commit/9aae3cfbde4be65be4eb4bd7f022098710271080)
+  In [`mc`](docs/user-manual.md#mc), **F2 Info** now shows the same media
+  metadata as `file` and lists every other saved version in the open view
+  that shares the file's blob. **F5 Restore** copies the latest version of
+  a file or directory tree to a host directory. The interactive shell's
+  [`restore PATH`](docs/user-manual.md#restore-in-the-shell) also lets you
+  choose older versions. Both skip existing files and work with read-only
+  archives and snapshots. A [progress indicator](docs/user-manual.md#progress-and-cancellation)
+  shows bytes read during large superblock loads, then counts records for
+  version 0 or segments for version 1.
 - [`1abdf41`](https://github.com/josvisser66/erwtensoep/commit/1abdf41c0bcfa0fdcb6ea315baae48e58ff6a3d0)
   In [`mc`](docs/user-manual.md#mc), **F2 Info** now shows the recursive
   directory size in binary units and exact bytes. It counts the latest
