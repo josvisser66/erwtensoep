@@ -6,6 +6,11 @@ for current behavior.
 
 ## 2026-12-25
 
+- [`1abdf41`](https://github.com/josvisser66/erwtensoep/commit/1abdf41c0bcfa0fdcb6ea315baae48e58ff6a3d0)
+  In [`mc`](docs/user-manual.md#mc), **F2 Info** now shows the recursive
+  directory size in binary units and exact bytes. It counts the latest
+  version of each regular file, including hidden files and each hard-linked
+  path, and excludes symbolic links.
 - [`294522e`](https://github.com/josvisser66/erwtensoep/commit/294522ece4f77dad0c20bb8fd69febc2dfd51cb0)
   Added [`ln --batch FILE`](docs/user-manual.md#batch-links) to the command
   line and interactive shell. Both index formats create all hard links from
