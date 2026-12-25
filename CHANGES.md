@@ -6,6 +6,13 @@ for current behavior.
 
 ## 2026-12-25
 
+- [`294522e`](https://github.com/josvisser66/erwtensoep/commit/294522ece4f77dad0c20bb8fd69febc2dfd51cb0)
+  Added [`ln --batch FILE`](docs/user-manual.md#batch-links) to the command
+  line and interactive shell. Both index formats create all hard links from
+  a JSON array in one transaction. A source can appear more than once, and
+  each link can select a different version. A missing source or conflicting
+  destination rejects the whole batch. The [Codex plugin](README.md#codex-plugin)
+  now uses one `link_files` call for multiple links.
 - [`20e40f4`](https://github.com/josvisser66/erwtensoep/commit/20e40f4ec7ab3d18b6f8fe0d0a11d1259686d2cd)
   Added [`ln`](docs/user-manual.md#ln-source-destination) and
   [`file`](docs/user-manual.md#file-path) to the command line and interactive
