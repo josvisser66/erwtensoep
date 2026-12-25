@@ -309,8 +309,17 @@ func (m *mcBrowser) showText(title, body string) *tview.TextView {
 func (m *mcBrowser) info(n *archiveNode) {
 	var info strings.Builder
 	fmt.Fprintf(&info, "Path      %s\n", mcName(n.path))
+	names, counts := m.selection(n)
 	if n.isDir() {
 		fmt.Fprintf(&info, "Type      Directory\nChildren  %s\n", humanize.Comma(int64(len(n.children()))))
+		var size int64
+		for _, name := range names {
+			_, latest := m.sb.Entries[name].Latest()
+			if file, ok := latest.(*fs.RegularFile); ok {
+				size += file.SizeBytes()
+			}
+		}
+		fmt.Fprintf(&info, "Size      %s (%s bytes)\n", humanize.IBytes(uint64(size)), humanize.Comma(size))
 	} else {
 		switch e := n.entry.(type) {
 		case *fs.RegularFile:
@@ -322,7 +331,6 @@ func (m *mcBrowser) info(n *archiveNode) {
 		fmt.Fprintf(&info, "Size      %s bytes\nMode      %s\nOwner     %s\nGroup     %s\nModified  %s\n",
 			humanize.Comma(nodeSize(n)), st.Mode, mcName(st.Owner), mcName(st.Group), st.MTime.Format("2006-01-02 15:04:05 MST"))
 	}
-	_, counts := m.selection(n)
 	fmt.Fprintf(&info, "Saved     %s", counts)
 	m.showText("Get Information", info.String())
 }
@@ -334,7 +342,7 @@ Home / End    Jump to the first or last row
 Enter         Enter a directory or show the newest file
 Backspace     Go to the parent directory
 
-F2 / i        Get information about the selected entry
+F2 / i        Show entry information, including recursive directory size
 F3 / v        View UTF-8 text. In large files, n/p changes section.
 F6 / m        Move or rename all versions
 F7 / t        Tombstone the path and block future imports

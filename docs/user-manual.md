@@ -1974,13 +1974,18 @@ erwtensoep -a /Volumes/S4/tmp/archive.DeepSpaceX.tar mc
 | Enter | Open a directory or view the newest version of a file |
 | Backspace | Return to the parent directory |
 | F1 or `?` | Show help |
-| F2 or `i` | Show metadata and the number of saved versions |
+| F2 or `i` | Show metadata, saved version counts and recursive directory size |
 | F3 or `v` | Show UTF-8 text. Scroll with the arrows or page keys. For large files, use `n` and `p` to change sections. |
 | F6 or `m` | Move or rename |
 | F7 or `t` | Place a tombstone, delete matching versions from all views and block future imports |
 | F8 or `d` | Delete live versions and preserve snapshots |
 | Esc | Close the viewer or cancel a dialog |
 | F10 or `q` | Quit from the two-panel view |
+
+For a directory, **F2** shows the uncompressed total in binary units and exact
+bytes, for example `1.5 KiB (1,536 bytes)`. It counts the latest version of
+each regular file in the directory and all subdirectories, including hidden
+files. Each hard-linked path counts separately. Symlinks are excluded.
 
 To move an entry, navigate to the destination directory in one panel. Switch
 back to the source panel, select the entry, and press F6. The destination is

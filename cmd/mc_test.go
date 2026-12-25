@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -22,6 +24,37 @@ func mcTestScreen(t *testing.T, m *mcBrowser) func(tcell.Key, rune) {
 		t.Helper()
 		m.app.GetFocus().InputHandler()(tcell.NewEventKey(key, ch, tcell.ModNone), func(p tview.Primitive) { m.app.SetFocus(p) })
 		m.app.ForceDraw()
+	}
+}
+
+func TestMCDirectoryInfo(t *testing.T) {
+	// The archive also has a file named "a", a sibling "ab" and an older
+	// six-byte version of a/child. None contributes to the directory total.
+	sb, _, _ := interactiveTombstoneFixture(t)
+	src := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(src, "a", "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a/child", "a/sub/.hidden"} {
+		if err := os.WriteFile(filepath.Join(src, name), make([]byte, 768), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("child", filepath.Join(src, "a", "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if _, failed, err := sb.Merge(src); err != nil || failed != 0 {
+		t.Fatalf("merge: %d failures, %v", failed, err)
+	}
+	m := newMC(sb, nil)
+	key := mcTestScreen(t, m)
+	key(tcell.KeyDown, 0) // Select a/ below the same-named file.
+	key(tcell.KeyF2, 0)
+	info := m.app.GetFocus().(*tview.TextView).GetText(false)
+	for _, want := range []string{"Type      Directory", "Children  3", "Size      1.5 KiB (1,536 bytes)", "Saved     3 paths, 4 saved versions"} {
+		if !strings.Contains(info, want) {
+			t.Fatalf("missing %q in directory info:\n%s", want, info)
+		}
 	}
 }
 
