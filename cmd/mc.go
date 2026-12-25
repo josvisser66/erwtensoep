@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,10 +28,11 @@ var mcCmd = &cobra.Command{
 	Use:   "mc",
 	Short: "Browse and manage an archive in a two-panel terminal file manager",
 	Long: "Browse two directories of the same archive. Tab switches panels.\n" +
-		"F2 shows information, F3 views text, F6 moves or renames, F8 deletes live\n" +
+		"F2 shows information, F3 views text and F5 restores a file or directory\n" +
+		"to a host directory. F6 moves or renames, F8 deletes live\n" +
 		"versions and F10 quits. F7 places a tombstone, deleting all versions from\n" +
 		"the live archive and all snapshots and blocking future imports.\n" +
-		"Edits require confirmation. Read-only repositories support browsing only.",
+		"Edits require confirmation. Read-only repositories support browsing and restore.",
 	Args: func(cmd *cobra.Command, args []string) error {
 		if err := cobra.NoArgs(cmd, args); err != nil {
 			return err
@@ -42,14 +44,15 @@ var mcCmd = &cobra.Command{
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		opts := options
-		opts.Progress = nil
 		sb, err := fs.GetSuperblock(&opts)
 		if err != nil {
 			return err
 		}
+		// Once tview owns the screen, only its status line may draw updates.
+		opts.Progress = nil
 		m := newMC(sb, &opts)
 		if normalProgress() {
-			opts.Progress = m.editProgress
+			opts.Progress = m.operationProgress
 		}
 		defer m.closeViewer()
 		stop := context.AfterFunc(cmd.Context(), m.app.Stop)
@@ -160,9 +163,9 @@ func newMC(sb *fs.Superblock, opts *fs.Options) *mcBrowser {
 		p.open(m.nodes.lookup("/"), 0)
 		row.AddItem(p.table, 0, 1, i == 0)
 	}
-	keys := " F1 Help  F2 Info  F3 View  F6 Move  F7 Tombstone  F8 Delete  F10 Quit"
+	keys := " F1 Help F2 Info F3 View F5 Restore F6 Move F7 Tombstone F8 Delete F10 Quit"
 	if sb.ReadOnly() {
-		keys = " READ ONLY   F1 Help  F2 Info  F3 View  F10 Quit"
+		keys = " READ ONLY   F1 Help  F2 Info  F3 View  F5 Restore  F10 Quit"
 	}
 	footer := tview.NewTextView().SetText(keys)
 	footer.SetBackgroundColor(tcell.ColorDarkBlue)
@@ -201,6 +204,8 @@ func (m *mcBrowser) browserKey(ev *tcell.EventKey) *tcell.EventKey {
 			key = tcell.KeyF2
 		case 'v':
 			key = tcell.KeyF3
+		case 'r':
+			key = tcell.KeyF5
 		case 'm':
 			key = tcell.KeyF6
 		case 't':
@@ -234,6 +239,10 @@ func (m *mcBrowser) browserKey(ev *tcell.EventKey) *tcell.EventKey {
 	case tcell.KeyF3:
 		if n != nil {
 			m.open(n, false)
+		}
+	case tcell.KeyF5:
+		if n != nil {
+			m.restore(n)
 		}
 	case tcell.KeyF6, tcell.KeyF7, tcell.KeyF8, tcell.KeyDelete:
 		if m.sb.ReadOnly() {
@@ -332,7 +341,60 @@ func (m *mcBrowser) info(n *archiveNode) {
 			humanize.Comma(nodeSize(n)), st.Mode, mcName(st.Owner), mcName(st.Group), st.MTime.Format("2006-01-02 15:04:05 MST"))
 	}
 	fmt.Fprintf(&info, "Saved     %s", counts)
+	if file, ok := n.entry.(*fs.RegularFile); ok {
+		info.WriteString("\n\nMetadata\n")
+		metadata, err := readFileMetadata(m.sb, file)
+		if err != nil {
+			fmt.Fprintf(&info, "Could not read first block: %s\n", mcName(err.Error()))
+		} else {
+			fmt.Fprintf(&info, "Format: %s (%s)\n", metadata.Format, metadata.MIMEType)
+			appendFileMetadata(&info, metadata)
+		}
+		m.appendBlobLinks(&info, file)
+	}
 	m.showText("Get Information", info.String())
+}
+
+// The selected row is the latest version at its path. Other versions of
+// that same path can share its blob, just like files in other directories.
+func (m *mcBrowser) appendBlobLinks(info *strings.Builder, selected *fs.RegularFile) {
+	type link struct {
+		id      string
+		file    *fs.RegularFile
+		current bool
+	}
+	var links []link
+	for name, versions := range m.sb.Entries {
+		var latest string
+		for id, entry := range versions {
+			file, ok := entry.(*fs.RegularFile)
+			if !ok || file.BlobID != selected.BlobID {
+				continue
+			}
+			if latest == "" {
+				latest, _ = versions.Latest()
+			}
+			if name == selected.Path && id == latest {
+				continue
+			}
+			links = append(links, link{id, file, id == latest})
+		}
+	}
+	slices.SortFunc(links, func(a, b link) int {
+		if order := strings.Compare(a.file.Path, b.file.Path); order != 0 {
+			return order
+		}
+		return fs.CompareVersions(b.file, b.id, a.file, a.id)
+	})
+	fmt.Fprintf(info, "\nOther links to this blob (%s)\n", humanize.Comma(int64(len(links))))
+	for _, l := range links {
+		status := "older"
+		if l.current {
+			status = "current"
+		}
+		fmt.Fprintf(info, "  %s  (%s, %s)\n    Version  %s\n",
+			mcName("/"+l.file.Path), status, l.file.MTime.Format("2006-01-02 15:04:05 MST"), l.id)
+	}
 }
 
 const mcHelp = `Tab           Switch panels
@@ -342,8 +404,9 @@ Home / End    Jump to the first or last row
 Enter         Enter a directory or show the newest file
 Backspace     Go to the parent directory
 
-F2 / i        Show entry information, including recursive directory size
+F2 / i        Show file metadata and links, or recursive directory size
 F3 / v        View UTF-8 text. In large files, n/p changes section.
+F5 / r        Restore the latest versions to a host directory.
 F6 / m        Move or rename all versions
 F7 / t        Tombstone the path and block future imports
 F8 / d        Delete all live versions
@@ -352,4 +415,4 @@ Esc           Close a dialog or cancel an operation
 
 Tombstone permanently removes every version of the path and its descendants from the live archive and ALL snapshots. It covers both the file and directory when they share a name.
 
-Directory operations include descendants. Edits act on a selected symbolic link itself. Opening a link follows its target inside the archive.`
+Restore places the selected name in the host directory and skips existing paths. Directory operations include descendants. Restore and edits act on a selected symbolic link itself. Opening a link follows its target inside the archive.`

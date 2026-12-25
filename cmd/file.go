@@ -36,9 +36,6 @@ func init() {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts := options
 			opts.ReadOnly = true
-			if normalProgress() {
-				opts.Progress = nil // Keep index timings out of the result.
-			}
 			index, err := fs.OpenIndex(&opts)
 			if err != nil {
 				return err
@@ -86,22 +83,35 @@ func inspectFile(out io.Writer, index fs.Index, name string, asJSON bool) error 
 	if !ok {
 		return fmt.Errorf("%q: not a regular file", name)
 	}
-	data, err := index.ReadFirstBlock(file)
+	info, err := readFileMetadata(index, file)
 	if err != nil {
 		return fmt.Errorf("%q: %w", name, err)
 	}
-	info := media.Inspect(name, file.SizeBytes(), data)
 	if asJSON {
 		return json.NewEncoder(out).Encode(info)
 	}
 	return writeFileInfo(out, info)
 }
 
+func readFileMetadata(index fs.Index, file *fs.RegularFile) (media.Info, error) {
+	data, err := index.ReadFirstBlock(file)
+	if err != nil {
+		return media.Info{}, err
+	}
+	return media.Inspect(file.Path, file.SizeBytes(), data), nil
+}
+
 func writeFileInfo(out io.Writer, info media.Info) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Path: %s\nFormat: %s (%s)\nSize: %d bytes\n", printableField(info.Path), info.Format, info.MIMEType, info.Size)
+	appendFileMetadata(&b, info)
+	_, err := io.WriteString(out, b.String())
+	return err
+}
+
+func appendFileMetadata(b *strings.Builder, info media.Info) {
 	if info.Partial {
-		fmt.Fprintf(&b, "Inspected: first %d bytes only (metadata may be incomplete)\n", info.BytesRead)
+		fmt.Fprintf(b, "Inspected: first %d bytes only (metadata may be incomplete)\n", info.BytesRead)
 	}
 	if len(info.Metadata) == 0 {
 		b.WriteString("No supported metadata found in the first block.\n")
@@ -116,10 +126,8 @@ func writeFileInfo(out io.Writer, info media.Info) error {
 		default:
 			label = strings.ToUpper(label[:1]) + label[1:]
 		}
-		fmt.Fprintf(&b, "%s: %s\n", label, printableField(fmt.Sprint(info.Metadata[key])))
+		fmt.Fprintf(b, "%s: %s\n", label, printableField(fmt.Sprint(info.Metadata[key])))
 	}
-	_, err := io.WriteString(out, b.String())
-	return err
 }
 
 // Embedded text and archive paths can contain terminal control sequences.

@@ -76,7 +76,22 @@ func TestProgressCommandOutput(t *testing.T) {
 	_, diag = run(0, "--progress=json", "fsck", "-nv")
 	progressLines(t, diag, "fsck")
 	_, diag = run(0, "--progress=json", "verify")
-	progressLines(t, diag, "verify")
+	load := progressLines(t, diag, "verify")
+	if len(load) < 4 || load[0].Phase != "load_index" || load[0].Section != "read" {
+		t.Fatalf("no initial load event: %s", diag)
+	}
+	var counted, ended bool
+	for _, event := range load {
+		if event.Phase == "load_index" && event.Total > 0 && event.Count == event.Total {
+			counted = true
+		}
+		if event.Phase == "load_index" && event.Section == "end" {
+			ended = counted
+		}
+	}
+	if !ended {
+		t.Fatalf("missing superblock progress or end: %s", diag)
+	}
 	_, diag = run(0, "--progress=json", "compare", "-v", repo)
 	progressLines(t, diag, "compare")
 	_, diag = run(1, "--progress=json", "merge", filepath.Join(home, "missing"))
@@ -207,5 +222,50 @@ func TestProgressInterruptAtCreationPrompt(t *testing.T) {
 	}
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Fatalf("created repository on interrupt: %v", err)
+	}
+}
+
+type indicatorOutput chan string
+
+func (out indicatorOutput) Write(p []byte) (int, error) {
+	out <- string(p)
+	return len(p), nil
+}
+
+func TestSuperblockIndicator(t *testing.T) {
+	out := make(indicatorOutput, 10)
+	show := startIndexIndicator(out)
+	waitFor := func(want string) {
+		t.Helper()
+		timeout := time.After(3 * time.Second)
+		for {
+			select {
+			case line := <-out:
+				if strings.Contains(line, want) {
+					return
+				}
+			case <-timeout:
+				t.Fatalf("indicator did not display %q", want)
+			}
+		}
+	}
+	show(progress.Event{Section: "read", Total: -1})
+	waitFor("Loading superblock")
+	// The indicator continues drawing while the backend is blocked.
+	waitFor("Loading superblock")
+	show(progress.Event{Section: "read", Total: -1, Bytes: 2 << 20})
+	waitFor("MiB read")
+	show(progress.Event{Section: "segments", Count: 12, Total: 48})
+	waitFor("12/48 segments (25%)")
+	show(progress.Event{Section: "records", Count: 4096, Total: 8192})
+	waitFor("4,096/8,192 records (50%)")
+	show(progress.Event{Section: "end"})
+	// The final event must synchronously clear the display.
+	var last string
+	for len(out) > 0 {
+		last = <-out
+	}
+	if last != "\r\x1b[K" {
+		t.Fatalf("last update %q", last)
 	}
 }

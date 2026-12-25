@@ -418,6 +418,17 @@ entry IDs. No conversion of existing files is needed.
 
 ### Progress and cancellation
 
+When standard error is a terminal, a slow superblock load displays a spinner
+and elapsed time. This includes startup in `cli` and `mc`. The line clears
+when loading ends. Fast loads finish without displaying it.
+
+For large superblocks, the indicator shows bytes read. Once the loader knows
+how much work remains, it shows a count and percentage. Version 0 counts
+blocks, blobs and file paths. Version 1 counts data segments in the selected
+view. Segments can differ in size, so halfway through the segments can take
+more or less than half the total time. Commands that only need the version 1
+manifest skip the full segment count.
+
 By default each command uses its usual terminal output. To keep only results
 and diagnostics, use `-q` or `--progress=quiet`. For automation, save JSON
 progress separately from the command's results.
@@ -448,6 +459,9 @@ A typical block update looks like this.
 - `count` and `total` describe progress within a phase. A total of `-1`
   means the total is still unknown. Zero-valued fields can be omitted.
   Elapsed times use nanoseconds. `dry_run` marks previews.
+- For `load_index`, the `read` section reports bytes read from the root
+  index. The `records` or `segments` section reports completed units and
+  their total. The `end` section closes the indicator even on failure.
 - `level` and `detail` carry diagnostics. A `published` event confirms an
   index generation. A final `finished` or `error` event reports command
   completion. Always check the process exit status. Logs can contain private
@@ -1974,18 +1988,40 @@ erwtensoep -a /Volumes/S4/tmp/archive.DeepSpaceX.tar mc
 | Enter | Open a directory or view the newest version of a file |
 | Backspace | Return to the parent directory |
 | F1 or `?` | Show help |
-| F2 or `i` | Show metadata, saved version counts and recursive directory size |
+| F2 or `i` | Show file metadata and links, saved version counts or recursive directory size |
 | F3 or `v` | Show UTF-8 text. Scroll with the arrows or page keys. For large files, use `n` and `p` to change sections. |
+| F5 or `r` | Restore the selected file, symlink or directory to a host directory |
 | F6 or `m` | Move or rename |
 | F7 or `t` | Place a tombstone, delete matching versions from all views and block future imports |
 | F8 or `d` | Delete live versions and preserve snapshots |
 | Esc | Close the viewer or cancel a dialog |
 | F10 or `q` | Quit from the two-panel view |
 
+For a regular file, **F2** shows the detected format and the same media
+metadata as [`file PATH`](#file-path). It verifies and decodes only the first
+data block of the latest version. If that block is unreadable, the panel
+still shows the file details and links from the index.
+
+Scroll down to **Other links to this blob** to see every other saved version
+in the open archive view that shares the selected file's data. This includes
+older versions at the same path, [hard links](#ln-source-destination) and
+identical files that were deduplicated on import. Each row shows the path,
+modification time, full version ID and whether the version is current or
+older at that path. With `--snapshot`, the list covers that snapshot.
+Selecting a symbolic link shows its target without following it.
+
 For a directory, **F2** shows the uncompressed total in binary units and exact
 bytes, for example `1.5 KiB (1,536 bytes)`. It counts the latest version of
 each regular file in the directory and all subdirectories, including hidden
 files. Each hard-linked path counts separately. Symlinks are excluded.
+
+To restore an entry, select it in either panel and press **F5** or **r**.
+Type a directory on the host and press **Enter**. Press **Esc** to cancel.
+For example, selecting `/photos/trip/` and entering `~/Downloads` creates
+`~/Downloads/trip/` with the newest version of each file, including hidden
+files and subdirectories. Existing files are skipped. The status line
+reports how many entries were restored or skipped. Both panels stay in place.
+Use [`restore` in the shell](#restore-in-the-shell) to choose older versions.
 
 To move an entry, navigate to the destination directory in one panel. Switch
 back to the source panel, select the entry, and press F6. The destination is
@@ -2012,7 +2048,7 @@ is selected initially. **Esc** cancels. Both panels refresh after placement.
 A panel inside a deleted directory returns to its nearest surviving parent.
 
 Packed repositories, snapshot views and repositories opened with
-`--read-only` support Info and View. Each edit acquires the writer lock.
+`--read-only` support Info, View and Restore. Each archive edit acquires the writer lock.
 If the index changes during a session, reopen `mc` before making more
 changes. The `mc` configuration section accepts the usual archive and
 storage settings.
@@ -2496,6 +2532,7 @@ Start the shell with `erwtensoep -a @work cli`. Enter one command per line.
 | --- | --- |
 | Navigate | [`cd` and `pwd`](#cd-dir--and-pwd) · [`ls`](#ls-path) |
 | Inspect files | [`versions`](#versions-file) · [`file`](#inspect-media-in-the-shell) · [`cat`](#cat-file) · [`more`](#more-file) · [`du`](#du-path) |
+| Copy to the host | [`restore`](#restore-in-the-shell) |
 | Edit the archive | [`ln`](#link-a-version-in-the-shell) · [`rm`](#rm-path) · [`tombstone`](#tombstones-in-the-shell) |
 | Get help or leave | [`help`, `exit` and `quit`](#help-command-exit-and-quit) |
 
@@ -2524,7 +2561,7 @@ enter one command per line.
 Tab completes command names and archive paths. A unique command or file adds a
 space; a directory adds `/`. Ambiguous completion extends the common prefix
 or lists matches. `cd` completes directories only. Completion supports quoted
-names and symlinked directories. `file`, `ln`, `rm` and `versions` complete symlinks
+names and symlinked directories. `file`, `ln`, `restore`, `rm` and `versions` complete symlinks
 without adding `/`.
 
 Up/Down recalls the last 100 commands, shared across archives and CLI sessions.
@@ -2684,6 +2721,37 @@ printing totals. Use `--latest` to calculate newest-version usage without asking
 Directory totals include deeper descendants even when display depth is limited.
 Numeric units round up after summing bytes. `-s` conflicts with a depth other
 than zero. Overlapping operands contribute separately to the grand total.
+
+### Restore in the shell
+
+Use `restore [--latest] PATH` with one archive file, symlink or directory.
+The shell asks which version to use for each path with multiple versions.
+Enter skips that path and `q` cancels the operation. Use `--latest` to go
+straight to the host directory prompt.
+
+```text
+erwtensoep:/ cd documents
+erwtensoep:/documents/ restore --latest "meeting notes.txt"
+Host directory (skip existing paths, Enter cancels): ~/Recovered files
+```
+
+This writes `~/Recovered files/meeting notes.txt`. Type the host directory
+as a single line, including any spaces, without quotes. A blank line cancels.
+Relative destinations start in the host directory where you launched
+Erwtensoep. The prompt also accepts absolute paths, `~` and `~/...`.
+The destination is created if needed.
+
+Both the shell and [F5 in the file manager](#mc) place the selected name
+directly under the destination. Directories include all descendants. In the
+shell, `restore /` puts the archive root's contents in the destination.
+A selected symlink is recreated with its saved target text. A relative link
+can point somewhere different after a restore.
+
+Existing directories can receive new files. Existing files and symlinks are
+skipped, and restore refuses to follow symlinks in the restored tree's parent
+paths. If a restore fails partway through, completed files remain in place.
+For full archive paths or a different overwrite policy, use the
+[standalone restore command](#restore--o-directory-pattern).
 
 ### Link a version in the shell
 

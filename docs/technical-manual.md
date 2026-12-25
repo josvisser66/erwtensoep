@@ -749,8 +749,19 @@ Set the context before opening the repository. A nil context defaults to
 `context.Background()` and a nil reporter produces no output. Callbacks
 run synchronously. They should return promptly and avoid reentering the
 operation. The command layer owns terminal formatting, throttling, JSON
-encoding, process signals and exit codes. During edits `mc` uses its status
-line for move and cleanup counts. See [CLI event fields](user-manual.md#progress-and-cancellation).
+encoding, process signals and exit codes. The `mc` status line displays
+restore, move and cleanup counts. See [CLI event fields](user-manual.md#progress-and-cancellation).
+
+The [superblock loader](../internal/fs/superblock_source.go) brackets each
+load with `load_index` events, starting before the backend read and ending
+on every return. It reports bytes at MiB intervals without querying the
+object size. For version 0 it reports every 4,096 records and the final count.
+Each group of versions at one path counts once. For version 1 it reports each
+processed segment, excluding the separately loaded snapshot catalog.
+The [terminal indicator](../cmd/index_progress.go) refreshes every 150 ms
+even during a blocking read. The end event waits for the renderer to clear
+the line before a prompt or full-screen view takes over. Quiet mode, JSON
+progress and redirected standard error bypass the renderer.
 
 The CLI writes [merge error logs](../cmd/merge_log.go) on demand under
 `/tmp`. The `merge` command forwards progress events to the usual reporter
@@ -1064,6 +1075,13 @@ slice. Complete child boxes can still be decoded when the enclosing movie
 extends beyond the block. Both output modes use the same report. The text
 formatter escapes control characters and sorts fields by key.
 
+For a regular file, `mc` **F2 Info** uses the same first-block reader,
+media decoders and metadata formatter. It scans the open superblock's
+in-memory entries for matching `BlobID` values, excluding only the selected
+path and version ID. It sorts matches by path and then newest first using
+`CompareVersions`. Listing links reads no additional blocks and still works
+if the selected file's first block cannot be read.
+
 The CLI and `mc` share a sorted slice of archive path strings. Exact file
 lookup selects the latest version using `Versions.Latest`.
 Directory lookup uses binary search for a slash-delimited prefix.
@@ -1080,7 +1098,7 @@ entry path to count versions, including a symlink's own history, and omit the
 suffix for inferred directories. The suffix does not affect sorting.
 
 `cmd/version_selection.go` implements the single-version chooser used by `cat`,
-`more`, `du`, explicit-file `ls`, and top-level `restore`. It reuses the numbered
+`more`, `du`, explicit-file `ls`, and both shell and top-level `restore`. It reuses the numbered
 table with removal. `versionSelector` caches a choice (or skip) by exact index
 path for one command, including repeated operands and symlink aliases. It never
 changes the index or the default browsing view. `--latest` bypasses prompts;
@@ -1154,6 +1172,15 @@ version ID per path, then calls `RestoreVersions` with exact path/ID pairs.
 `RestoreVersions` validates every selection before touching output files, sorts
 paths, and writes under the output directory. The noninteractive `Restore`
 API selects the newest version using the same ordering as the CLI.
+
+[Interactive restore](../cmd/interactive_restore.go) resolves a single
+archive node and selects its literal index paths. The shell collects version
+choices before reading the host directory. F5 in `mc` uses `LatestVersions`.
+Both call `RestoreVersionsFrom` with the selected node's archive parent and
+the `skip` policy. Version lookup uses full archive paths. The restore code
+strips the validated parent prefix before checking collisions, repository
+overlap and destination names. It publishes each file under that same relative
+path. Neither the index entries nor the configured overwrite policy change.
 
 Restore validates relative paths before writing. It opens the output directory
 and walks parents with descriptor-relative `openat` and `O_NOFOLLOW`.
@@ -1529,6 +1556,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | `cmd/cli*_test.go` | Navigation, globs/quoting, listings and saved versions, pager, completion, history persistence, removal, and same-name file/directory selection. |
 | `cmd/backup_safety_test.go`, `internal/fs/restore_atomic_test.go`, `internal/fs/versions_test.go` | Partial backup exit codes, atomic publication, overwrite policies, failed reads, symlink containment, same-second and preserved-time changes, revision persistence and hard links. |
 | `internal/fs/restore_collision_test.go`, `cmd/restore_collision_test.go` | Exact file versus directory restore, nested collisions, symlink ancestors, and rejection before prompts or output mutation. |
+| `cmd/interactive_restore_test.go` | Shell and file manager restores, version selection, host paths, read-only snapshots, cancellations and existing files. |
 | `cmd/version_selection_test.go` | Selected-version reads, size totals, restoration/listing, symlinks, skipped paths, cancellation, input/output errors, latest flags, and pager input boundaries. |
 | `cmd/ln_test.go`, `internal/fs/link_test.go` | Links in both formats, live version selection, independent histories, shared data, rollback and snapshot retention. |
 | `cmd/file_test.go`, `internal/fs/read_test.go`, `internal/media/media_test.go` | First-block read counts, corruption, metadata decoding, truncated input, text and JSON, snapshots and shell paths. |

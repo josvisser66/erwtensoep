@@ -132,6 +132,7 @@ func (sb *Superblock) checkEntryReference(entry Entry) error {
 // loadRecords consumes the validated raw index. Release records as they
 // become typed entries and share already-validated path and ID strings.
 func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
+	advance := sb.indexCounter(index)
 	sb.Blocks = make(map[string]*Block, len(index.Blocks))
 	sb.Version, sb.Generation, sb.LastUpdate = index.Version, index.Generation, index.LastUpdate
 	sb.Blobs = make(map[string]*Blob, len(index.Blobs))
@@ -157,19 +158,23 @@ func (sb *Superblock) loadRecords(index *archiveformat.Index) error {
 				if err != nil {
 					return err
 				}
-				if err := sb.consumeRecords(&rows); err != nil {
+				if err := sb.consumeRecords(&rows, nil); err != nil {
 					return err
 				}
+				advance()
 			}
 		}
-	} else if err := sb.consumeRecords(index); err != nil {
+	} else if err := sb.consumeRecords(index, advance); err != nil {
+		return err
+	}
+	if err := sb.options.ctx().Err(); err != nil {
 		return err
 	}
 	sb.refsValid = true
 	return nil
 }
 
-func (sb *Superblock) consumeRecords(index *archiveformat.Index) error {
+func (sb *Superblock) consumeRecords(index *archiveformat.Index, advance func()) error {
 	for id, raw := range index.Blocks {
 		if err := sb.options.ctx().Err(); err != nil {
 			return err
@@ -184,6 +189,9 @@ func (sb *Superblock) consumeRecords(index *archiveformat.Index) error {
 		block.ID = id
 		sb.Blocks[id] = block
 		delete(index.Blocks, id)
+		if advance != nil {
+			advance()
+		}
 	}
 	index.Blocks = nil
 	for id, raw := range index.Blobs {
@@ -208,6 +216,9 @@ func (sb *Superblock) consumeRecords(index *archiveformat.Index) error {
 			block.refs++
 		}
 		delete(index.Blobs, id)
+		if advance != nil {
+			advance()
+		}
 	}
 	index.Blobs = nil
 	for name, versions := range index.Entries {
@@ -233,6 +244,9 @@ func (sb *Superblock) consumeRecords(index *archiveformat.Index) error {
 		}
 		sb.Entries[name] = saved
 		delete(index.Entries, name)
+		if advance != nil {
+			advance()
+		}
 	}
 	return nil
 }

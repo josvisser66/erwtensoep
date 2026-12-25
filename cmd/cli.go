@@ -26,6 +26,7 @@ var cliCmd = &cobra.Command{
 	Long: "Browse archived files using cd, pwd, ls, cat, more, and du.\n" +
 		"File commands offer version selection. Use --latest to skip the prompt.\n" +
 		"Directory listings show the newest versions. Use versions FILE for all versions.\n" +
+		"Use restore PATH to copy a file or directory to a host directory.\n" +
 		"Use ln to give a saved file version another path without copying data.\n" +
 		"Use rm to remove live versions or tombstone add PATH to delete all versions\n" +
 		"from the live archive and all snapshots and block future imports.\n" +
@@ -113,6 +114,7 @@ const shellHelp = `Commands (use COMMAND --help for flags):
   cat [-nbsET] [--latest] FILE...  Print file contents
   more [-s] [-n LINES] [+LINE] [--latest] FILE...  Page through file contents
   du [-ahskbmc] [-d DEPTH] [--latest] [PATH...]  Show uncompressed sizes
+  restore [--latest] PATH  Restore a file or directory to a host directory
   ln [-v ID|N] SOURCE DESTINATION  Link a regular-file version (default latest)
   ln [-v ID|N] --batch FILE       Link all pairs from a local JSON file atomically
   rm [-rRfiv] [--all-versions] PATH...  Remove saved versions (requires write access)
@@ -129,10 +131,11 @@ saved in ~/.erwtensoep_history; piped commands are not recorded.
 Paths are archive-relative; / is the archive root. Quotes, backslash escapes,
 and unquoted *, ?, [...] globs are supported. Pipes, redirects, variables,
 and host commands are not interpreted. Directory browsing shows newest versions.
-cat, more, du, and ls with file operands offer a numbered version choice when
+cat, more, du, restore and ls with file operands offer a numbered version choice when
 several versions are saved. Choose one number, Enter to skip, or q to cancel;
 --latest skips the chooser. Choices apply only to that command. du also asks
-for files within directories; skipped files contribute nothing to the total.
+for files within directories. restore asks for a host directory after the
+version choices. It skips existing paths. Press Enter at a blank prompt to cancel.
 versions FILE lists every saved version of that path, including symlinks.
 ls appends (N versions) to files and symlinks with multiple saved versions.
 If a file and directory share a name, a selects the file and a/ selects the
@@ -172,6 +175,7 @@ var shellCommandHandlers = map[string]shellCommand{
 	"cat":       {run: (*archiveShell).cat},
 	"more":      {run: (*archiveShell).more},
 	"du":        {run: (*archiveShell).du},
+	"restore":   {run: (*archiveShell).restore},
 	"ln":        {run: (*archiveShell).ln, requiresWrite: true},
 	"rm":        {run: (*archiveShell).rm, requiresWrite: true},
 	"tombstone": {run: (*archiveShell).tombstone, requiresWrite: true},
@@ -219,7 +223,7 @@ func (s *archiveShell) execute(line string) error {
 			continue
 		}
 		expanded := s.expand(word)
-		if word.glob && (name == "tombstone" || name == "ln") {
+		if word.glob && (name == "tombstone" || name == "ln" || name == "restore") {
 			// A matched path must never supply a flag such as -y or -v2,
 			// or become a tombstone subcommand.
 			for i, match := range expanded {

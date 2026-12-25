@@ -202,6 +202,7 @@ func (sb *Superblock) expandSegments(idx *archiveformat.Index, repair bool) erro
 	if idx.Version != archiveformat.SegmentedVersion {
 		return nil
 	}
+	advance := sb.indexCounter(idx)
 	idx.Entries = make(map[string]map[string]json.RawMessage)
 	idx.Blocks = make(map[string]json.RawMessage)
 	idx.Blobs = make(map[string]json.RawMessage)
@@ -231,6 +232,7 @@ func (sb *Superblock) expandSegments(idx *archiveformat.Index, repair bool) erro
 			idx.Problems = append(idx.Problems, archiveformat.Problem{Field: name, Detail: err.Error()})
 			delete(sb.segments, name)
 		}
+		advance()
 	}
 	return nil
 }

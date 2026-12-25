@@ -11,8 +11,61 @@ import (
 	"path"
 
 	"josvisser.nl/erwtensoep/internal/archiveformat"
+	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
+
+// Start before the first backend request. The end event releases the terminal
+// indicator even if opening, decoding or validating the index fails.
+func (sb *Superblock) trackIndexLoad() func() {
+	report := sb.options.Progress
+	report.Emit(progress.Event{Operation: "index", Phase: "load_index", Section: "read", Total: -1})
+	return func() {
+		report.Emit(progress.Event{Operation: "index", Phase: "load_index", Section: "end"})
+	}
+}
+
+// The backend may be a stream. Report bytes as they arrive without another
+// request to determine object size, or a second pass through the decoder.
+type indexReader struct {
+	io.Reader
+	report progress.Reporter
+	bytes  uint64
+}
+
+func (r *indexReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	before := r.bytes
+	r.bytes += uint64(n)
+	if r.bytes>>20 != before>>20 {
+		r.report.Emit(progress.Event{Operation: "index", Phase: "load_index", Section: "read", Bytes: r.bytes, Total: -1})
+	}
+	return n, err
+}
+
+// A version 0 root gives exact record counts. A version 1 manifest gives
+// segment counts without reading the data twice. Its catalog is already loaded.
+func (sb *Superblock) indexCounter(idx *archiveformat.Index) func() {
+	e := progress.Event{Operation: "index", Phase: "load_index", Section: "records"}
+	e.Total = int64(len(idx.Blocks) + len(idx.Blobs) + len(idx.Entries))
+	stride := int64(4096)
+	if idx.Version == archiveformat.SegmentedVersion {
+		e.Section = "segments"
+		e.Total = int64(len(idx.Segments))
+		if _, ok := idx.Segments[snapshotSlot]; ok {
+			e.Total--
+		}
+		stride = 1
+	}
+	report := sb.options.Progress
+	report.Emit(e)
+	return func() {
+		e.Count++
+		if e.Count%stride == 0 || e.Count == e.Total {
+			report.Emit(e)
+		}
+	}
+}
 
 // Read-only repositories may contain the older plain JSON index. Never fall
 // back after corruption or permission errors in the preferred compressed index.
@@ -44,6 +97,9 @@ func (sb *Superblock) readStoredIndex(reader io.ReadCloser, key string) (*archiv
 	source := &checkedReader{Reader: storage.ContextReader{Context: sb.options.ctx(), Reader: reader}}
 	h := sha256.New()
 	input := io.TeeReader(source, h)
+	if sb.options.Progress != nil {
+		input = &indexReader{Reader: input, report: sb.options.Progress}
+	}
 	buffered := bufio.NewReader(input)
 	if magic, _ := buffered.Peek(len(storage.CipherMagic)); string(magic) == storage.CipherMagic {
 		return nil, errors.Join(fmt.Errorf("%w: open with the original erwtensoep.key header", storage.ErrEncrypted), reader.Close())
@@ -91,6 +147,7 @@ func loadSuperblock(options *Options) (*Superblock, error) {
 }
 
 func (sb *Superblock) loadIndex(lazy bool) error {
+	defer sb.trackIndexLoad()()
 	reader, key, err := openStoredSuperblock(sb.storage)
 	if errors.Is(err, os.ErrNotExist) {
 		if sb.options.Mode == OpenExisting && !sb.ReadOnly() {

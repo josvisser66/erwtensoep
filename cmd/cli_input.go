@@ -79,7 +79,7 @@ func (s *archiveShell) readCommand() (line string, err error) {
 	return line, err
 }
 
-var shellCommands = []string{"cat", "cd", "du", "exit", "file", "help", "ln", "ls", "more", "pwd", "quit", "rm", "tombstone", "versions"}
+var shellCommands = []string{"cat", "cd", "du", "exit", "file", "help", "ln", "ls", "more", "pwd", "quit", "restore", "rm", "tombstone", "versions"}
 
 // complete replaces the word at the cursor, preserving later arguments. It
 // returns escaped display candidates when the prefix is ambiguous.
@@ -104,7 +104,7 @@ func (s *archiveShell) complete(line string, pos int) (string, int, []string) {
 	} else {
 		command := words[0].text
 		switch command {
-		case "cd", "ls", "cat", "more", "du", "file", "ln", "rm", "tombstone", "versions":
+		case "cd", "ls", "cat", "more", "du", "file", "ln", "restore", "rm", "tombstone", "versions":
 			endOptions := false
 			for _, arg := range words[1:index] {
 				endOptions = endOptions || arg.text == "--"
@@ -120,7 +120,7 @@ func (s *archiveShell) complete(line string, pos int) (string, int, []string) {
 					return line, pos, nil
 				}
 			}
-			followLinks := command != "file" && command != "ln" && command != "rm" && command != "tombstone" && command != "versions"
+			followLinks := command != "file" && command != "ln" && command != "restore" && command != "rm" && command != "tombstone" && command != "versions"
 			matches = s.completePath(word.text, command == "cd", followLinks)
 			if command == "tombstone" && index == 1 && len(matches) == 0 {
 				for _, action := range []string{"add", "list"} {

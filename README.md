@@ -86,8 +86,8 @@ below assume `erwtensoep` is on your `PATH`. From the source tree, use
 | Command | Purpose |
 | --- | --- |
 | [`file PATH`](docs/user-manual.md#file-path) | Inspect media metadata in the first block of the latest file version. Use `--json` for scripts. |
-| [`cli`](docs/user-manual.md#cli) | Open the [interactive shell](#browsing-an-archive) to browse, read files, link or remove versions, or place tombstones. |
-| [`mc`](docs/user-manual.md#mc) | Browse two panels, inspect entries, view text, move paths, delete files or place tombstones. |
+| [`cli`](docs/user-manual.md#cli) | Open the [interactive shell](#browsing-an-archive) to browse, read or restore files, link or remove versions, or place tombstones. |
+| [`mc`](docs/user-manual.md#mc) | Browse two panels, inspect entries, view text, restore or move paths, delete files or place tombstones. |
 | [`mcp`](docs/user-manual.md#mcp) | Serve local Codex tools to inspect archives, preview and apply moves, and manage snapshots. |
 | [`mount DIRECTORY`](docs/user-manual.md#mount-directory) | Mount a read-only view in an empty directory using FUSE or macFUSE. |
 | [`stats`](docs/user-manual.md#stats) | Report file and block sharing, compression and stored sizes. |
@@ -228,6 +228,11 @@ with `-q`. All sources in one run share that log. Successful runs and
 warnings alone create no log.
 
 ## Progress and cancellation
+
+When loading a superblock takes more than a moment, the terminal shows a
+spinner and elapsed time. It shows bytes read for large indexes, then counts
+records for version 0 or segments for version 1. This also works while
+`cli` and `mc` start up.
 
 Use `-q` to hide progress while keeping results, warnings and errors.
 Use `--progress=json` to send one JSON event per line to standard error
@@ -719,12 +724,15 @@ erwtensoep -a /path/to/archive mc
 ```
 
 Press **Tab** to switch panels, **Enter** to open an entry, and **Backspace** to
-go up. **F2** shows information, **F3** views the newest version of a text
-file, **F6** moves or renames, **F7** places a tombstone, **F8** deletes
-live versions, and **F10** quits. Each edit asks for confirmation.
+go up. **F2** shows a file's media metadata and other versions sharing its
+blob, or a directory's recursive size. **F3** views the newest version of a
+text file. **F5** or **r** restores the selected file or directory to a host
+directory you enter. It uses the latest versions and skips existing files.
+**F6** moves or renames, **F7** places a tombstone, **F8** deletes live
+versions, and **F10** quits. Each archive edit asks for confirmation.
 **F7 also deletes matching versions in every snapshot and blocks future imports.**
 Both panels browse the same archive. Read-only repositories support browsing,
-information and text viewing.
+information, text viewing and restore.
 [File manager controls and examples](docs/user-manual.md#mc)
 
 ## Browsing an archive
@@ -752,13 +760,18 @@ on either `a` or `a/` covers both. Restore rejects
 selections containing both a file and its descendants before writing output.
 See the manual's [detailed rules and examples](docs/user-manual.md#files-and-directories-with-the-same-name).
 
-`cat`, `more`, `du`, and `ls FILE` display the numbered version list when a
+`cat`, `more`, `du`, `restore` and `ls FILE` display the numbered version list when a
 file has multiple versions and ask which one to use. Choose one number, press
 Enter to skip that file, or enter `q` to cancel. Versions are ordered by saved
 modification time, newest first. `du` asks about files inside directories too;
 skipped files are excluded from its totals. `--latest` uses the newest versions
 without asking, for example `cat --latest notes.txt` or `du --latest -sh .`.
 Directory listings remain an overview of the newest versions with version counts.
+
+In the shell, [`restore --latest photos/trip/`](docs/user-manual.md#restore-in-the-shell)
+asks for a host directory. Entering `~/Downloads` restores the tree under
+`~/Downloads/trip/`, including hidden files. Existing files are skipped.
+Omit `--latest` to choose among saved versions before entering the destination.
 
 Top-level `restore` uses the same chooser for each matching file or symlink;
 `restore --latest -o DESTINATION PATTERN...` restores the newest versions without
@@ -810,6 +823,7 @@ erwtensoep:/ exit
 | `ls [PATH...]` | `--latest` skips version selection for file operands; `-a` includes hidden entries and `.`/`..`; `-A` includes only hidden entries; `-l` shows metadata; `-h` formats sizes; `-R` recurses; `-d` lists directories themselves; `-F` marks entry types; `-t` sorts newest first; `-S` sorts largest first; `-r` reverses sorting; `-1` lists one entry per line (default). |
 | `versions FILE` | List all saved versions, newest modification time first, with entry ID, time, size, permissions, and path (including symlink targets). `-h` formats sizes; `-r` shows oldest first. |
 | `file PATH` | Inspect media metadata in the first block. `--json` prints one JSON object. |
+| `restore PATH` | Enter a host directory to restore one file, symlink or directory tree. Use `--latest` to skip version selection. |
 | `ln SOURCE DESTINATION` | Link the latest regular-file version to a new path. Use `-v` or `--version` with a full ID or a number counting from 1, newest first. |
 | `ln --batch FILE` | Create all links in a local JSON file in one transaction. Paths in the file start at the archive root. |
 | `cat FILE...` | `--latest` reads the newest versions without asking; `-n` numbers lines; `-b` numbers nonempty lines; `-s` squeezes repeated empty lines; `-E` marks line endings; `-T` shows tabs. |

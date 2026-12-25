@@ -31,6 +31,7 @@ func (r *Repository) candidate(name string) (*Superblock, []byte, error) {
 		return nil, nil, fmt.Errorf("unknown index %q", name)
 	}
 	b := newSuperblock(&r.options)
+	defer b.trackIndexLoad()()
 	data, err := readRawObject(b.storage, key)
 	if err != nil {
 		return nil, nil, err

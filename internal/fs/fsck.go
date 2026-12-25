@@ -54,6 +54,7 @@ func readRawObject(b storage.BlobReader, key string) ([]byte, error) {
 }
 
 func (r *CheckReport) readIndex() (*archiveformat.Index, error) {
+	defer r.sb.trackIndexLoad()()
 	reader, key, err := openStoredSuperblock(r.sb.storage)
 	r.indexKey = key
 	if errors.Is(err, os.ErrNotExist) {

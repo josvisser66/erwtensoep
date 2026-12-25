@@ -2,15 +2,20 @@ package main
 
 import (
 	"bufio"
+	"fmt"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
 	"josvisser.nl/erwtensoep/internal/fs"
+	"josvisser.nl/erwtensoep/internal/storage"
 )
 
 // Send keys through the focused widget and draw using tcell's terminal emulator.
@@ -24,6 +29,120 @@ func mcTestScreen(t *testing.T, m *mcBrowser) func(tcell.Key, rune) {
 		t.Helper()
 		m.app.GetFocus().InputHandler()(tcell.NewEventKey(key, ch, tcell.ModNone), func(p tview.Primitive) { m.app.SetFocus(p) })
 		m.app.ForceDraw()
+	}
+}
+
+type mcInfoStore struct {
+	storage.Backend
+	reads int
+}
+
+func (s *mcInfoStore) GetBlob(key string) (io.ReadCloser, error) {
+	if strings.HasPrefix(key, "blocks/") {
+		s.reads++
+		if s.reads > 1 {
+			return nil, os.ErrNotExist
+		}
+	}
+	return s.Backend.GetBlob(key)
+}
+
+func TestMCFileInfo(t *testing.T) {
+	for _, format := range []int{0, 1} {
+		t.Run(fmt.Sprint(format), func(t *testing.T) {
+			opts := &fs.Options{ArchiveDir: t.TempDir(), Storage: storage.NewMemoryBackend(), MaxSize: math.MaxInt64, SuperblockWriteThreshold: math.MaxInt64}
+			sb, err := fs.GetSuperblock(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := sb.SelectVersion(format); err != nil {
+				t.Fatal(err)
+			}
+			src := t.TempDir()
+			write := func(name, data string, second int64) {
+				t.Helper()
+				path := filepath.Join(src, name)
+				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+				stamp := time.Unix(second, 0)
+				if err := os.Chtimes(path, stamp, stamp); err != nil {
+					t.Fatal(err)
+				}
+			}
+			merge := func() {
+				t.Helper()
+				if _, failed, err := sb.Merge(src); err != nil || failed != 0 {
+					t.Fatalf("merge: %d failures, %v", failed, err)
+				}
+			}
+			content := testMP3TitleHeader + "Live" + strings.Repeat("x", fs.BlockSize)
+			write("a.mp3", content, 100)
+			write("b.mp3", content, 100)
+			merge()
+			oldA, _ := sb.Entries["a.mp3"].Latest()
+			oldB, _ := sb.Entries["b.mp3"].Latest()
+			if err := sb.LinkVersion("a.mp3", "copies/track.mp3", ""); err != nil {
+				t.Fatal(err)
+			}
+			copyID, _ := sb.Entries["copies/track.mp3"].Latest()
+			write("b.mp3", content, 150)
+			merge()
+			middleB, _ := sb.Entries["b.mp3"].Latest()
+			// Same blob at a new time, and a different blob at the other path.
+			write("a.mp3", content, 200)
+			write("b.mp3", "different", 200)
+			if err := os.Symlink("a.mp3", filepath.Join(src, "shortcut")); err != nil {
+				t.Fatal(err)
+			}
+			merge()
+			selected, _ := sb.Entries["a.mp3"].Latest()
+			unrelated, _ := sb.Entries["b.mp3"].Latest()
+
+			store := &mcInfoStore{Backend: opts.Storage}
+			opts.Storage, opts.ReadOnly = store, true
+			sb, err = fs.GetSuperblock(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := newMC(sb, opts)
+			key := mcTestScreen(t, m)
+			key(tcell.KeyF2, 0)
+			info := m.app.GetFocus().(*tview.TextView).GetText(false)
+			for _, want := range []string{"Format: MP3 (audio/mpeg)", "Title: Live", "first 1048576 bytes only",
+				"Other links to this blob (4)", "/a.mp3  (older", "/b.mp3  (older", "/copies/track.mp3  (current"} {
+				if !strings.Contains(info, want) {
+					t.Fatalf("missing %q in file info:\n%s", want, info)
+				}
+			}
+			if store.reads != 1 || strings.Contains(info, selected) || strings.Contains(info, unrelated) || strings.Contains(info, "shortcut") {
+				t.Fatalf("unexpected block reads (%d) or links:\n%s", store.reads, info)
+			}
+			// Paths sort alphabetically, matching versions newest first.
+			remaining := info
+			for _, id := range []string{oldA, middleB, oldB, copyID} {
+				var found bool
+				_, remaining, found = strings.Cut(remaining, "Version  "+id)
+				if !found {
+					t.Fatalf("missing or out-of-order link %s:\n%s", id, info)
+				}
+			}
+
+			// An unavailable first block must not hide the index information.
+			key(tcell.KeyEscape, 0)
+			key(tcell.KeyRune, 'i')
+			info = m.app.GetFocus().(*tview.TextView).GetText(false)
+			if !strings.Contains(info, "Could not read first block") || !strings.Contains(info, copyID) || !strings.Contains(info, "Blob ID") {
+				t.Fatal(info)
+			}
+			key(tcell.KeyEscape, 0)
+			key(tcell.KeyEnd, 0)
+			key(tcell.KeyF2, 0)
+			info = m.app.GetFocus().(*tview.TextView).GetText(false)
+			if store.reads != 2 || !strings.Contains(info, "Symbolic link") || strings.Contains(info, "Metadata") || strings.Contains(info, "Other links") {
+				t.Fatalf("symlink info: %s", info)
+			}
+		})
 	}
 }
 

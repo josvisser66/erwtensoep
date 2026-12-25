@@ -3,6 +3,7 @@ package fs
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
@@ -206,5 +207,120 @@ func TestProgressDryRunAndActualCounts(t *testing.T) {
 		complete[1].Blobs != 1 || complete[1].Blocks != 1 || complete[0].Bytes != complete[1].Bytes ||
 		complete[2].Entries != 0 || complete[2].Bytes != 0 {
 		t.Fatalf("counts: %+v", complete)
+	}
+}
+
+func TestSuperblockProgress(t *testing.T) {
+	for format, section := range []string{"records", "segments"} {
+		t.Run(section, func(t *testing.T) {
+			sb, opts := newTarArchive(t)
+			if err := sb.SelectVersion(format); err != nil {
+				t.Fatal(err)
+			}
+			src := writeTestTar(t, ".tar", []tarTestEntry{tarFile("one", "body")})
+			if _, failed, err := sb.Merge(src); err != nil || failed != 0 {
+				t.Fatalf("fixture: %d failures, %v", failed, err)
+			}
+			if format == 1 {
+				if err := sb.CreateSnapshot("saved"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var events []progress.Event
+			opts.Progress = func(e progress.Event) {
+				if e.Phase == "load_index" {
+					events = append(events, e)
+				}
+			}
+			check := func(want []int64) {
+				t.Helper()
+				if len(events) != len(want)+2 || events[0].Section != "read" || events[0].Total != -1 || events[len(events)-1].Section != "end" {
+					t.Fatalf("load boundaries: %+v", events)
+				}
+				for i, count := range want {
+					e := events[i+1]
+					// One file, one blob and one block. The catalog is separate.
+					if e.Operation != "index" || e.Section != section || e.Count != count || e.Total != 3 {
+						t.Fatalf("event %d: %+v", i, e)
+					}
+				}
+				events = nil
+			}
+			want := []int64{0, 3}
+			if format == 1 {
+				want = []int64{0, 1, 2, 3}
+			}
+			openTransactionTest(t, opts)
+			check(want)
+			if format == 1 {
+				opts.Snapshot = "saved"
+				openTransactionTest(t, opts)
+				check(want)
+				// Opening a lazy version 1 view reads the root only.
+				want = nil
+			}
+			if _, err := OpenIndex(opts); err != nil {
+				t.Fatal(err)
+			}
+			check(want)
+		})
+	}
+}
+
+func TestSuperblockProgressCancelAndFailure(t *testing.T) {
+	opts := repoWithFile(t, storage.NewMemoryBackend(), "one", []byte("a"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	opts.Context = ctx
+	var sections []string
+	opts.Progress = func(e progress.Event) {
+		if e.Phase == "load_index" {
+			sections = append(sections, e.Section)
+			if e.Section == "records" {
+				cancel()
+			}
+		}
+	}
+	if _, err := GetSuperblock(&opts); !errors.Is(err, context.Canceled) ||
+		!reflect.DeepEqual(sections, []string{"read", "records", "end"}) {
+		t.Fatalf("cancellation: %v, %v", err, sections)
+	}
+	sections = nil
+	b := storage.NewMemoryBackend()
+	if err := b.PutBlob("superblock.json.gz", []byte("bad data")); err != nil {
+		t.Fatal(err)
+	}
+	opts.Storage, opts.Context = b, nil
+	if _, err := GetSuperblock(&opts); err == nil || !reflect.DeepEqual(sections, []string{"read", "end"}) {
+		t.Fatalf("bad index: %v, %v", err, sections)
+	}
+}
+
+func TestSuperblockProgressReadBytes(t *testing.T) {
+	b := storage.NewMemoryBackend()
+	opts := repoWithFile(t, b, "one", []byte("data"))
+	// Use the read-only plain JSON fallback with enough whitespace to cross
+	// two reporting intervals, without materializing a large archive.
+	sb := openTransactionTest(t, &opts)
+	data, err := json.Marshal(sb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PutBlob("superblock.json", append(bytes.Repeat([]byte(" "), 2<<20), data...)); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.DeleteBlob("superblock.json.gz"); err != nil {
+		t.Fatal(err)
+	}
+	opts.ReadOnly = true
+	var reads []uint64
+	opts.Progress = func(e progress.Event) {
+		if e.Phase == "load_index" && e.Section == "read" && e.Bytes > 0 {
+			reads = append(reads, e.Bytes)
+		}
+	}
+	openTransactionTest(t, &opts)
+	if len(reads) != 2 || reads[0] < 1<<20 || reads[1] < 2<<20 {
+		t.Fatalf("read progress: %v", reads)
 	}
 }

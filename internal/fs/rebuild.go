@@ -38,6 +38,23 @@ func (sb *Superblock) readBlockHeader(id string) (*Block, error) {
 	return &Block{ID: id, Size: size}, nil
 }
 
+// Rebuild needs the live index records only when excluding snapshot-only data.
+func (sb *Superblock) readRebuildIndex() (*archiveformat.Index, error) {
+	defer sb.trackIndexLoad()()
+	reader, key, err := openStoredSuperblock(sb.storage)
+	if errors.Is(err, os.ErrNotExist) {
+		return &archiveformat.Index{}, sb.requireNoCatalog()
+	}
+	if err != nil {
+		return nil, err
+	}
+	idx, err := sb.readStoredIndex(reader, key)
+	if err == nil && len(sb.snapshots) > 0 {
+		err = sb.expandSegments(idx, false)
+	}
+	return idx, err
+}
+
 // RebuildSuperblock constructs a separate candidate even when the active
 // index is missing or damaged. Publish it only after every reference checks out.
 func RebuildSuperblock(options *Options) (result error) {
@@ -62,30 +79,17 @@ func RebuildSuperblock(options *Options) (result error) {
 	}
 	sb := newSuperblock(options)
 	sb.sbFile = "rebuilt_superblock.json"
-	var haveVersion bool
-	var historical map[string]bool
-	// Rebuild the live graph without reintroducing deleted historical paths.
-	reader, key, err := openStoredSuperblock(sb.storage)
-	if err == nil {
-		idx, err := sb.readStoredIndex(reader, key)
-		if err != nil {
-			return err
-		}
-		haveVersion = idx.HasVersion
-		if len(sb.snapshots) > 0 {
-			if err := sb.expandSegments(idx, false); err != nil {
-				return err
-			}
-			historical, err = sb.snapshotOnly(idx)
-			if err != nil {
-				return err
-			}
-			sb.Generation = idx.Generation
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	idx, err := sb.readRebuildIndex()
+	if err != nil {
 		return err
-	} else if err := sb.requireNoCatalog(); err != nil {
+	}
+	haveVersion := idx.HasVersion
+	historical, err := sb.snapshotOnly(idx)
+	if err != nil {
 		return err
+	}
+	if len(sb.snapshots) > 0 {
+		sb.Generation = idx.Generation
 	}
 
 	options.Progress.Emit(progress.Event{Operation: "rebuild", Phase: "blobs"})

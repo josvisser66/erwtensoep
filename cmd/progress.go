@@ -38,6 +38,9 @@ func prepareOperation(cmd *cobra.Command) error {
 	verbose, _ := cmd.Flags().GetBool("verbose")
 	printer := terminalProgress{out: cmd.OutOrStdout(), err: cmd.ErrOrStderr(), verbose: verbose, updates: make(map[string]time.Time)}
 	jsonOut := json.NewEncoder(cmd.ErrOrStderr())
+	// File metadata owns stdout, and the file manager will take over the
+	// terminal. Both can show a transient indicator before returning results.
+	hideIndexTiming := cmd.Name() == "file" || cmd.Name() == "mc"
 	options.Progress = func(e progress.Event) {
 		// A shared index operation is part of the selected command.
 		if e.Operation == "index" {
@@ -46,6 +49,9 @@ func prepareOperation(cmd *cobra.Command) error {
 		if progressMode == "json" {
 			e.DryRun = e.DryRun || options.DryRun
 			_ = jsonOut.Encode(e)
+			return
+		}
+		if hideIndexTiming && (e.Phase == "read_index" || e.Phase == "new_index") {
 			return
 		}
 		if normalProgress() || e.Level != "" {
@@ -59,6 +65,7 @@ type terminalProgress struct {
 	out, err io.Writer
 	verbose  bool
 	updates  map[string]time.Time
+	loading  progress.Reporter
 }
 
 func (p *terminalProgress) due(key string, force bool) bool {
@@ -85,6 +92,14 @@ func mergeDiagnostic(e progress.Event) string {
 func (p *terminalProgress) show(e progress.Event) {
 	out, diag := p.out, p.err
 	switch e.Phase {
+	case "load_index":
+		if p.loading == nil && e.Section == "read" && isTerminalFile(diag) {
+			p.loading = startIndexIndicator(diag)
+		}
+		p.loading.Emit(e)
+		if e.Section == "end" {
+			p.loading = nil
+		}
 	case "read_index":
 		fmt.Fprintf(out, "Reading the superblock took %s\n", e.Elapsed)
 	case "write_index":

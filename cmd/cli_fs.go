@@ -23,6 +23,18 @@ type archiveNode struct {
 
 func (n *archiveNode) isDir() bool { return n.entry == nil }
 
+// entryPaths returns the literal index paths represented by this node.
+// A directory includes hidden descendants and excludes a same-named file.
+func (n *archiveNode) entryPaths() []string {
+	if !n.isDir() {
+		return []string{n.entry.GetPath()}
+	}
+	if n.path == "/" {
+		return n.index.names
+	}
+	return n.index.sb.PathEntries(strings.TrimPrefix(n.path, "/"), true)
+}
+
 func (n *archiveNode) stats() *fs.FileStats {
 	if n.isDir() {
 		return &fs.FileStats{Mode: os.ModeDir | 0555, Size: "0", Owner: "-", Group: "-"}

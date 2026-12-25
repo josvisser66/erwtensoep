@@ -15,7 +15,7 @@ import (
 )
 
 func (m *mcBrowser) selection(n *archiveNode) ([]string, string) {
-	names := m.sb.PathEntries(strings.TrimPrefix(n.path, "/"), n.isDir())
+	names := n.entryPaths()
 	var versions int64
 	for _, name := range names {
 		versions += int64(len(m.sb.Entries[name]))
@@ -141,19 +141,23 @@ func (m *mcBrowser) confirm(action, message string, apply func() error) {
 	m.app.SetRoot(dialog, true)
 }
 
-// Mutations run on the tview event loop, so no background UI access is needed.
-func (m *mcBrowser) editProgress(e progress.Event) {
-	if e.Phase != "move" && e.Phase != "retire" {
+// Operations run on the tview event loop, so no background UI access is needed.
+func (m *mcBrowser) operationProgress(e progress.Event) {
+	var verb string
+	switch e.Phase {
+	case "move":
+		verb = "Moving"
+	case "retire":
+		verb = "Cleaning up"
+	case "restore_entry":
+		verb = "Restoring"
+	default:
 		return
 	}
 	if e.Count != 1 && e.Count != e.Total && time.Since(m.lastProgress) < 150*time.Millisecond {
 		return
 	}
 	m.lastProgress = time.Now()
-	verb := "Moving"
-	if e.Phase == "retire" {
-		verb = "Cleaning up"
-	}
 	m.status.SetText(fmt.Sprintf(" %s  %d / %d", verb, e.Count, e.Total))
 	m.app.ForceDraw()
 }

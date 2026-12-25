@@ -67,6 +67,50 @@ func TestRestoreFailurePreservesDestination(t *testing.T) {
 	}
 }
 
+func TestRestoreVersionsFrom(t *testing.T) {
+	sb, opts := newTarArchive(t)
+	opts.Overwrite = "replace"
+	if _, _, err := sb.Merge(writeTestTar(t, ".tar", []tarTestEntry{
+		tarFile("src/sub/file", "nested"), tarFile("src2/other", "other"),
+	})); err != nil {
+		t.Fatal(err)
+	}
+	selected := sb.LatestVersions([]string{"src/sub/file"})
+	for _, base := range []string{"sr", "src2", "..", "/src", "src/.", "src/sub/file"} {
+		out := filepath.Join(t.TempDir(), "absent")
+		if n, err := sb.RestoreVersionsFrom(selected, base, out, "skip"); n != 0 || err == nil {
+			t.Fatalf("accepted base %q: %d, %v", base, n, err)
+		}
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Fatalf("created output for invalid base %q: %v", base, err)
+		}
+	}
+	out, outside := t.TempDir(), t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(out, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := sb.RestoreVersionsFrom(selected, "src", out, "skip"); n != 0 || err == nil {
+		t.Fatalf("followed a parent symlink: %d, %v", n, err)
+	}
+	if paths, err := os.ReadDir(outside); err != nil || len(paths) != 0 {
+		t.Fatalf("wrote outside destination: %v, %v", paths, err)
+	}
+	if n, err := sb.RestoreVersionsFrom(selected, "src/sub", out, "skip"); n != 1 || err != nil {
+		t.Fatalf("restore relative to src/sub: %d, %v", n, err)
+	}
+	assertRestoredText(t, out, "file", "nested")
+	if n, err := sb.RestoreVersionsFrom(selected, "src/sub", out, "skip"); n != 0 || err != nil {
+		t.Fatalf("skip existing file: %d, %v", n, err)
+	}
+	if n, err := sb.RestoreVersions(selected, out); n != 1 || err != nil {
+		t.Fatalf("restore original path: %d, %v", n, err)
+	}
+	assertRestoredText(t, out, "src/sub/file", "nested")
+	if opts.Overwrite != "replace" {
+		t.Fatal("changed the configured overwrite policy")
+	}
+}
+
 func TestRestoreOverwriteAndContainment(t *testing.T) {
 	sb, opts := newTarArchive(t)
 	if _, _, err := sb.Merge(writeTestTar(t, ".tar", []tarTestEntry{

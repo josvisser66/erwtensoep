@@ -22,11 +22,16 @@ func (sb *Superblock) Restore(patterns []string, outDir string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return sb.RestoreVersions(sb.LatestVersions(paths), outDir)
+}
+
+// LatestVersions selects one version ID for each exact index path.
+func (sb *Superblock) LatestVersions(paths []string) map[string]string {
 	selected := make(map[string]string, len(paths))
 	for _, name := range paths {
 		selected[name], _ = sb.Entries[name].Latest()
 	}
-	return sb.RestoreVersions(selected, outDir)
+	return selected
 }
 
 // RestoreTargets returns matching index paths in sorted order.
@@ -88,8 +93,22 @@ func (sb *Superblock) matchingPaths(patterns []string) []string {
 // Validate the entire selection before writing any output. Selection and
 // cancellation belong to the caller; library operations never prompt.
 func (sb *Superblock) RestoreVersions(selected map[string]string, outDir string) (int, error) {
+	return sb.RestoreVersionsFrom(selected, "", outDir, sb.options.Overwrite)
+}
+
+// RestoreVersionsFrom writes paths relative to an archive directory (empty
+// for the root). Keep the full index paths for version lookup and use the
+// relative paths for every destination check and for publication.
+func (sb *Superblock) RestoreVersionsFrom(selected map[string]string, archiveDir, outDir, overwrite string) (int, error) {
 	if err := sb.options.ctx().Err(); err != nil {
 		return 0, err
+	}
+	prefix := ""
+	if archiveDir != "" {
+		if !archiveformat.ValidPath(archiveDir) {
+			return 0, fmt.Errorf("invalid restore base %q", archiveDir)
+		}
+		prefix = archiveDir + "/"
 	}
 	if outDir == "" {
 		return 0, errors.New("output directory not specified")
@@ -115,15 +134,19 @@ func (sb *Superblock) RestoreVersions(selected map[string]string, outDir string)
 		default:
 			return 0, fmt.Errorf("%s: unknown entry type", p)
 		}
-		entries[p] = entry
-		paths = append(paths, p)
+		target, ok := strings.CutPrefix(p, prefix)
+		if !ok {
+			return 0, fmt.Errorf("restore path %q is outside %q", p, archiveDir)
+		}
+		entries[target] = entry
+		paths = append(paths, target)
 	}
 	sort.Strings(paths)
 
 	if err := validateRestorePaths(paths); err != nil {
 		return 0, err
 	}
-	if err := ValidateOverwrite(sb.options.Overwrite); err != nil || len(paths) == 0 {
+	if err := ValidateOverwrite(overwrite); err != nil || len(paths) == 0 {
 		return 0, err
 	}
 	if err := sb.CheckOutput(outDir); err != nil {
@@ -165,12 +188,12 @@ func (sb *Superblock) RestoreVersions(selected map[string]string, outDir string)
 	}
 	defer unix.Close(root)
 	restored := 0
-	for _, p := range paths {
-		sb.options.Progress.Emit(progress.Event{Operation: "restore", Phase: "restore_entry", Path: p, Entries: uint64(restored), Total: int64(len(paths))})
+	for i, p := range paths {
+		sb.options.Progress.Emit(progress.Event{Operation: "restore", Phase: "restore_entry", Path: entries[p].GetPath(), Count: int64(i + 1), Entries: uint64(restored), Total: int64(len(paths))})
 		if err := sb.options.ctx().Err(); err != nil {
 			return restored, err
 		}
-		written, err := sb.restoreEntry(root, entries[p])
+		written, err := sb.restoreEntry(root, p, entries[p], overwrite)
 		if written {
 			restored++
 		}
@@ -245,15 +268,14 @@ func restoreParent(root int, name string) (int, string, error) {
 	}
 }
 
-func (sb *Superblock) restoreEntry(root int, entry Entry) (written bool, err error) {
-	dir, name, err := restoreParent(root, entry.GetPath())
+func (sb *Superblock) restoreEntry(root int, target string, entry Entry, policy string) (written bool, err error) {
+	dir, name, err := restoreParent(root, target)
 	if err != nil {
 		return false, err
 	}
 	if dir != root {
 		defer unix.Close(dir)
 	}
-	policy := sb.options.Overwrite
 	var st unix.Stat_t
 	if err := unix.Fstatat(dir, name, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
 		switch policy {

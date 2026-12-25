@@ -13,11 +13,13 @@ import (
 	"josvisser.nl/erwtensoep/internal/media"
 )
 
+// ID3v2.3 header and a title frame with room for four Latin-1 bytes.
+const testMP3TitleHeader = "ID3\x03\x00\x00\x00\x00\x00\x0fTIT2\x00\x00\x00\x05\x00\x00\x00"
+
 func TestFileCommand(t *testing.T) {
 	l := startLifecycle(t)
 	src := t.TempDir()
 	// A complete ID3v2.3 title followed by more than one archive block.
-	const header = "ID3\x03\x00\x00\x00\x00\x00\x0fTIT2\x00\x00\x00\x05\x00\x00\x00"
 	const name = "track [1].MP3"
 	if err := os.Symlink(name, filepath.Join(src, "link")); err != nil {
 		t.Fatal(err)
@@ -26,12 +28,12 @@ func TestFileCommand(t *testing.T) {
 	for _, format := range []string{"0", "1"} {
 		repo := t.TempDir()
 		l.run(repo, 0, "init", "--archive-version", format)
-		l.write(filepath.Join(src, name), header+"Past"+strings.Repeat("x", fs.BlockSize))
+		l.write(filepath.Join(src, name), testMP3TitleHeader+"Past"+strings.Repeat("x", fs.BlockSize))
 		l.run(repo, 0, "merge", src)
 		if format == "1" {
 			l.run(repo, 0, "snapshot", "create", "before")
 		}
-		l.write(filepath.Join(src, name), header+"Live"+strings.Repeat("y", fs.BlockSize))
+		l.write(filepath.Join(src, name), testMP3TitleHeader+"Live"+strings.Repeat("y", fs.BlockSize))
 		l.run(repo, 0, "merge", src)
 		root := filepath.Join(repo, "superblock.json.gz")
 		before := l.read(root)
@@ -42,7 +44,7 @@ func TestFileCommand(t *testing.T) {
 		var got media.Info
 		if err != nil || json.Unmarshal(out, &got) != nil || got.Path != name ||
 			got.Metadata["title"] != "Live" || !got.Partial || got.BytesRead != fs.BlockSize ||
-			got.Size != int64(len(header)+4+fs.BlockSize) || got.MIMEType != "audio/mpeg" {
+			got.Size != int64(len(testMP3TitleHeader)+4+fs.BlockSize) || got.MIMEType != "audio/mpeg" {
 			t.Fatalf("v%s file: %s, %v", format, out, err)
 		}
 		text := l.run(repo, 0, "--read-only", "file", name)

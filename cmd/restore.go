@@ -43,15 +43,9 @@ var restoreCmd = &cobra.Command{
 			return err
 		}
 		v := newVersionSelector(sb.Entries, bufio.NewReader(commandInput(cmd)), cmd.OutOrStdout(), latest)
-		selected := make(map[string]string)
-		for _, name := range targets {
-			choice, err := v.choose(name)
-			if err != nil {
-				return err
-			}
-			if choice != nil {
-				selected[name] = choice.id
-			}
+		selected, err := v.restoreSelection(targets)
+		if err != nil {
+			return err
 		}
 		n, err := sb.RestoreVersions(selected, outputDir)
 		if err != nil && n > 0 {
@@ -59,4 +53,23 @@ var restoreCmd = &cobra.Command{
 		}
 		return err
 	},
+}
+
+func (v *versionSelector) restoreSelection(targets []string) (map[string]string, error) {
+	selected := make(map[string]string, len(targets))
+	for _, name := range targets {
+		// Avoid caching a separate prompt choice for every file in a tree.
+		if v.latest || len(v.entries[name]) == 1 {
+			selected[name], _ = v.entries[name].Latest()
+			continue
+		}
+		choice, err := v.choose(name)
+		if err != nil {
+			return nil, err
+		}
+		if choice != nil {
+			selected[name] = choice.id
+		}
+	}
+	return selected, nil
 }

@@ -98,6 +98,7 @@ func (sb *Superblock) snapshotView(name string) (*Superblock, error) {
 	if err := view.selectSnapshot(idx, name); err != nil {
 		return nil, err
 	}
+	defer view.trackIndexLoad()()
 	if err := view.loadRecords(idx); err != nil {
 		return nil, err
 	}
