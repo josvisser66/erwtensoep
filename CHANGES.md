@@ -4,6 +4,18 @@ Each dated entry links to a commit on `master`, newest first. Command names and
 defaults reflect the code at the time. See the [user manual](docs/user-manual.md)
 for current behavior.
 
+## 2026-12-25
+
+- [`20e40f4`](https://github.com/josvisser66/erwtensoep/commit/20e40f4ec7ab3d18b6f8fe0d0a11d1259686d2cd)
+  Added [`ln`](docs/user-manual.md#ln-source-destination) and
+  [`file`](docs/user-manual.md#file-path) to the command line and interactive
+  shell for both index formats. `ln` gives the latest or a selected file
+  version a new path that shares its blob and blocks. The original keeps
+  its full history. `file` reads only the first data block and reports
+  photo, audio and video metadata as text or JSON. The
+  [Codex plugin](README.md#codex-plugin) now prefers archive hard links
+  when organizing files and exposes `link_file` through MCP.
+
 ## 2026-12-22
 
 - [`5d159fd`](https://github.com/josvisser66/erwtensoep/commit/5d159fd295866a7b4d359a277f11ef7f903695c8)
