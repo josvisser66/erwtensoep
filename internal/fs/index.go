@@ -17,6 +17,8 @@ type Index interface {
 	List(prefix string, visit func(string, Versions) error) error
 	GetBlob(id string) (*Blob, error)
 	GetBlock(id string) (*Block, error)
+	// ReadFirstBlock verifies and decompresses only the first data block.
+	ReadFirstBlock(file *RegularFile) ([]byte, error)
 	Snapshots() []SnapshotInfo
 }
 

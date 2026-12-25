@@ -26,6 +26,7 @@ var cliCmd = &cobra.Command{
 	Long: "Browse archived files using cd, pwd, ls, cat, more, and du.\n" +
 		"File commands offer version selection. Use --latest to skip the prompt.\n" +
 		"Directory listings show the newest versions. Use versions FILE for all versions.\n" +
+		"Use ln to give a saved file version another path without copying data.\n" +
 		"Use rm to remove live versions or tombstone add PATH to delete all versions\n" +
 		"from the live archive and all snapshots and block future imports.\n" +
 		"Paths and symbolic links resolve inside the archive. Type help for commands.",
@@ -108,9 +109,11 @@ const shellHelp = `Commands (use COMMAND --help for flags):
   pwd [-L|-P]             Print the current directory
   ls [-alhARdFtrS1] [--latest] [PATH...]  List files and directories
   versions [-hr] FILE     List all saved versions, newest first
+  file [--json] PATH      Inspect media metadata in the latest version's first block
   cat [-nbsET] [--latest] FILE...  Print file contents
   more [-s] [-n LINES] [+LINE] [--latest] FILE...  Page through file contents
   du [-ahskbmc] [-d DEPTH] [--latest] [PATH...]  Show uncompressed sizes
+  ln [-v ID|N] SOURCE DESTINATION  Link a regular-file version (default latest)
   rm [-rRfiv] [--all-versions] PATH...  Remove saved versions (requires write access)
   tombstone [add] [-y] [--dry-run] PATH...  Delete all versions, including in snapshots, and block imports
   tombstone list          List blocked paths from the archive root
@@ -133,6 +136,8 @@ versions FILE lists every saved version of that path, including symlinks.
 ls appends (N versions) to files and symlinks with multiple saved versions.
 If a file and directory share a name, a selects the file and a/ selects the
 directory. cd a enters the directory. ls and Tab show both a and a/.
+ln shares file data between independent paths. Give a new destination name.
+Use --version with a full ID from versions FILE or a number (1 = latest).
 rm a removes file versions; rm -r a/ removes descendants, leaving a intact.
 Directories are inferred; empty directories and directory metadata are absent.
 du counts logical file bytes, including hidden files, without deduplicating.
@@ -161,9 +166,11 @@ var shellCommandHandlers = map[string]shellCommand{
 	"pwd":       {run: (*archiveShell).pwd},
 	"ls":        {run: (*archiveShell).ls},
 	"versions":  {run: (*archiveShell).versions},
+	"file":      {run: (*archiveShell).file},
 	"cat":       {run: (*archiveShell).cat},
 	"more":      {run: (*archiveShell).more},
 	"du":        {run: (*archiveShell).du},
+	"ln":        {run: (*archiveShell).ln, requiresWrite: true},
 	"rm":        {run: (*archiveShell).rm, requiresWrite: true},
 	"tombstone": {run: (*archiveShell).tombstone, requiresWrite: true},
 }
@@ -204,10 +211,11 @@ func (s *archiveShell) execute(line string) error {
 	var args []string
 	for _, word := range words[1:] {
 		expanded := s.expand(word)
-		if name == "tombstone" && word.glob {
-			// A match such as "-y" must not bypass confirmation.
+		if word.glob && (name == "tombstone" || name == "ln") {
+			// A matched path must never supply a flag such as -y or -v2,
+			// or become a tombstone subcommand.
 			for i, match := range expanded {
-				if strings.HasPrefix(match, "-") || !strings.Contains(match, "/") {
+				if strings.HasPrefix(match, "-") || (name == "tombstone" && !strings.Contains(match, "/")) {
 					expanded[i] = "./" + match
 				}
 			}

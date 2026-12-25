@@ -5,10 +5,56 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"testing"
 
 	"josvisser.nl/erwtensoep/internal/storage"
 )
+
+type firstBlockStore struct {
+	storage.Backend
+	reads []string
+}
+
+func (s *firstBlockStore) GetBlob(key string) (io.ReadCloser, error) {
+	if strings.HasPrefix(key, "blocks/") {
+		s.reads = append(s.reads, key)
+	}
+	return s.Backend.GetBlob(key)
+}
+
+func TestReadFirstBlock(t *testing.T) {
+	// This fixture has a short, repeated, non-final block. Reading up to
+	// BlockSize from the file stream would incorrectly fetch it twice.
+	src, dst := migrationSource(t), migrationDestination(t)
+	if _, err := MigrateRepository(dst, *src.opts); err != nil {
+		t.Fatal(err)
+	}
+	for _, opts := range []Options{*src.opts, dst} {
+		store := &firstBlockStore{Backend: opts.Storage}
+		opts.Storage, opts.ReadOnly = store, true
+		idx, err := OpenIndex(&opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := idx.Lookup("a/two")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, entry := v.Latest()
+		file := entry.(*RegularFile)
+		got, err := idx.ReadFirstBlock(file)
+		if err != nil || string(got) != "ab" || len(store.reads) != 1 {
+			t.Fatalf("first block %q, reads %v, error %v", got, store.reads, err)
+		}
+		if err := store.PutBlob(store.reads[0], []byte("broken")); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := idx.ReadFirstBlock(file); err == nil || data != nil {
+			t.Fatalf("corrupt block exposed %q, error %v", data, err)
+		}
+	}
+}
 
 type trackedBackend struct {
 	storage.Backend

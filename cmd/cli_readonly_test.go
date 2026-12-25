@@ -25,6 +25,7 @@ func TestShellReadOnlyDispatch(t *testing.T) {
 	var out, warnings bytes.Buffer
 	s := newArchiveShell(sb, strings.NewReader("untouched\n"), &out, &warnings)
 	for _, command := range []string{
+		"ln file.txt copy", "ln --version 2 * copy", "ln -- --help copy",
 		"rm file.txt", "rm -i file.txt", "rm --all-versions file.txt", "rm -rf *",
 		"rm --force missing", "rm --invalid-option *", "rm -- --help",
 		"rm --help=false file.txt", "rm --help --help=false file.txt",
@@ -47,7 +48,7 @@ func TestShellReadOnlyDispatch(t *testing.T) {
 			t.Fatalf("%s: %s", command, got)
 		}
 	}
-	for _, command := range []string{"ls", "pwd", "cd /", "versions file.txt", "cat --latest file.txt", "more --latest file.txt", "du --latest -s /", "help"} {
+	for _, command := range []string{"ls", "pwd", "cd /", "versions file.txt", "file --json file.txt", "cat --latest file.txt", "more --latest file.txt", "du --latest -s /", "help"} {
 		shellOutput(t, s, &out, command)
 	}
 	for _, command := range []string{"help tombstone", "tombstone add --help"} {

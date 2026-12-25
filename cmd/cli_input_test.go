@@ -17,8 +17,13 @@ func TestShellCompletion(t *testing.T) {
 	s, _ := testArchiveShell(t)
 	for _, tc := range []struct{ input, want string }{
 		{"ca", "cat "},
+		{"fi", "file "},
+		{"file --json al", "file --json alpha.txt "},
 		{"r", "rm "},
 		{"help r", "help rm "},
+		{"help ln", "help ln "},
+		{"ln --version ", "ln --version "},
+		{"ln -v 2 al", "ln -v 2 alpha.txt "},
 		{"ver", "versions "},
 		{"help ver", "help versions "},
 		{"versions al", "versions alpha.txt "},

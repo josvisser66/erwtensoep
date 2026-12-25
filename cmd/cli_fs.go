@@ -111,6 +111,33 @@ func (s *archiveShell) resolveDirectory(name string) (*archiveNode, error) {
 	return s.resolvePath(name, true, true, nil)
 }
 
+// Resolve existing parent directories, including directory links, for a new
+// entry or tombstone. The final component is literal and may be absent.
+func (s *archiveShell) resolveEntryPath(operand string) (string, error) {
+	dir, tail := path.Split(operand)
+	if tail == "" || tail == "." || tail == ".." {
+		return "", fmt.Errorf("%q: specify a name below the archive root", operand)
+	}
+	for {
+		if dir == "" {
+			dir = "."
+		}
+		parent, err := s.resolveDirectory(dir)
+		if err == nil {
+			return strings.TrimPrefix(path.Join(parent.path, tail), "/"), nil
+		}
+		if !errors.Is(err, errArchiveNotExist) {
+			return "", err
+		}
+		// Keep a missing suffix literal, without cleaning across .. or a link.
+		prefix, base := path.Split(strings.TrimRight(dir, "/"))
+		if base == "" || base == "." || base == ".." {
+			return "", err
+		}
+		dir, tail = prefix, base+"/"+tail
+	}
+}
+
 func (s *archiveShell) absolute(name string) string {
 	if !path.IsAbs(name) {
 		name = s.cwd + "/" + name

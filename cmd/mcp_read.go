@@ -56,12 +56,26 @@ type listArchiveInput struct {
 }
 
 type archiveItem struct {
-	Path     string `json:"path"`
-	Kind     string `json:"kind"`
-	Versions int    `json:"versions,omitempty"`
-	Size     string `json:"size_bytes,omitempty"`
-	Modified string `json:"modified,omitempty"`
-	Target   string `json:"target,omitempty"`
+	Path            string `json:"path"`
+	Kind            string `json:"kind"`
+	Versions        int    `json:"versions,omitempty"`
+	LatestVersionID string `json:"latest_version_id,omitempty"`
+	Size            string `json:"size_bytes,omitempty"`
+	Modified        string `json:"modified,omitempty"`
+	Target          string `json:"target,omitempty"`
+}
+
+func describeArchiveItem(name string, versions fs.Versions) archiveItem {
+	id, latest := versions.Latest()
+	stats := latest.GetFileStats()
+	item := archiveItem{
+		Path: name, Kind: "file", Versions: len(versions), LatestVersionID: id,
+		Size: stats.Size, Modified: stats.MTime.Format(time.RFC3339Nano),
+	}
+	if link, ok := latest.(*fs.Symlink); ok {
+		item.Kind, item.Target = "symlink", link.Target
+	}
+	return item
 }
 
 func (a *archiveTools) listArchive(ctx context.Context, in listArchiveInput) (archivePage[archiveItem], error) {
@@ -93,13 +107,7 @@ func (a *archiveTools) listArchive(ctx context.Context, in listArchiveInput) (ar
 			items[dir+"/"] = archiveItem{Path: dir, Kind: "directory"}
 			return nil
 		}
-		_, latest := versions.Latest()
-		stats := latest.GetFileStats()
-		item := archiveItem{Path: name, Kind: "file", Versions: len(versions), Size: stats.Size, Modified: stats.MTime.Format(time.RFC3339Nano)}
-		if link, ok := latest.(*fs.Symlink); ok {
-			item.Kind, item.Target = "symlink", link.Target
-		}
-		items[name] = item
+		items[name] = describeArchiveItem(name, versions)
 		return nil
 	})
 	if err != nil {

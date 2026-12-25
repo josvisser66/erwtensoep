@@ -83,9 +83,11 @@ type config struct {
 	MergeRepo       *config `json:"merge_repo"`
 	Migrate         *config `json:"migrate"`
 	Ls              *config `json:"ls"`
+	File            *config `json:"file"`
 	Cli             *config `json:"cli"`
 	MC              *config `json:"mc"`
 	MCP             *config `json:"mcp"`
+	Ln              *config `json:"ln"`
 	Rm              *config `json:"rm"`
 	Restore         *config `json:"restore"`
 	Verify          *config `json:"verify"`
@@ -175,7 +177,7 @@ func (cfg *config) sections() map[string]*config {
 		"init": cfg.Init, "snapshot": cfg.Snapshot, "passwd": cfg.Passwd, "gc": cfg.Gc, "prune": cfg.Prune, "heal": cfg.Heal, "replicate": cfg.Replicate, "diff": cfg.Diff, "history": cfg.History, "export": cfg.Export, "mount": cfg.Mount,
 		"tombstone": cfg.Tombstone,
 		"merge":     cfg.Merge, "merge_repo": cfg.MergeRepo, "migrate": cfg.Migrate, "ls": cfg.Ls, "cli": cfg.Cli, "mc": cfg.MC, "mcp": cfg.MCP,
-		"rm": cfg.Rm, "restore": cfg.Restore, "verify": cfg.Verify,
+		"file": cfg.File, "ln": cfg.Ln, "rm": cfg.Rm, "restore": cfg.Restore, "verify": cfg.Verify,
 		"compare": cfg.Compare, "fsck": cfg.Fsck, "stats": cfg.Stats,
 		"rebuild": cfg.Rebuild, "recover": cfg.Recover, "hello": cfg.Hello, "recipe": cfg.Recipe,
 	}

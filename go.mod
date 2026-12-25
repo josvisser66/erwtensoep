@@ -9,6 +9,7 @@ require (
 	github.com/dustin/go-humanize v1.0.1
 	github.com/gdamore/tcell/v2 v2.9.0
 	github.com/hanwen/go-fuse/v2 v2.8.0
+	github.com/jotadrilo/exif v0.1.0
 	github.com/modelcontextprotocol/go-sdk v1.3.1
 	github.com/rivo/tview v0.42.0
 	github.com/spf13/cobra v1.8.1

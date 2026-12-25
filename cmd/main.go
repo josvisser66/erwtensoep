@@ -89,7 +89,7 @@ func init() {
 	addBackendFlag(rootCmd)
 	rootCmd.PersistentFlags().Int64Var(&options.CacheBytes, "index-cache-bytes", 32<<20, "Bound compressed index cache per operation in bytes (-1 disables)")
 	rootCmd.PersistentFlags().StringVar(&passwordFile, "password-file", "", "Read the repository password from a file instead of a terminal")
-	rootCmd.PersistentFlags().StringVar(&options.Snapshot, "snapshot", "", "Open a named snapshot read-only (ls, restore, stats, verify, cli, mc, diff, export, mount)")
+	rootCmd.PersistentFlags().StringVar(&options.Snapshot, "snapshot", "", "Open a named snapshot read-only (ls, file, restore, stats, verify, cli, mc, diff, export, mount)")
 }
 
 func configureRepository(cmd *cobra.Command) error {

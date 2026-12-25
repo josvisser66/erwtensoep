@@ -11,6 +11,27 @@ import (
 	"josvisser.nl/erwtensoep/internal/fs"
 )
 
+type linkFileInput struct {
+	archiveInput
+	Source      string `json:"source" jsonschema:"Literal archive-relative path of an existing file."`
+	Destination string `json:"destination" jsonschema:"New archive-relative path including the filename."`
+	Version     string `json:"version,omitempty" jsonschema:"Full live version ID or newest-first number as a string (1 = latest). Defaults to latest."`
+}
+
+func (a *archiveTools) linkFile(ctx context.Context, in linkFileInput) (archiveItem, error) {
+	sb, err := a.writable(ctx, in.Archive)
+	if err != nil {
+		return archiveItem{}, err
+	}
+	if in.Version == "" {
+		in.Version = "latest"
+	}
+	if err := linkArchiveVersion(sb, in.Source, in.Destination, in.Version); err != nil {
+		return archiveItem{}, err
+	}
+	return describeArchiveItem(in.Destination, sb.Entries[in.Destination]), nil
+}
+
 type previewInput struct {
 	archiveInput
 	Moves          []fs.PathMove `json:"moves" jsonschema:"Literal archive paths. Destination includes the new name. Set directory on each directory move."`

@@ -1,12 +1,12 @@
 {
   "name": "erwtensoep",
-  "version": "0.1.0",
-  "description": "Browse and reorganize erwtensoep archives with previewed batch moves and named snapshots.",
+  "version": "0.2.0",
+  "description": "Organize erwtensoep archives with hard links, previewed batch moves and named snapshots.",
   "license": "Apache-2.0",
   "interface": {
     "displayName": "Erwtensoep",
     "shortDescription": "Organize backup archives",
-    "longDescription": "Explore archive paths, preview and apply renames or folder moves, and compare the live tree with saved snapshots. Runs locally using erwtensoep.",
+    "longDescription": "Group files with archive hard links while keeping the originals, preview and apply moves or renames, and compare the live tree with saved snapshots. Runs locally using erwtensoep.",
     "category": "Productivity",
     "capabilities": [
       "Read",

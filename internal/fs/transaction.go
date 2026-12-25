@@ -139,12 +139,18 @@ func (tx *transaction) reset() error {
 // Merges add versions and immutable objects. Detach these maps at the start
 // and after each committed checkpoint so later failures cannot alter it.
 func (tx *transaction) detach() {
+	tx.detachEntries()
+	sb := tx.work
+	sb.Blocks = maps.Clone(sb.Blocks)
+	sb.Blobs = maps.Clone(sb.Blobs)
+}
+
+// An entry-only addition can keep sharing both content maps.
+func (tx *transaction) detachEntries() {
 	sb := tx.work
 	sb.Entries = maps.Clone(sb.Entries)
 	// Individual version maps are cloned on their first modification.
 	tx.copiedVersions = make(map[string]bool)
-	sb.Blocks = maps.Clone(sb.Blocks)
-	sb.Blobs = maps.Clone(sb.Blobs)
 }
 
 type indexState struct {

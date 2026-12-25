@@ -43,11 +43,13 @@ codex plugin add erwtensoep@erwtensoep-local
 ```
 
 In a new Codex conversation, try “Use Erwtensoep to preview organizing the
-loose files in `@work` into folders by year. Show me the moves first.”
+loose files in `@work` into folders by year. Show me the proposed links.”
 Replace `@work` with a configured repository name or an absolute archive path.
 
-The plugin moves all saved versions together. On version 1 it saves the
-original layout as a named snapshot in the same transaction. See the
+The skill prefers archive hard links. Each new path shares the data of one
+file version (latest by default) and leaves the original path and history
+intact. Ask for a move or rename to relocate all versions together.
+On version 1 a move saves the original layout as a named snapshot. See the
 [MCP and snapshot guide](docs/user-manual.md#mcp) for access controls,
 encrypted archives and examples.
 
@@ -74,6 +76,7 @@ below assume `erwtensoep` is on your `PATH`. From the source tree, use
 | [`merge SOURCE...`](docs/user-manual.md#merge-source) | Import directories or the contents of `.tar`, `.tar.gz` and `.tgz` files. |
 | [`ls [PATTERN...]`](docs/user-manual.md#ls-pattern) | List matching archive paths, sizes, timestamps and version counts. |
 | [`history PATH`](docs/user-manual.md#history-path) | Show all saved versions of one path and which snapshots retain them. |
+| [`ln SOURCE DESTINATION`](docs/user-manual.md#ln-source-destination) | Give a file version another path without copying data. Defaults to the latest version. |
 | [`restore -o DIRECTORY PATTERN...`](docs/user-manual.md#restore--o-directory-pattern) | Restore selected files and symlinks. Use `--latest` to skip version prompts. |
 | [`export -o FILE [PATTERN...]`](docs/user-manual.md#export--o-file-pattern) | Write the latest selected files to an unencrypted tar or gzip tar. Use `-o -` for stdout. |
 | [`rm PATTERN...`](docs/user-manual.md#rm-pattern) | Select saved versions for removal and confirm before deleting. |
@@ -82,7 +85,8 @@ below assume `erwtensoep` is on your `PATH`. From the source tree, use
 
 | Command | Purpose |
 | --- | --- |
-| [`cli`](docs/user-manual.md#cli) | Open the [interactive shell](#browsing-an-archive) to browse, read files, remove versions or place tombstones. |
+| [`file PATH`](docs/user-manual.md#file-path) | Inspect media metadata in the first block of the latest file version. Use `--json` for scripts. |
+| [`cli`](docs/user-manual.md#cli) | Open the [interactive shell](#browsing-an-archive) to browse, read files, link or remove versions, or place tombstones. |
 | [`mc`](docs/user-manual.md#mc) | Browse two panels, inspect entries, view text, move paths, delete files or place tombstones. |
 | [`mcp`](docs/user-manual.md#mcp) | Serve local Codex tools to inspect archives, preview and apply moves, and manage snapshots. |
 | [`mount DIRECTORY`](docs/user-manual.md#mount-directory) | Mount a read-only view in an empty directory using FUSE or macFUSE. |
@@ -156,6 +160,37 @@ all writers to keep markers intact.
 | [`completion SHELL`](docs/user-manual.md#completion-shell) | Generate a completion script with `completion bash`, `completion zsh`, `completion fish` or `completion powershell`. |
 | [`hello`](docs/user-manual.md#hello) | Print a greeting to check the executable. |
 | [`recipe`](docs/user-manual.md#recipe) | Print a Dutch pea soup recipe. |
+
+## Inspect archived media
+
+[`file`](docs/user-manual.md#file-path) reads the first data block of an
+archived file without restoring it. Both index formats support this command.
+
+```sh
+erwtensoep -a @work file photos/DSC_0001.NEF
+erwtensoep -a @work file --json videos/trip.mp4
+```
+
+You can inspect photo dimensions and EXIF fields, MP3 tags, and MP4 movie
+and track details. The first block holds at most 1 MiB. Later metadata,
+such as a movie header at the end of a video, stays unread. JSON reports
+`partial: true` whenever more file data exists.
+
+## Give a saved version another path
+
+Use [`ln`](docs/user-manual.md#ln-source-destination) in a writable version 0
+or version 1 repository. The first example links the latest version. The second
+links the previous one.
+
+```sh
+erwtensoep -a @work ln notes.txt saved/current.txt
+erwtensoep -a @work ln --version 2 notes.txt saved/previous.txt
+```
+
+For a specific version, pass a full `current` or `saved` entry ID from
+`erwtensoep -a @work history notes.txt` to `--version`. The destination must
+be a new file path. Both entries share the same blob and blocks. Later
+changes or removal at one path leave the other intact.
 
 ## Backup and restore safety
 
@@ -338,10 +373,10 @@ once into a private temporary file. ZIP reads individual members on demand.
 A `tar:///` URL or `--storage-backend tar` selects tar storage for
 any filename. Use `--tar-prefix` to specify the enclosing directory.
 
-On any read-only destination, `init`, `merge`, `merge_repo`, `migrate`, `rm`, `rebuild`,
+On any read-only destination, `init`, `merge`, `merge_repo`, `migrate`, `ln`, `rm`, `rebuild`,
 `passwd`, `prune`, `gc`, `heal`, `replicate`, mutating `recover` operations,
 `snapshot create`, `snapshot delete`, `tombstone add`, `tombstone remove` and `fsck -y` fail before
-opening the repository or prompting. The shell blocks `rm` and tombstone
+opening the repository or prompting. The shell blocks `ln`, `rm` and tombstone
 placement. The file manager blocks Move, Tombstone and Delete. `fsck`
 automatically checks without offering repairs; restore still writes its output
 to the requested destination. The storage API independently rejects writes,
@@ -761,6 +796,8 @@ erwtensoep:/ exit
 | `pwd` | `-L` prints the logical path (default); `-P` prints the resolved path. |
 | `ls [PATH...]` | `--latest` skips version selection for file operands; `-a` includes hidden entries and `.`/`..`; `-A` includes only hidden entries; `-l` shows metadata; `-h` formats sizes; `-R` recurses; `-d` lists directories themselves; `-F` marks entry types; `-t` sorts newest first; `-S` sorts largest first; `-r` reverses sorting; `-1` lists one entry per line (default). |
 | `versions FILE` | List all saved versions, newest modification time first, with entry ID, time, size, permissions, and path (including symlink targets). `-h` formats sizes; `-r` shows oldest first. |
+| `file PATH` | Inspect media metadata in the first block. `--json` prints one JSON object. |
+| `ln SOURCE DESTINATION` | Link the latest regular-file version to a new path. Use `-v` or `--version` with a full ID or a number counting from 1, newest first. |
 | `cat FILE...` | `--latest` reads the newest versions without asking; `-n` numbers lines; `-b` numbers nonempty lines; `-s` squeezes repeated empty lines; `-E` marks line endings; `-T` shows tabs. |
 | `more FILE...` | `--latest` reads the newest versions without asking; `-n N` or `-N` sets page length; `+N` starts at line N; `-s` squeezes repeated empty lines. Space advances a page, Enter advances a line, and `q` stops. Input or output redirected away from a terminal disables paging. |
 | `du [PATH...]` | `--latest` counts the newest versions without asking; `-s` summarizes; `-a` includes individual files; `-h` formats sizes; `-b` uses bytes; `-k` uses KiB (default); `-m` uses MiB; `-c` prints a grand total; `-d N` / `--max-depth N` limits displayed depth. |

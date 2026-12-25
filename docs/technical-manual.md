@@ -16,6 +16,7 @@ For command syntax and everyday workflows, use the user manual.
 - [Repository transactions and recovery](#repository-transactions-and-recovery)
 - [Merge pipeline](#merge-pipeline)
 - [Reading, browsing, and restoring](#reading-browsing-and-restoring)
+- [Linking a file version](#linking-a-file-version)
 - [Removal and reference tracking](#removal-and-reference-tracking)
 - [Statistics](#statistics)
 - [Verification, fsck, and rebuild](#verification-fsck-and-rebuild)
@@ -58,6 +59,8 @@ erwtensoep/
 | [`internal/fs/superblock.go`](../internal/fs/superblock.go), `options.go`, `storage.go` | Index lifecycle, serialization, options, default backend. |
 | `internal/fs/block.go`, `blob.go`, `regularfile.go`, `symlink.go`, `filestats.go` | Object types, IDs, source metadata, file ingestion. |
 | `internal/fs/merge.go`, `read.go`, `restore.go`, `remove.go`, `stats.go` | Archive operations. |
+| [`cmd/ln.go`](../cmd/ln.go), [`internal/fs/link.go`](../internal/fs/link.go) | Version selection and creation of a second path for existing file data. |
+| [`cmd/file.go`](../cmd/file.go), [`internal/media`](../internal/media) | Read-only inspection of the first data block and text or JSON media reports. |
 | `internal/fs/merge_tar.go`, `merge_tar_single.go` | Tar/gzip validation, exclusion discovery, metadata conversion, hard-link resolution and both import modes. |
 | `internal/fs/merge_stage.go` | Object reuse and rollback for single-pass tar imports and repository merges. |
 | `cmd/merge_repo.go`, `internal/fs/merge_repo.go`, `internal/storage/transfer.go` | Repository version union, block reuse, hard links, server-side copies and fallback transfers. |
@@ -217,7 +220,8 @@ prefixes, which is why empty source directories cannot be reconstructed.
 It exposes metadata and path accessors plus private marker and hash methods.
 Each path maps to a `Versions` collection keyed by entry ID. Its values are
 typed as `Entry`. Browsing and restoration both use `Versions.Latest`, which
-orders versions by timestamp, then revision, then entry ID.
+orders versions by timestamp, then the index-only `Current` preference,
+then revision, then entry ID.
 
 ### Superblock
 
@@ -269,8 +273,8 @@ A segment contains a gzip-compressed JSON object using the same record
 schemas and sorted keys as the inline index. An empty repository has
 `"segments":{}`. Invalid slots, duplicate slots and mixed layouts are errors.
 
-[`fs.Index`](../internal/fs/index.go) provides `Lookup`, `List`, `GetBlob`
-and `GetBlock`. The version 0 implementation uses validated in-memory maps.
+[`fs.Index`](../internal/fs/index.go) provides `Lookup`, `List`, `GetBlob`,
+`GetBlock` and `ReadFirstBlock`. The version 0 implementation uses validated in-memory maps.
 The version 1 implementation opens the manifest and, when present, the
 snapshot catalog. `Snapshots` lists that catalog. An exact lookup
 fetches at most one segment. A trailing-slash prefix can use an optional `directories` map in the live
@@ -279,7 +283,7 @@ descendants. The writer omits the map above 16,384 directories. Readers
 scan all entry partitions when hints are absent, including historical
 manifests. A scoped LRU holds compressed segment bytes. The default budget
 is 32 MiB and `--index-cache-bytes -1` disables caching. Each verification
-starts with a fresh view. Snapshot traversal skips duplicate segment maps. The `ls` command uses this interface.
+starts with a fresh view. Snapshot traversal skips duplicate segment maps. The `ls` and `file` commands use this interface.
 Point queries validate the requested records and the containing segment.
 Writers, interactive browsers, restore and full checks still materialize
 the complete typed index and validate cross-references. Ordinary version 1
@@ -1041,16 +1045,35 @@ loading a whole archived file in memory. Version 0 checks the gzip
 stream on full consumption. Version 1 verifies each complete block against
 its SHA-256 ID and indexed size before returning any of its contents.
 
+[`file PATH`](../cmd/file.go) looks up the exact path in a read-only
+`fs.Index` and selects `Versions.Latest`. The shell uses its existing
+`Superblock`. [`ReadFirstBlock`](../internal/fs/read.go) checks the file,
+blob and first block sizes. It calls `copyCheckedBlock` on just the first
+block ID, even if that block is short or repeated. This verifies the gzip
+stream and content ID in both formats. Empty files require no data read.
+Version 1 fetches only the relevant entry, blob and block partitions.
+
+The [media decoders](../internal/media) receive the uncompressed bytes,
+archive path and logical size. They have no storage access. Signature
+detection distinguishes image and audio headers and ISO media containers.
+A `.nef` suffix identifies Nikon files within the TIFF family. Image
+inspection uses Go's `image.DecodeConfig` and
+[`jotadrilo/exif`](https://github.com/jotadrilo/exif) for standard EXIF and GPS
+fields. ID3 frame lengths and MP4 box sizes are checked against the available
+slice. Complete child boxes can still be decoded when the enclosing movie
+extends beyond the block. Both output modes use the same report. The text
+formatter escapes control characters and sorts fields by key.
+
 The CLI and `mc` share a sorted slice of archive path strings. Exact file
-lookup selects the latest version by modification time, revision and entry
-ID. Directory lookup uses binary search for a slash-delimited prefix.
+lookup selects the latest version using `Versions.Latest`.
+Directory lookup uses binary search for a slash-delimited prefix.
 Listing creates immediate children on demand and skips deeper subtrees by
 searching for the end of each prefix. Each `mc` pane holds its current rows.
 Bare lookup keys prefer file entries; slash-suffixed keys select directories,
 and bare directory aliases exist where there is no file. Each parent has both
 children when a collision exists. Traversal and directory-only operations use
 the directory node; final bare file operands use the entry node. Top-level listing and
-restore use the same time/revision/ID ordering, including zero and negative timestamps.
+restore use the same ordering, including zero and negative timestamps.
 Both top-level and interactive `ls` append `(N versions)` when a displayed
 entry's path has multiple saved versions. Interactive listings use the exact
 entry path to count versions, including a symlink's own history, and omit the
@@ -1084,8 +1107,8 @@ Archive-wide statistics and integrity operations always include all versions.
 
 [`versions FILE`](../cmd/cli_versions.go) resolves the operand against the
 current archive directory, then reads all entries for that exact path from
-`Superblock.Entries`. It sorts a separate slice by modification time and entry
-ID, both descending, without modifying the index. `-r` reverses this order;
+`Superblock.Entries`. It sorts a separate slice using `CompareVersions`,
+newest first, without modifying the index. `-r` reverses this order;
 `-h` formats logical sizes. The table includes IDs, RFC3339 timestamps with
 nanosecond precision when present, sizes, modes, paths, and symlink targets.
 Final symlinks retain their own histories. Bare names expose saved file entries
@@ -1145,6 +1168,27 @@ created under temporary names with their literal targets.
 Failures remove the temporary name. Each publication is independent.
 Ownership, ACLs, extended attributes and original directory metadata are
 outside the restore format.
+
+## Linking a file version
+
+The [top-level and interactive `ln` commands](../cmd/ln.go) share one
+selector. A full entry ID takes precedence over a numeric position, including
+when the ID contains only digits. Positions use the same newest-first order
+as `versions FILE`. Only the live source path's version map participates.
+
+[`Superblock.LinkVersion`](../internal/fs/link.go) applies the path and
+tombstone checks for a single-file move with inferred parents. An empty ID
+selects `Versions.Latest`. The method copies one `RegularFile`, replaces its
+path, clears the source's `Current` preference and computes the destination
+entry ID. The file stats, revision and `BlobID` stay unchanged.
+
+The writer validates or stages the entry descriptor under the transaction
+lock. An identical descriptor retained by a snapshot can be reused. The
+transaction detaches the entries map and adds the destination without
+retiring the source or accessing stored blob and block objects. Version 0
+publishes the inline index. Version 1 updates the destination entry partition
+and manifest, reusing the other partitions. Both use ordinary reference
+tracking for subsequent removal.
 
 ## Removal and reference tracking
 
@@ -1395,8 +1439,9 @@ recovery and storage layout repairs.
   captured from a filesystem snapshot. Preserved modification times can
   defeat the optional metadata-only modes.
 - A snapshot captures all per-path versions in a generation. “Latest” follows
-  file modification time within the selected view. The command's numbered chooser supports older versions;
-  there is no date or version-ID command-line flag.
+  file modification time within the selected view. The `restore` command
+  offers a numbered chooser for older versions. The `ln` command also
+  accepts a full live version ID.
 - Directory metadata, empty directories, hard-link relationships, ACLs, and
   extended attributes are not represented. Owner/group names are recorded but
   restore does not apply ownership.
@@ -1481,6 +1526,8 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | `cmd/backup_safety_test.go`, `internal/fs/restore_atomic_test.go`, `internal/fs/versions_test.go` | Partial backup exit codes, atomic publication, overwrite policies, failed reads, symlink containment, same-second and preserved-time changes, revision persistence and hard links. |
 | `internal/fs/restore_collision_test.go`, `cmd/restore_collision_test.go` | Exact file versus directory restore, nested collisions, symlink ancestors, and rejection before prompts or output mutation. |
 | `cmd/version_selection_test.go` | Selected-version reads, size totals, restoration/listing, symlinks, skipped paths, cancellation, input/output errors, latest flags, and pager input boundaries. |
+| `cmd/ln_test.go`, `internal/fs/link_test.go` | Links in both formats, live version selection, independent histories, shared data, rollback and snapshot retention. |
+| `cmd/file_test.go`, `internal/fs/read_test.go`, `internal/media/media_test.go` | First-block read counts, corruption, metadata decoding, truncated input, text and JSON, snapshots and shell paths. |
 | `cmd/lifecycle_test.go`, `internal/fs/lifecycle_test.go` | Repository lifecycle model, stopped writer, encrypted repair, legacy fixtures, packed archives, retention, logical export and FUSE node reads. |
 | `internal/storage/capabilities_test.go` | Scoped S3 batch requests and per-object failures. |
 | `cmd/integration_test.go` | Actual executable behavior and persistence across invocations. |

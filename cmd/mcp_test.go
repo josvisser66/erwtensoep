@@ -67,7 +67,7 @@ func TestArchiveMCP(t *testing.T) {
 	session := start()
 	defer session.Close()
 	tools, err := session.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 8 {
+	if err != nil || len(tools.Tools) != 9 {
 		t.Fatalf("discovery: %v %v", tools, err)
 	}
 	type args = map[string]any
@@ -145,11 +145,35 @@ func TestArchiveMCP(t *testing.T) {
 	if out := call("list_snapshots", args{}, ""); out["total"] != 1.0 || out["entries"].([]any)[0].(args)["name"] != "original" {
 		t.Fatal(out)
 	}
+
+	source := "2026/team/a*.txt"
+	rows := call("list_archive", args{"directory": "2026/team", "offset": 1}, "")
+	version := rows["entries"].([]any)[0].(args)["latest_version_id"]
+	if version == nil || version == "" {
+		t.Fatal(rows)
+	}
+	link := args{"source": source, "destination": "Work/a*.txt", "version": version}
+	call("link_file", args{"archive": "@protected", "source": source, "destination": "new"}, "read-only")
+	call("link_file", args{"source": "2026/link", "destination": "new"}, "regular file")
+	call("link_file", args{"source": source, "destination": "new", "version": "2"}, "out of range")
+	if out := call("link_file", link, ""); out["path"] != link["destination"] || out["versions"] != 1.0 || out["latest_version_id"] == version {
+		t.Fatal(out)
+	}
+	call("link_file", link, "conflicts")
+	for _, path := range []string{source, "Work/a*.txt"} {
+		if out := call("read_text", args{"path": path}, ""); out["text"] != "example" {
+			t.Fatal(out)
+		}
+	}
+	if out := call("list_snapshots", args{}, ""); out["total"] != 1.0 {
+		t.Fatal(out)
+	}
 	session = start("-a", "@work", "--read-only")
 	defer session.Close()
 	call("list_archive", args{"recursive": true, "snapshot": "original"}, "")
 	call("list_archive", args{"archive": root}, "restricted")
 	call("create_snapshot", args{"name": "bad"}, "read-only")
+	call("link_file", link, "read-only")
 
 	// Encrypted repositories use a pinned password file, never protocol input.
 	password := filepath.Join(home, "password")
@@ -176,6 +200,9 @@ func TestArchiveMCP(t *testing.T) {
 func TestArchiveMCPLegacy(t *testing.T) {
 	ctx := context.Background()
 	a := archiveTools{base: fs.Options{ArchiveDir: repositoryTestFixture(t), Mode: fs.OpenExisting}}
+	if out, err := a.linkFile(ctx, linkFileInput{Source: "file.txt", Destination: "linked/file.txt"}); err != nil || out.Kind != "file" || out.Versions != 1 {
+		t.Fatalf("legacy link: %+v %v", out, err)
+	}
 	in := previewInput{Moves: []fs.PathMove{{Source: "file.txt", Destination: "new/name.txt"}}}
 	in.BeforeSnapshot = "before"
 	if _, err := a.previewMoves(ctx, in); err == nil || !strings.Contains(err.Error(), "version 1") {
@@ -191,5 +218,8 @@ func TestArchiveMCPLegacy(t *testing.T) {
 	}
 	if out, err := a.readText(ctx, textInput{Path: "new/name.txt"}); err != nil || out.Text != "hello from repository" {
 		t.Fatalf("legacy text: %+v %v", out, err)
+	}
+	if out, err := a.readText(ctx, textInput{Path: "linked/file.txt"}); err != nil || out.Text != "hello from repository" {
+		t.Fatalf("legacy linked text: %+v %v", out, err)
 	}
 }

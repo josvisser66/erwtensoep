@@ -57,7 +57,7 @@ erwtensoep [GLOBAL OPTIONS] SUBCOMMAND [OPTIONS] [ARGUMENTS...]
 | `--read-only` | Treat any repository as read-only. Write commands fail before repository access; interactive removal and repairs are also denied. Packed repositories are always read-only. |
 | `--index-cache-bytes N` | Compressed segment cache per query or snapshot walk. Default 32 MiB, `0` uses the default and `-1` disables caching. |
 | `--password-file FILE` | Read the repository password from this file when needed. See [repository encryption](#encrypt-a-repository). |
-| `--snapshot NAME` | Read a [saved version 1 generation](#snapshot-commands) with `ls`, `stats`, `restore`, `verify`, `cli`, `mc`, `diff`, `export` or `mount`. |
+| `--snapshot NAME` | Read a [saved version 1 generation](#snapshot-commands) with `ls`, `file`, `stats`, `restore`, `verify`, `cli`, `mc`, `diff`, `export` or `mount`. |
 | `-q`, `--quiet` | Suppress progress and timings. Keep results, warnings and errors. |
 | `--progress MODE` | Choose `auto` (default), `quiet` or `json`. See [progress and cancellation](#progress-and-cancellation). |
 | `--tar-prefix PREFIX` | Enclosing directory inside a tar, gzip tar or ZIP repository. By default the first member determines the prefix. Use `.` to disable prefix removal. |
@@ -185,11 +185,14 @@ Directory browsing shows the version with the greatest saved modification
 time, not the time of the merge. `cat`, `more`, `du`, `restore`, and `ls` with
 explicit file operands offer a numbered list when a file has multiple versions.
 Choose one number, Enter to skip the file, or `q` to cancel the command. Versions
-are sorted newest first. Ties use the highest saved revision, then the highest
+are sorted newest first. For equal modification times, a version marked
+current takes priority, followed by the highest revision and then the highest
 version ID.
 Use `--latest` on these commands to use the newest versions without prompting.
 Single-version files need no selection. Choices last only for that command;
 `versions FILE` displays all saved metadata without making a choice.
+[`ln`](#ln-source-destination) links the latest version without prompting.
+Use `--version` to select a different version by ID or number.
 
 All choices are collected before printing file contents or restoring files.
 Cancellation or EOF without an answer abandons the whole operation. Invalid
@@ -806,11 +809,11 @@ erwtensoep --read-only -a /path/to/archive fsck
 ```
 
 `init`, `merge` (including `--dry-run`), `merge_repo`, `migrate`, `replicate`,
-`heal`, `passwd`, `gc`, `prune`, top-level `rm`, `rebuild`, mutating `recover`
+`heal`, `passwd`, `gc`, `prune`, `ln`, top-level `rm`, `rebuild`, mutating `recover`
 operations, `snapshot create`, `snapshot delete`, `tombstone add`,
 `tombstone remove` and `fsck -y` fail
 before opening or indexing the repository, accessing S3, or prompting to create
-storage. The interactive shell blocks `rm` and tombstone placement before
+storage. The interactive shell blocks `ln`, `rm` and tombstone placement before
 expanding patterns or prompting. `tombstone list`, command help, navigation
 and read commands remain available. In `mc`, the footer shows **READ ONLY**
 and the browser blocks Move, Tombstone and Delete.
@@ -1161,8 +1164,8 @@ the repository is an example. After editing your home configuration, run
 Explicit command-line flags override configuration. A command's section
 overrides top-level configuration; top-level values override built-in defaults.
 Flag settings apply where the command has a corresponding flag. Recognized
-command sections include `init`, `merge`, `merge_repo`, `migrate`, `ls`, `cli`,
-`mc`, `mcp`, `rm`, `restore`, `verify`, `compare`, `fsck`, `stats`, `rebuild`, `recover`,
+command sections include `init`, `merge`, `merge_repo`, `migrate`, `ls`, `file`, `cli`,
+`mc`, `mcp`, `ln`, `rm`, `restore`, `verify`, `compare`, `fsck`, `stats`, `rebuild`, `recover`,
 `snapshot`, `tombstone`, `passwd`, `prune`, `gc`, `replicate`, `heal`, `diff`, `history`,
 `export`, `mount`, `hello` and `recipe`.
 
@@ -1175,8 +1178,10 @@ The other settings are `archive-dir`, `storage-backend`, `read-only`, `tar-prefi
 integer byte counts. Repository addresses use the same name, URL and bare-path rules
 as `-a`. Paths in JSON are literal. Only `access-key` and `secret-key` in the
 [S3 bucket settings](#configure-s3-by-bucket) support
-leading `$` environment references. The `merge --single_pass` flag and fsck's
-`yes`, `no`, and `verbose` flags are command-line only. History has its own file.
+leading `$` environment references. The `ln` section accepts shared repository
+settings. Choose the version for each invocation with `--version`. The
+`merge --single_pass` flag and fsck's `yes`, `no`, and `verbose` flags are
+command-line only. History has its own file.
 
 ### Parallel block processing
 
@@ -1209,8 +1214,8 @@ the destination and `SOURCE` is the repository to read.
 
 | Task | Commands |
 | --- | --- |
-| Back up and restore | [`init`](#init) · [`merge SOURCE...`](#merge-source) · [`ls [PATTERN...]`](#ls-pattern) · [`history PATH`](#history-path) · [`restore -o DIRECTORY PATTERN...`](#restore--o-directory-pattern) · [`export -o FILE [PATTERN...]`](#export--o-file-pattern) · [`rm PATTERN...`](#rm-pattern) |
-| Browse and compare | [`cli`](#cli) · [`mc`](#mc) · [`mcp`](#mcp) · [`mount DIRECTORY`](#mount-directory) · [`stats`](#stats) · [`diff [RIGHT]`](#diff-right) · [`compare [LEFT] RIGHT`](#compare-left-right) |
+| Back up and restore | [`init`](#init) · [`merge SOURCE...`](#merge-source) · [`ls [PATTERN...]`](#ls-pattern) · [`history PATH`](#history-path) · [`ln SOURCE DESTINATION`](#ln-source-destination) · [`restore -o DIRECTORY PATTERN...`](#restore--o-directory-pattern) · [`export -o FILE [PATTERN...]`](#export--o-file-pattern) · [`rm PATTERN...`](#rm-pattern) |
+| Browse and compare | [`file PATH`](#file-path) · [`cli`](#cli) · [`mc`](#mc) · [`mcp`](#mcp) · [`mount DIRECTORY`](#mount-directory) · [`stats`](#stats) · [`diff [RIGHT]`](#diff-right) · [`compare [LEFT] RIGHT`](#compare-left-right) |
 | Manage snapshots and storage | [`snapshot`](#snapshot-commands) · [`snapshot create NAME`](#snapshot-create-name) · [`snapshot list`](#snapshot-list) · [`snapshot delete NAME`](#snapshot-delete-name) · [`prune`](#prune) · [`gc`](#gc) · [`passwd`](#passwd) |
 | [Block paths](#tombstone-commands) | [`tombstone add PATH...`](#tombstone-add-path) · [`tombstone list`](#tombstone-list) · [`tombstone export [DIRECTORY]`](#tombstone-export-directory) · [`tombstone remove PATH...`](#tombstone-remove-path) |
 | Copy, check and repair | [`merge_repo SOURCE`](#merge_repo-source) · [`replicate SOURCE`](#replicate-source) · [`migrate SOURCE`](#migrate-source) · [`verify`](#verify) · [`fsck`](#fsck) · [`heal SOURCE`](#heal-source) · [`recover`](#recover) · [`rebuild`](#rebuild) |
@@ -1444,6 +1449,39 @@ For a single view, use [`versions FILE`](#versions-file) inside `cli`.
 Reimporting an earlier payload with the same timestamp can make that version
 current again without creating a duplicate.
 
+#### `ln SOURCE DESTINATION`
+
+Give one regular-file version a second path in the same writable archive.
+Both index formats support this. With no selector, `ln` uses the same
+version as `restore --latest` and never asks you to choose.
+
+```sh
+erwtensoep -a @work history projects/notes.txt
+erwtensoep -a @work ln projects/notes.txt saved/current.txt
+erwtensoep -a @work ln --version 2 projects/notes.txt saved/previous.txt
+```
+
+| Selector | Version linked |
+| --- | --- |
+| Omitted or `--version latest` | The current live version. |
+| `-v N` or `--version N` | Position among live versions, newest first. `1` selects the latest and `2` selects the previous version. |
+| `-v ID` or `--version ID` | The full entry ID in the first column of [`history SOURCE`](#history-path) for a row marked `current` or `saved`. |
+
+Numbers can change when you add or remove versions. Use the full ID in
+scripts. Rows marked `snapshot only` are excluded from numbering and cannot
+be linked.
+
+Supply two literal paths relative to the archive root. Include the new file
+name even when the parent directory already exists. Missing directories are
+inferred. The selected source version must be a regular file. The command
+rejects existing destinations, including inferred directories, paths under a
+file or symlink, and paths blocked by [tombstones](#tombstone-commands).
+
+The new path starts with one version and keeps the selected file's metadata,
+blob and blocks. The paths have independent histories. You can remove the
+original and still restore the linked version. Restoring both paths creates
+two separate files.
+
 #### `diff [RIGHT]`
 
 Compare the latest visible version of each path. Output identifies added
@@ -1534,7 +1572,7 @@ erwtensoep -a @backup --snapshot friday verify
 erwtensoep -a @backup --snapshot friday restore --latest -o /tmp/recovered '*'
 ```
 
-`--snapshot NAME` selects a read-only view for `ls`, `restore`, `stats`,
+`--snapshot NAME` selects a read-only view for `ls`, `file`, `restore`, `stats`,
 `verify`, `cli`, `mc`, `diff`, `export` and `mount`. The shell and file
 manager block edits. `--latest` selects the newest version **within that view**.
 
@@ -1839,13 +1877,52 @@ and its descendants. `documents/` selects only the descendants. A glob
 matches the full path and `*` does not cross `/`. For directory-style
 listings with `-l`, `-R` or `-a`, use [`ls` inside `cli`](#ls-path).
 
+### `file PATH`
+
+Read the latest version of one regular file in either archive format.
+Give a literal path relative to the archive root, including the file name.
+The command works in read-only repositories and in version 1 snapshots.
+It skips version prompts and refuses directories and symlinks.
+
+```sh
+erwtensoep -a @work file photos/beach.jpg
+erwtensoep -a @work file --json photos/DSC_0001.NEF
+erwtensoep -a @work file music/track.mp3
+erwtensoep -a @work --snapshot friday file --json videos/trip.mp4
+```
+
+The command verifies and decompresses **only the first data block**, at
+most 1 MiB. It prints the archive path, detected type, full file size and
+available metadata. The file stays in the archive.
+
+| Format | Fields you may see |
+| --- | --- |
+| JPEG and TIFF, including Nikon NEF | Dimensions, camera make and model, lens, capture time, orientation, exposure, ISO and GPS coordinates from standard EXIF tags. |
+| PNG, GIF and WebP | PNG and GIF dimensions, plus available EXIF fields in PNG or WebP. |
+| MP3 | Common ID3 title, artist, album, date and track fields, plus sample rate and channel count when the audio header fits. |
+| MP4, M4A and MOV | Container brand, creation time, duration, video dimensions, codecs and common iTunes or QuickTime tags. |
+
+Some MP4 files store the movie header at the end. Large artwork can push
+later MP3 tags into another block. In either case, `file` returns the fields
+it could read. It skips embedded pictures and vendor-specific camera data.
+An empty or unsupported file still gets a report. Missing paths and damaged
+archive blocks produce an error. Metadata can include private details such
+as a photo's location.
+
+Use `--json` to write one JSON object to standard output. The fields are
+`path`, `format`, `mime_type`, `size` (total bytes), `bytes_read` (uncompressed
+bytes inspected), `partial` and `metadata`. A true `partial` means the file
+continues beyond the first block. An empty `metadata` object means no supported
+fields were found. The `file` configuration section accepts shared repository
+settings. Select `--json` on each invocation.
+
 ### `cli`
 
 Open the interactive archive shell at `/`. No positional arguments or
 command-specific flags are accepted. Directory browsing shows the latest versions;
 [`versions FILE`](#versions-file) lists every saved version of a file relative
 to the current archive directory. Reopen the CLI to see changes made by another
-process. The shell refreshes immediately after `rm` or a
+process. The shell refreshes immediately after `ln`, `rm` or a
 [`tombstone`](#tombstones-in-the-shell) operation. See the
 [interactive reference](#interactive-command-reference).
 
@@ -1910,17 +1987,22 @@ The [Codex plugin](../README.md#codex-plugin) starts `erwtensoep mcp` as
 a local process over standard input and output. Run `make plugin` on the
 machine where you will install it. The native executable goes into
 `plugins/erwtensoep/bin/` and is excluded from Git. Codex copies the plugin
-at installation. To pick up source changes, run `make plugin` again, then
-remove and re-add `erwtensoep@erwtensoep-local` with `codex plugin`.
+at installation. To update an existing local install after a plugin version
+change, run `make plugin` and `codex plugin add erwtensoep@erwtensoep-local`
+from the checkout. Restart the desktop app and open a new conversation.
 
 #### Organize an archive
 
 1. Ask Codex to “List the top level of my erwtensoep archive `@work` and
    show what is under `inbox`.” Use an absolute archive path, repository
    URL or configured `@name`. You can omit the archive for a configured default.
-2. Ask “Preview moving `inbox/receipts` to `Finance/Receipts` and renaming
-   `notes.txt` to `Projects/notes.txt`. Call the snapshot `before-sort`.”
-3. Review the paths and version counts. Ask “Apply that preview and
+2. Ask “Preview organizing the files in `inbox` by year.” The skill proposes
+   archive hard links by default. Review the mappings, then ask it to
+   create the links. Each original stays in place with its full history.
+3. To relocate all versions instead, ask “Preview moving `inbox/receipts`
+   to `Finance/Receipts` and renaming `notes.txt` to `Projects/notes.txt`.
+   Call the snapshot `before-sort`.”
+4. Review the paths and version counts. Ask “Apply that move preview and
    compare the result with `before-sort`.” To inspect the old layout, ask
    to list `inbox` in that snapshot.
 
@@ -1928,6 +2010,7 @@ remove and re-add `erwtensoep@erwtensoep-local` with `codex plugin`.
 | --- | --- |
 | `list_archive` | List a `directory` or the root, including hidden entries. Set `recursive` for files and links throughout that subtree. |
 | `read_text` | Return up to 8 KiB of the newest archived UTF-8 file. Symlinks are never followed. |
+| `link_file` | Add one new path for a live regular-file version. Shares the data and keeps the original. Writes immediately. |
 | `preview_moves` | Check up to 500 moves without writing. Return counts, the planned snapshot name and a one-use `preview_id`. |
 | `apply_moves` | Apply exactly that preview in a single publication. An intervening repository change invalidates the preview. |
 | `list_snapshots` | List saved generations, names and creation times. |
@@ -1938,6 +2021,24 @@ remove and re-add `erwtensoep@erwtensoep-local` with `codex plugin`.
 List and diff results include a total. Pass `next_offset` back as `offset`
 to continue, with an optional `limit` up to 200. Both `list_archive` and
 `read_text` accept `snapshot` to read historical data.
+
+#### Hard links
+
+For example, group a file under `Work` with `link_file` in either index format.
+
+```json
+{"archive": "@work", "source": "inbox/notes.txt", "destination": "Work/notes.txt"}
+```
+
+As with [`ln`](#ln-source-destination), the default is the latest version.
+Set `version` to the source's `latest_version_id` from a live `list_archive`
+result to link that exact version, or pass another full live ID or a
+newest-first number as a string such as `"2"`. The result describes the new
+file. Its version ID is path-specific and its history evolves independently.
+Each call commits separately and takes no automatic snapshot. A link preview
+is a proposed list of paths. Check the live paths before retrying a failed call.
+
+#### Moves and renames
 
 Example arguments for `preview_moves` follow.
 
@@ -2342,8 +2443,8 @@ Start the shell with `erwtensoep -a @work cli`. Enter one command per line.
 | Task | Shell commands |
 | --- | --- |
 | Navigate | [`cd` and `pwd`](#cd-dir--and-pwd) · [`ls`](#ls-path) |
-| Inspect files | [`versions`](#versions-file) · [`cat`](#cat-file) · [`more`](#more-file) · [`du`](#du-path) |
-| Remove versions or block paths | [`rm`](#rm-path) · [`tombstone`](#tombstones-in-the-shell) |
+| Inspect files | [`versions`](#versions-file) · [`file`](#inspect-media-in-the-shell) · [`cat`](#cat-file) · [`more`](#more-file) · [`du`](#du-path) |
+| Edit the archive | [`ln`](#link-a-version-in-the-shell) · [`rm`](#rm-path) · [`tombstone`](#tombstones-in-the-shell) |
 | Get help or leave | [`help`, `exit` and `quit`](#help-command-exit-and-quit) |
 
 Use `versions FILE` for versions in the open view. To include versions held
@@ -2371,8 +2472,8 @@ enter one command per line.
 Tab completes command names and archive paths. A unique command or file adds a
 space; a directory adds `/`. Ambiguous completion extends the common prefix
 or lists matches. `cd` completes directories only. Completion supports quoted
-names and symlinked directories; `rm` and `versions` complete symlinks without
-adding `/` so the commands act on the link itself.
+names and symlinked directories. `file`, `ln`, `rm` and `versions` complete symlinks
+without adding `/`.
 
 Up/Down recalls the last 100 commands, shared across archives and CLI sessions.
 Down past the newest entry restores the unfinished line. Left/Right and
@@ -2443,11 +2544,10 @@ erwtensoep:/documents/ versions -hr "meeting notes.txt"
 
 Each row shows the entry's version ID, saved modification time (including
 timezone and fractional seconds when present), logical size in bytes,
-permissions, and archive path. Versions appear newest modification time first;
-equal timestamps are ordered by descending revision and then version ID, matching the CLI's
-latest-version selection. These are source-file modification times, not the
-time the file was backed up. Versions with shared contents still get separate
-rows.
+permissions, and archive path. Versions appear in the
+[same order as the version chooser](#understand-archive-paths-and-versions),
+starting with the latest source-file modification time. Versions with
+shared contents still get separate rows.
 
 | Options | Effect |
 | --- | --- |
@@ -2463,6 +2563,18 @@ directory and produces an error. Exactly one operand
 is required after glob expansion. This command only displays metadata; it does
 not change the archive or select a version for another command. File commands
 present their own numbered chooser when needed.
+
+### Inspect media in the shell
+
+Use [`file [--json] PATH`](#file-path) with a path relative to the current
+archive directory or an absolute archive path. The shell resolves intermediate
+directory symlinks and requires one file after glob expansion.
+
+```text
+erwtensoep:/ cd photos
+erwtensoep:/photos/ file "First day.jpg"
+erwtensoep:/photos/ file --json /videos/trip.mp4
+```
 
 ### `cat FILE...`
 
@@ -2520,6 +2632,22 @@ printing totals. Use `--latest` to calculate newest-version usage without asking
 Directory totals include deeper descendants even when display depth is limited.
 Numeric units round up after summing bytes. `-s` conflicts with a depth other
 than zero. Overlapping operands contribute separately to the grand total.
+
+### Link a version in the shell
+
+Use [`ln SOURCE DESTINATION`](#ln-source-destination) with the same
+`-v` or `--version` selector as the top-level command. Relative paths start
+in the current archive directory. Intermediate directory symlinks resolve
+inside the archive. Quote literal glob characters in either path.
+
+```text
+erwtensoep:/ cd projects
+erwtensoep:/projects/ versions notes.txt
+erwtensoep:/projects/ ln -v 2 notes.txt "/saved/earlier notes.txt"
+```
+
+Use the default order of `versions FILE` to count from the newest version,
+or pass its full ID. The new entry is immediately available in the shell.
 
 ### `rm PATH...`
 

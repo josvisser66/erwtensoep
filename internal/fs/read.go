@@ -11,6 +11,46 @@ import (
 	"josvisser.nl/erwtensoep/internal/archiveformat"
 )
 
+func (sb *Superblock) ReadFirstBlock(file *RegularFile) ([]byte, error) {
+	return sb.readFirstBlock(sb, file)
+}
+
+func (s *segmentIndex) ReadFirstBlock(file *RegularFile) ([]byte, error) {
+	return s.sb.readFirstBlock(s, file)
+}
+
+// Use the actual first block, even for archives with short non-final blocks.
+// A segmented index needs only the referenced blob and first block records.
+func (sb *Superblock) readFirstBlock(index Index, file *RegularFile) ([]byte, error) {
+	blob, err := index.GetBlob(file.BlobID)
+	if err != nil {
+		return nil, err
+	}
+	if blob == nil || blob.size != file.size || (len(blob.Blocks) == 0) != (file.size == 0) {
+		return nil, fmt.Errorf("missing or inconsistent blob %s", file.BlobID)
+	}
+	if len(blob.Blocks) == 0 {
+		return nil, nil
+	}
+	id := blob.Blocks[0]
+	block, err := index.GetBlock(id)
+	if err != nil {
+		return nil, err
+	}
+	if block == nil || int64(block.Size) > file.size || (len(blob.Blocks) == 1) != (int64(block.Size) == file.size) {
+		return nil, fmt.Errorf("missing or inconsistent first block %s", id)
+	}
+	var buf bytes.Buffer
+	got, err := copyCheckedBlock(sb.storage, blobKey(sb.blocksDir, id), id, &buf)
+	if err != nil {
+		return nil, fmt.Errorf("block %s: %w", id, err)
+	}
+	if got.Size != block.Size {
+		return nil, fmt.Errorf("block %s: size differs from index", id)
+	}
+	return buf.Bytes(), nil
+}
+
 // OpenRegularFile streams an archived version without extracting it to disk.
 // Only one compressed block is open at a time. The caller must close the reader,
 // including when it stops reading before EOF.

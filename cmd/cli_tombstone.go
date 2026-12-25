@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 
@@ -40,7 +39,7 @@ func (s *archiveShell) tombstone(args []string) error {
 	// Resolve the entire selection before confirming or changing anything.
 	names := make([]string, 0, len(operands))
 	for _, operand := range operands {
-		name, err := s.tombstonePath(operand)
+		name, err := s.resolveEntryPath(strings.TrimRight(operand, "/"))
 		if err != nil {
 			return err
 		}
@@ -74,31 +73,4 @@ func (s *archiveShell) tombstone(args []string) error {
 	}
 	_, err = fmt.Fprintln(s.out, tombstoneSummary(report, false, *dry))
 	return err
-}
-
-// Resolve directory links inside the archive, but always mark the final link
-// itself. A path may exist only in a snapshot or be absent from every view.
-func (s *archiveShell) tombstonePath(operand string) (string, error) {
-	dir, tail := path.Split(strings.TrimRight(operand, "/"))
-	if tail == "" || tail == "." || tail == ".." {
-		return "", fmt.Errorf("refusing to tombstone %q: specify a path below the archive root", operand)
-	}
-	for {
-		if dir == "" {
-			dir = "."
-		}
-		parent, err := s.resolveDirectory(dir)
-		if err == nil {
-			return strings.TrimPrefix(path.Join(parent.path, tail), "/"), nil
-		}
-		if !errors.Is(err, errArchiveNotExist) {
-			return "", err
-		}
-		// Keep a missing suffix literal, without cleaning across .. or a link.
-		prefix, base := path.Split(strings.TrimRight(dir, "/"))
-		if base == "" || base == "." || base == ".." {
-			return "", err
-		}
-		dir, tail = prefix, base+"/"+tail
-	}
 }
