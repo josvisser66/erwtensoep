@@ -1482,6 +1482,37 @@ blob and blocks. The paths have independent histories. You can remove the
 original and still restore the linked version. Restoring both paths creates
 two separate files.
 
+##### Batch links
+
+Use `ln --batch FILE` in place of the two path arguments to create every
+link in one transaction. Save a nonempty JSON array in a local file such
+as `links.json`.
+
+```json
+[
+  {"source": "inbox/a.jpg", "destination": "Photos/a.jpg"},
+  {"source": "inbox/a.jpg", "destination": "Albums/Trip/a.jpg"},
+  {"source": "notes.txt", "destination": "Work/previous.txt", "version": "2"},
+  ["music/track.mp3", "Favorites/track.mp3"]
+]
+```
+
+```sh
+erwtensoep -a @work ln --batch links.json
+```
+
+Each item can be an object or a two-string `[source, destination]` pair.
+Use an object's optional `version` string to select a full live ID, a
+newest-first number, or `"latest"`. Omitted selectors use the command's
+`--version` value, which defaults to the latest version.
+
+All paths are literal and relative to the archive root. A source can appear
+more than once. Every source must exist before the batch starts. A newly
+linked path cannot serve as a source in that batch. Each destination must be
+new and unique, and no destination may be a parent of another. Invalid JSON,
+a missing version, a symlink or a path conflict rejects the entire batch.
+A successful batch advances the archive by one generation in either format.
+
 #### `diff [RIGHT]`
 
 Compare the latest visible version of each path. Output identifies added
@@ -2011,6 +2042,7 @@ from the checkout. Restart the desktop app and open a new conversation.
 | `list_archive` | List a `directory` or the root, including hidden entries. Set `recursive` for files and links throughout that subtree. |
 | `read_text` | Return up to 8 KiB of the newest archived UTF-8 file. Symlinks are never followed. |
 | `link_file` | Add one new path for a live regular-file version. Shares the data and keeps the original. Writes immediately. |
+| `link_files` | Create all paths in the `links` array in one transaction. Return the number of links and the new generation. |
 | `preview_moves` | Check up to 500 moves without writing. Return counts, the planned snapshot name and a one-use `preview_id`. |
 | `apply_moves` | Apply exactly that preview in a single publication. An intervening repository change invalidates the preview. |
 | `list_snapshots` | List saved generations, names and creation times. |
@@ -2035,8 +2067,23 @@ Set `version` to the source's `latest_version_id` from a live `list_archive`
 result to link that exact version, or pass another full live ID or a
 newest-first number as a string such as `"2"`. The result describes the new
 file. Its version ID is path-specific and its history evolves independently.
-Each call commits separately and takes no automatic snapshot. A link preview
-is a proposed list of paths. Check the live paths before retrying a failed call.
+
+For a [JSON batch](#batch-links), pass all link objects to `link_files` in
+one call. The skill converts two-string pairs to objects. The MCP server
+receives the array directly and does not open a host file.
+
+```json
+{
+  "archive": "@work",
+  "links": [
+    {"source": "inbox/a.jpg", "destination": "Photos/a.jpg"},
+    {"source": "inbox/b.jpg", "destination": "Photos/b.jpg"}
+  ]
+}
+```
+
+A link preview is a proposed list of paths. Both link tools write immediately
+without an automatic snapshot. Check the live paths before retrying a failed call.
 
 #### Moves and renames
 
@@ -2648,6 +2695,11 @@ erwtensoep:/projects/ ln -v 2 notes.txt "/saved/earlier notes.txt"
 
 Use the default order of `versions FILE` to count from the newest version,
 or pass its full ID. The new entry is immediately available in the shell.
+
+For [batch links](#batch-links), `ln --batch links.json` opens a local file
+relative to the process's working directory. The paths in the JSON always
+start at the archive root, even after `cd`. The shell refreshes once after
+the whole batch commits.
 
 ### `rm PATH...`
 

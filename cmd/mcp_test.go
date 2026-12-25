@@ -67,7 +67,7 @@ func TestArchiveMCP(t *testing.T) {
 	session := start()
 	defer session.Close()
 	tools, err := session.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 9 {
+	if err != nil || len(tools.Tools) != 10 {
 		t.Fatalf("discovery: %v %v", tools, err)
 	}
 	type args = map[string]any
@@ -168,12 +168,27 @@ func TestArchiveMCP(t *testing.T) {
 	if out := call("list_snapshots", args{}, ""); out["total"] != 1.0 {
 		t.Fatal(out)
 	}
+	batch := []args{
+		{"source": source, "destination": "Sorted/one", "version": version},
+		{"source": source, "destination": "Sorted/two"},
+	}
+	call("link_files", args{"links": []args{batch[0], link}}, "conflicts")
+	call("list_archive", args{"directory": "Sorted"}, "does not exist")
+	call("link_files", args{"links": []args{}}, "at least one link")
+	call("link_files", args{"archive": "@protected", "links": batch}, "read-only")
+	if out := call("link_files", args{"links": batch}, ""); out["links"] != 2.0 || out["generation"] == nil {
+		t.Fatal(out)
+	}
+	if out := call("list_archive", args{"directory": "Sorted"}, ""); out["total"] != 2.0 {
+		t.Fatal(out)
+	}
 	session = start("-a", "@work", "--read-only")
 	defer session.Close()
 	call("list_archive", args{"recursive": true, "snapshot": "original"}, "")
 	call("list_archive", args{"archive": root}, "restricted")
 	call("create_snapshot", args{"name": "bad"}, "read-only")
 	call("link_file", link, "read-only")
+	call("link_files", args{"links": batch}, "read-only")
 
 	// Encrypted repositories use a pinned password file, never protocol input.
 	password := filepath.Join(home, "password")
@@ -200,7 +215,7 @@ func TestArchiveMCP(t *testing.T) {
 func TestArchiveMCPLegacy(t *testing.T) {
 	ctx := context.Background()
 	a := archiveTools{base: fs.Options{ArchiveDir: repositoryTestFixture(t), Mode: fs.OpenExisting}}
-	if out, err := a.linkFile(ctx, linkFileInput{Source: "file.txt", Destination: "linked/file.txt"}); err != nil || out.Kind != "file" || out.Versions != 1 {
+	if out, err := a.linkFile(ctx, linkFileInput{linkRequest: linkRequest{Source: "file.txt", Destination: "linked/file.txt"}}); err != nil || out.Kind != "file" || out.Versions != 1 {
 		t.Fatalf("legacy link: %+v %v", out, err)
 	}
 	in := previewInput{Moves: []fs.PathMove{{Source: "file.txt", Destination: "new/name.txt"}}}

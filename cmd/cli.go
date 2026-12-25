@@ -114,6 +114,7 @@ const shellHelp = `Commands (use COMMAND --help for flags):
   more [-s] [-n LINES] [+LINE] [--latest] FILE...  Page through file contents
   du [-ahskbmc] [-d DEPTH] [--latest] [PATH...]  Show uncompressed sizes
   ln [-v ID|N] SOURCE DESTINATION  Link a regular-file version (default latest)
+  ln [-v ID|N] --batch FILE       Link all pairs from a local JSON file atomically
   rm [-rRfiv] [--all-versions] PATH...  Remove saved versions (requires write access)
   tombstone [add] [-y] [--dry-run] PATH...  Delete all versions, including in snapshots, and block imports
   tombstone list          List blocked paths from the archive root
@@ -138,6 +139,7 @@ If a file and directory share a name, a selects the file and a/ selects the
 directory. cd a enters the directory. ls and Tab show both a and a/.
 ln shares file data between independent paths. Give a new destination name.
 Use --version with a full ID from versions FILE or a number (1 = latest).
+In a batch, source and destination are literal paths from the archive root.
 rm a removes file versions; rm -r a/ removes descendants, leaving a intact.
 Directories are inferred; empty directories and directory metadata are absent.
 du counts logical file bytes, including hidden files, without deduplicating.
@@ -209,7 +211,13 @@ func (s *archiveShell) execute(line string) error {
 		return fmt.Errorf("%s: requires write access: %w", name, storage.ErrReadOnly)
 	}
 	var args []string
-	for _, word := range words[1:] {
+	for i, word := range words[1:] {
+		// A batch filename belongs to the host. Never expand it against
+		// archive names, even when it contains literal glob characters.
+		if name == "ln" && (words[i].text == "--batch" || strings.HasPrefix(word.text, "--batch=")) {
+			args = append(args, word.text)
+			continue
+		}
 		expanded := s.expand(word)
 		if word.glob && (name == "tombstone" || name == "ln") {
 			// A matched path must never supply a flag such as -y or -v2,

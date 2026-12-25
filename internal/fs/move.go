@@ -90,6 +90,19 @@ func (sb *Superblock) ApplyMoves(plan *MovePlan) error {
 	return sb.moveEntries(targets, plan.snapshot)
 }
 
+// Moves and hard links can infer new parent directories, but an existing
+// file or another destination in the same batch cannot be a parent.
+func (sb *Superblock) checkDestinationParents(destinations pathSet) error {
+	for dest := range destinations {
+		for dir := path.Dir(dest); dir != "."; dir = path.Dir(dir) {
+			if destinations[dir] || len(sb.Entries[dir]) != 0 {
+				return fmt.Errorf("destination %q conflicts with parent %q", dest, dir)
+			}
+		}
+	}
+	return nil
+}
+
 func (sb *Superblock) moveTargets(moves []PathMove, existingParent bool) (map[string]string, error) {
 	if err := sb.requireWritable(); err != nil {
 		return nil, err
@@ -122,12 +135,8 @@ func (sb *Superblock) moveTargets(moves []PathMove, existingParent bool) (map[st
 		sources[source] = i
 	}
 	if !existingParent {
-		for _, m := range moves {
-			for dir := path.Dir(m.Destination); dir != "."; dir = path.Dir(dir) {
-				if destinations[dir] || len(sb.Entries[dir]) != 0 {
-					return nil, fmt.Errorf("destination %q conflicts with parent %q", m.Destination, dir)
-				}
-			}
+		if err := sb.checkDestinationParents(destinations); err != nil {
+			return nil, err
 		}
 	}
 

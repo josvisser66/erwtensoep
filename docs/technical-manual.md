@@ -1176,19 +1176,23 @@ selector. A full entry ID takes precedence over a numeric position, including
 when the ID contains only digits. Positions use the same newest-first order
 as `versions FILE`. Only the live source path's version map participates.
 
-[`Superblock.LinkVersion`](../internal/fs/link.go) applies the path and
-tombstone checks for a single-file move with inferred parents. An empty ID
-selects `Versions.Latest`. The method copies one `RegularFile`, replaces its
-path, clears the source's `Current` preference and computes the destination
-entry ID. The file stats, revision and `BlobID` stay unchanged.
+[`Superblock.LinkVersions`](../internal/fs/link.go) handles both single links
+and batches from `ln --batch` or the MCP `link_files` tool. It resolves every
+source against the same live index. An empty ID selects `Versions.Latest`.
+Repeated sources are valid. A set of destinations catches duplicates and
+parent conflicts. One scan of the live paths checks for occupied files and
+inferred directories across the whole batch. The planner rejects tombstoned
+destinations before starting a transaction.
 
-The writer validates or stages the entry descriptor under the transaction
-lock. An identical descriptor retained by a snapshot can be reused. The
-transaction detaches the entries map and adds the destination without
-retiring the source or accessing stored blob and block objects. Version 0
-publishes the inline index. Version 1 updates the destination entry partition
-and manifest, reusing the other partitions. Both use ordinary reference
-tracking for subsequent removal.
+For each link the planner copies the `RegularFile`, changes its path and
+clears the source's `Current` preference. The file stats, revision and
+`BlobID` stay unchanged. The writer rechecks the index under the writer
+lock, detaches the entries map once and stages the destination descriptors.
+It can reuse identical descriptors retained by snapshots. No stored blobs
+or blocks are read or rewritten. A staging failure rolls back new objects.
+One commit publishes the entire batch as a single generation, regardless
+of merge checkpoint settings. Version 0 publishes the inline index.
+Version 1 updates the affected entry partitions and publishes one manifest.
 
 ## Removal and reference tracking
 

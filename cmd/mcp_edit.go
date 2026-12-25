@@ -13,9 +13,7 @@ import (
 
 type linkFileInput struct {
 	archiveInput
-	Source      string `json:"source" jsonschema:"Literal archive-relative path of an existing file."`
-	Destination string `json:"destination" jsonschema:"New archive-relative path including the filename."`
-	Version     string `json:"version,omitempty" jsonschema:"Full live version ID or newest-first number as a string (1 = latest). Defaults to latest."`
+	linkRequest
 }
 
 func (a *archiveTools) linkFile(ctx context.Context, in linkFileInput) (archiveItem, error) {
@@ -23,13 +21,31 @@ func (a *archiveTools) linkFile(ctx context.Context, in linkFileInput) (archiveI
 	if err != nil {
 		return archiveItem{}, err
 	}
-	if in.Version == "" {
-		in.Version = "latest"
-	}
-	if err := linkArchiveVersion(sb, in.Source, in.Destination, in.Version); err != nil {
+	if err := linkArchiveVersions(sb, []linkRequest{in.linkRequest}, "latest"); err != nil {
 		return archiveItem{}, err
 	}
 	return describeArchiveItem(in.Destination, sb.Entries[in.Destination]), nil
+}
+
+type linkFilesInput struct {
+	archiveInput
+	Links []linkRequest `json:"links" jsonschema:"Nonempty array of links. Each destination must be new. Sources may repeat."`
+}
+
+type linkFilesResult struct {
+	Links      int `json:"links"`
+	Generation int `json:"generation"`
+}
+
+func (a *archiveTools) linkFiles(ctx context.Context, in linkFilesInput) (linkFilesResult, error) {
+	sb, err := a.writable(ctx, in.Archive)
+	if err != nil {
+		return linkFilesResult{}, err
+	}
+	if err := linkArchiveVersions(sb, in.Links, "latest"); err != nil {
+		return linkFilesResult{}, err
+	}
+	return linkFilesResult{Links: len(in.Links), Generation: sb.Generation}, nil
 }
 
 type previewInput struct {

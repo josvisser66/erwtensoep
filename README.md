@@ -76,7 +76,7 @@ below assume `erwtensoep` is on your `PATH`. From the source tree, use
 | [`merge SOURCE...`](docs/user-manual.md#merge-source) | Import directories or the contents of `.tar`, `.tar.gz` and `.tgz` files. |
 | [`ls [PATTERN...]`](docs/user-manual.md#ls-pattern) | List matching archive paths, sizes, timestamps and version counts. |
 | [`history PATH`](docs/user-manual.md#history-path) | Show all saved versions of one path and which snapshots retain them. |
-| [`ln SOURCE DESTINATION`](docs/user-manual.md#ln-source-destination) | Give a file version another path without copying data. Defaults to the latest version. |
+| [`ln SOURCE DESTINATION`](docs/user-manual.md#ln-source-destination) | Give a file version another path without copying data. Use `ln --batch FILE` for an atomic batch. |
 | [`restore -o DIRECTORY PATTERN...`](docs/user-manual.md#restore--o-directory-pattern) | Restore selected files and symlinks. Use `--latest` to skip version prompts. |
 | [`export -o FILE [PATTERN...]`](docs/user-manual.md#export--o-file-pattern) | Write the latest selected files to an unencrypted tar or gzip tar. Use `-o -` for stdout. |
 | [`rm PATTERN...`](docs/user-manual.md#rm-pattern) | Select saved versions for removal and confirm before deleting. |
@@ -191,6 +191,19 @@ For a specific version, pass a full `current` or `saved` entry ID from
 `erwtensoep -a @work history notes.txt` to `--version`. The destination must
 be a new file path. Both entries share the same blob and blocks. Later
 changes or removal at one path leave the other intact.
+
+To create several links in one transaction, save a JSON array in
+`links.json` and run `erwtensoep -a @work ln --batch links.json`.
+
+```json
+[
+  {"source": "notes.txt", "destination": "Work/notes.txt"},
+  {"source": "notes.txt", "destination": "Work/previous.txt", "version": "2"}
+]
+```
+
+If a source version is missing or a destination conflicts, the whole batch
+is rejected. See [batch links](docs/user-manual.md#batch-links) for details.
 
 ## Backup and restore safety
 
@@ -798,6 +811,7 @@ erwtensoep:/ exit
 | `versions FILE` | List all saved versions, newest modification time first, with entry ID, time, size, permissions, and path (including symlink targets). `-h` formats sizes; `-r` shows oldest first. |
 | `file PATH` | Inspect media metadata in the first block. `--json` prints one JSON object. |
 | `ln SOURCE DESTINATION` | Link the latest regular-file version to a new path. Use `-v` or `--version` with a full ID or a number counting from 1, newest first. |
+| `ln --batch FILE` | Create all links in a local JSON file in one transaction. Paths in the file start at the archive root. |
 | `cat FILE...` | `--latest` reads the newest versions without asking; `-n` numbers lines; `-b` numbers nonempty lines; `-s` squeezes repeated empty lines; `-E` marks line endings; `-T` shows tabs. |
 | `more FILE...` | `--latest` reads the newest versions without asking; `-n N` or `-N` sets page length; `+N` starts at line N; `-s` squeezes repeated empty lines. Space advances a page, Enter advances a line, and `q` stops. Input or output redirected away from a terminal disables paging. |
 | `du [PATH...]` | `--latest` counts the newest versions without asking; `-s` summarizes; `-a` includes individual files; `-h` formats sizes; `-b` uses bytes; `-k` uses KiB (default); `-m` uses MiB; `-c` prints a grand total; `-d N` / `--max-depth N` limits displayed depth. |

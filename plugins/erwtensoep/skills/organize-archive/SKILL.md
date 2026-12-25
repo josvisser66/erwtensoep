@@ -1,6 +1,6 @@
 ---
 name: organize-archive
-description: Use when organizing an erwtensoep archive with hard links, moving or renaming archived files and folders, or creating, browsing, comparing or deleting named snapshots.
+description: Use when organizing an erwtensoep archive with hard links, creating multiple links in one transaction with ln --batch or link_files, moving or renaming files and folders, or managing named snapshots.
 ---
 
 Prefer archive hard links for reorganizing, sorting and grouping files. Keep the original paths and their full histories. Use moves when the user wants the old paths gone, such as an explicit move or rename.
@@ -16,11 +16,36 @@ Use the erwtensoep tools for archive operations. Never run the host's `ln` or ed
 
 ## Organize with hard links
 
-Both index formats support `link_file` (archive `ln`). Each new path shares the blob and blocks of **one** live regular-file version. Later changes to either path are independent. For a folder, plan one link per regular file. Flag symlinks and skip them without following them.
+**Use one `link_files` call for the entire reorganization whenever it involves multiple links or a JSON batch.** Reserve `link_file` for a single standalone link. Both index formats share the selected regular-file version's blob and blocks. The original and new paths have independent histories.
 
-1. Default to the latest version. For a preview, list the planned links using `list_archive` data. Never use `preview_moves` or `apply_moves` for links.
-2. Once authorized, call `link_file` once per destination, for example `{"source":"inbox/notes.txt","destination":"Work/notes.txt"}`. To apply a reviewed version, pass its `latest_version_id` as `version`. Honor a requested full live ID or newest-first number as a string (`"2"` means previous). Never substitute a different version on failure.
-3. Each call writes separately without an automatic snapshot. Verify the original and new paths with `list_archive`. Report completed links and any skipped or failed paths. After an error, check the live state before retrying. If linking is unavailable, explain the limitation and keep the originals in place.
+For a folder, plan one link per regular file and flag symlinks without following them. Preview the mappings using `list_archive`. Neither link tool is a dry run. Never use `preview_moves` or `apply_moves` for links.
+
+### Batch links from JSON or a proposed layout
+
+The CLI command `erwtensoep -a @work ln --batch links.json` reads a local file containing a nonempty JSON array. A file can mix two-string pairs and objects with an optional `version`.
+
+```json
+[
+  ["inbox/notes.txt", "Work/notes.txt"],
+  {"source": "inbox/notes.txt", "destination": "Work/previous.txt", "version": "2"}
+]
+```
+
+1. Read the whole supplied file as data, or build the list directly from the proposed layout. Convert pairs to objects and keep every mapping. Repeated sources are valid. Every source must exist before the batch starts. Destinations must be new, unique and never a parent of another destination. If any row is invalid, report it and stop before writing.
+2. Default to the latest version. For a reviewed version, use its full live ID from `latest_version_id`. Honor a requested version ID or newest-first number as a string (`"2"` means previous). If the user specifies a batch-wide `--version`, apply it to every row without its own selector.
+3. Once authorized, pass the complete array of objects as `links` to `link_files`. Include the selected archive as usual. The example above becomes this request.
+
+```json
+{
+  "archive": "@work",
+  "links": [
+    {"source": "inbox/notes.txt", "destination": "Work/notes.txt"},
+    {"source": "inbox/notes.txt", "destination": "Work/previous.txt", "version": "2"}
+  ]
+}
+```
+
+The whole batch commits in one transaction and advances the archive by one generation. No snapshot is created automatically. Never split the batch or fall back to separate writes if `link_files` is unavailable. Check the live state after an error before retrying. On success, verify originals and new paths with `list_archive` and report the link count and generation.
 
 ## Move or rename explicitly
 

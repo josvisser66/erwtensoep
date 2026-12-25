@@ -1,6 +1,6 @@
 {
   "name": "erwtensoep",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Organize erwtensoep archives with hard links, previewed batch moves and named snapshots.",
   "license": "Apache-2.0",
   "interface": {

@@ -115,7 +115,7 @@ func (s *archiveShell) complete(line string, pos int) (string, int, []string) {
 				}
 				previous := words[index-1].text
 				if (command == "more" && (previous == "-n" || previous == "--lines")) ||
-					(command == "ln" && (previous == "-v" || previous == "--version")) ||
+					(command == "ln" && (previous == "-v" || previous == "--version" || previous == "--batch")) ||
 					(command == "du" && (previous == "-d" || previous == "--max-depth")) {
 					return line, pos, nil
 				}

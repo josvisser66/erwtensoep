@@ -173,3 +173,116 @@ func TestLinkVersionRollbackAndSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type batchLinkStore struct {
+	storage.Backend
+	writes int
+	failAt int
+}
+
+func (b *batchLinkStore) PutBlob(key string, data []byte) error {
+	if strings.HasPrefix(key, "entries/") {
+		b.writes++
+		if b.writes == b.failAt {
+			return errors.New("injected entry failure")
+		}
+	}
+	return b.Backend.PutBlob(key, data)
+}
+
+func TestLinkVersionsAtomic(t *testing.T) {
+	for _, format := range []int{0, 1} {
+		t.Run(fmt.Sprint(format), func(t *testing.T) {
+			sb, opts := newTarArchive(t)
+			if err := sb.SelectVersion(format); err != nil {
+				t.Fatal(err)
+			}
+			src := writeTestTar(t, ".tar", []tarTestEntry{
+				tarFile("a", "first"), tarFile("a", "second"), tarFile("b", "third"),
+			})
+			if n, failed, err := sb.Merge(src); err != nil || failed != 0 || n != 3 {
+				t.Fatalf("merge: %d/%d %v", n, failed, err)
+			}
+			gen := sb.Generation
+			currentID, current := sb.Entries["a"].Latest()
+			var previousID string
+			for id := range sb.Entries["a"] {
+				if id != currentID {
+					previousID = id
+				}
+			}
+			links := []FileLink{
+				{Source: "a", Destination: "new/a"},
+				{Source: "a", Destination: "new/older", VersionID: previousID},
+				{Source: "b", Destination: "elsewhere/b"},
+			}
+			before := snapshotObjects(t, opts.Storage)
+			store := &batchLinkStore{Backend: linkMetadataStore{opts.Storage}, failAt: 2}
+			guarded := *opts
+			guarded.Storage = store
+			guarded.SuperblockWriteThreshold = 1
+			writer, err := GetSuperblock(&guarded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.LinkVersions(links); err == nil || !strings.Contains(err.Error(), "injected entry failure") {
+				t.Fatalf("staging failure: %v", err)
+			}
+			if writer.Generation != gen || len(writer.Entries) != 2 || !reflect.DeepEqual(before, snapshotObjects(t, opts.Storage)) {
+				t.Fatal("failed to roll back partially staged batch")
+			}
+			store.failAt = 0
+			if err := writer.LinkVersions(links); err != nil {
+				t.Fatal(err)
+			}
+			after, err := GetSuperblock(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Generation != gen+1 || len(after.Entries) != 5 || len(after.Entries["a"]) != 2 {
+				t.Fatalf("batch generation %d, entries %v", after.Generation, after.Entries)
+			}
+			for name, original := range map[string]Entry{
+				"new/a": current, "new/older": sb.Entries["a"][previousID], "elsewhere/b": getSingleRegularFile(t, sb, "b"),
+			} {
+				if getSingleRegularFile(t, after, name).BlobID != original.(*RegularFile).BlobID {
+					t.Fatalf("wrong content at %s", name)
+				}
+			}
+			if err := sb.LinkVersions([]FileLink{{Source: "a", Destination: "stale"}}); !errors.Is(err, ErrChanged) {
+				t.Fatalf("stale batch: %v", err)
+			}
+			checkMergedRepo(t, *opts)
+		})
+	}
+}
+
+func TestLinkVersionsRejectsEntireBatch(t *testing.T) {
+	b := storage.NewMemoryBackend()
+	sb, _ := snapshotFixture(t, b, false)
+	if _, err := sb.ChangeTombstones([]string{"blocked"}, false); err != nil {
+		t.Fatal(err)
+	}
+	first := FileLink{Source: "team/notes", Destination: "new/file"}
+	before := snapshotObjects(t, b)
+	if err := sb.LinkVersions(nil); err == nil {
+		t.Fatal("accepted empty batch")
+	}
+	for _, last := range []FileLink{
+		{Source: "other", Destination: "new/file"},
+		{Source: "other", Destination: "new/file/child"},
+		{Source: "other", Destination: "new"},
+		{Source: "other", Destination: "team"},
+		{Source: "other", Destination: "blocked/link"},
+		{Source: "other", Destination: "link", VersionID: "missing"},
+		{Source: "alias", Destination: "link"},
+		{Source: "new/file", Destination: "chained"},
+	} {
+		if err := sb.LinkVersions([]FileLink{first, last}); err == nil {
+			t.Fatalf("accepted invalid second link %+v", last)
+		}
+	}
+	if sb.Entries[first.Destination] != nil || !reflect.DeepEqual(before, snapshotObjects(t, b)) {
+		t.Fatal("rejected batch changed the repository")
+	}
+}

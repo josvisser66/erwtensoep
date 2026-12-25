@@ -23,6 +23,7 @@ func TestShellCompletion(t *testing.T) {
 		{"help r", "help rm "},
 		{"help ln", "help ln "},
 		{"ln --version ", "ln --version "},
+		{"ln --batch al", "ln --batch al"},
 		{"ln -v 2 al", "ln -v 2 alpha.txt "},
 		{"ver", "versions "},
 		{"help ver", "help versions "},
