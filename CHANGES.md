@@ -4,6 +4,18 @@ Each dated entry links to a commit on `master`, newest first. Command names and
 defaults reflect the code at the time. See the [user manual](docs/user-manual.md)
 for current behavior.
 
+## 2026-12-27
+
+- [`9eaa67a`](https://github.com/josvisser66/erwtensoep/commit/9eaa67abe7c4780c3ab0a6f8f769718edddfd44d)
+  `merge` and `merge_repo` now [recover unfinished destination transactions](docs/user-manual.md#automatic-recovery-during-merges)
+  by default. Use `--no-auto-recover` or set `"auto-recover": false` to
+  leave recovery to the operator. Dry runs skip recovery. S3 writer claims
+  still require explicit release after confirming the writer has stopped.
+  Both archive formats now record new S3 object keys in batches before
+  uploading or copying data. [`recover`](docs/user-manual.md#recover) reads
+  these batches directly, avoiding an archive-wide metadata scan. It also
+  handles older journals.
+
 ## 2026-12-25
 
 - [`9aae3cf`](https://github.com/josvisser66/erwtensoep/commit/9aae3cfbde4be65be4eb4bd7f022098710271080)
