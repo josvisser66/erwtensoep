@@ -328,7 +328,7 @@ func (b *TarBackend) ListBlobs(prefix string, fn func(string) error) error {
 		if !strings.HasPrefix(physical, prefix) || member.kind != tar.TypeReg {
 			continue
 		}
-		if key, valid := canonicalS3Object(physical); valid {
+		if key, valid := canonicalRemoteObject(physical); valid {
 			keys = append(keys, key)
 		}
 	}
@@ -354,7 +354,7 @@ func (b *TarBackend) InspectArchive() (*Inventory, error) {
 		if !archiveSection(section) {
 			continue
 		}
-		if key, valid := canonicalS3Object(physical); valid && member.kind == tar.TypeReg {
+		if key, valid := canonicalRemoteObject(physical); valid && member.kind == tar.TypeReg {
 			result.Objects = append(result.Objects, key)
 		} else {
 			result.InvalidPaths = append(result.InvalidPaths, physical)

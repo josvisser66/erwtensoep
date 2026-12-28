@@ -10,7 +10,7 @@ import (
 )
 
 // RepositoryLocation selects the backend and carries its native location.
-// Path is absolute for local directories and packed files. S3 retains its URL.
+// Path is absolute for local directories and packed files. Object stores retain their URLs.
 type RepositoryLocation struct {
 	Backend  string
 	Path     string
@@ -22,7 +22,7 @@ var schemePrefix = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 // ValidBackend also accepts the implicit automatic selector.
 func ValidBackend(backend string) bool {
 	switch strings.ToLower(backend) {
-	case "", "auto", "local", "tar", "zip", "tgz", "s3", "memory":
+	case "", "auto", "local", "tar", "zip", "tgz", "s3", "azure", "memory":
 		return true
 	}
 	return false
@@ -44,7 +44,7 @@ func ParseRepositoryLocation(raw, backend string) (RepositoryLocation, error) {
 	prefix := schemePrefix.FindString(raw)
 	scheme := strings.ToLower(strings.TrimSuffix(prefix, ":"))
 	switch scheme {
-	case "file", "tar", "zip", "tgz", "s3", "memory":
+	case "file", "tar", "zip", "tgz", "s3", "azure", "memory":
 		if !strings.HasPrefix(raw[len(prefix):], "//") {
 			return loc, fmt.Errorf("use %s:// for a repository URL or ./ for a literal relative path", scheme)
 		}
@@ -59,6 +59,8 @@ func ParseRepositoryLocation(raw, backend string) (RepositoryLocation, error) {
 
 	if scheme == "" {
 		switch backend {
+		case "azure":
+			return loc, errors.New("Azure storage requires an azure://account/container/prefix location")
 		case "s3":
 			return loc, errors.New("S3 storage requires an s3://bucket/prefix location")
 		case "memory":
@@ -85,6 +87,12 @@ func ParseRepositoryLocation(raw, backend string) (RepositoryLocation, error) {
 	// to select storage. Other explicit selectors must agree with the URL.
 	if backend != "" && backend != "auto" && backend != "local" && backend != kind {
 		return loc, fmt.Errorf("%s repository URL conflicts with storage backend %q", scheme, backend)
+	}
+	if scheme == "azure" {
+		if _, _, _, err := ParseAzureArchive(raw); err != nil {
+			return loc, err
+		}
+		return RepositoryLocation{Backend: kind, Path: raw}, nil
 	}
 	if scheme == "s3" {
 		if _, _, err := ParseS3Archive(raw); err != nil {
@@ -113,8 +121,8 @@ func ParseRepositoryLocation(raw, backend string) (RepositoryLocation, error) {
 }
 
 // Open creates the selected backend. A memory repository lasts for this open
-// instance. S3 selects settings by bucket, and tar uses prefix and progress.
-func (loc RepositoryLocation) Open(s3Options S3Options, tarOptions TarOptions) (Backend, error) {
+// instance. S3 selects by bucket, Azure by account and tar uses prefix and progress.
+func (loc RepositoryLocation) Open(s3Options S3Options, azureOptions AzureOptions, tarOptions TarOptions) (Backend, error) {
 	switch loc.Backend {
 	case "local":
 		return NewLocalBackend(loc.Path), nil
@@ -122,6 +130,8 @@ func (loc RepositoryLocation) Open(s3Options S3Options, tarOptions TarOptions) (
 		return openPacked(loc, tarOptions)
 	case "tar":
 		return NewTarBackend(loc.Path, tarOptions)
+	case "azure":
+		return NewAzureBackend(loc.Path, azureOptions)
 	case "s3":
 		return newS3Backend(loc.Path, s3Options)
 	case "memory":

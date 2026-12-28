@@ -99,7 +99,7 @@ func mergeCount(n int, kind string) string {
 }
 
 // Resolve the source independently of -a, including aliases, tar options and
-// per-bucket credentials. A source is always opened read-only.
+// S3 bucket and Azure account credentials. A source is always opened read-only.
 func repositorySource(source *storage.RepositoryLocation) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		aliases, err := applyConfig(cmd)

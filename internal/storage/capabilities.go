@@ -23,6 +23,15 @@ func physical(b Backend) Backend {
 }
 
 type JournalBackend interface{ DurableJournal() bool }
+
+// BatchedJournal is independent of the provider's writer locking protocol.
+type BatchedJournal interface{ BatchedJournal() bool }
+
+func UsesBatches(b Backend) bool {
+	j, ok := physical(b).(BatchedJournal)
+	return ok && j.BatchedJournal()
+}
+
 type TransactionBackend interface{ TransactionView(string) Backend }
 type IntentAppender interface {
 	Backend
@@ -37,6 +46,9 @@ type ClaimBackend interface {
 }
 type BatchDeleter interface{ DeleteBatch([]string) error }
 
+func (*AzureBackend) BatchedJournal() bool             { return true }
+func (*S3Backend) BatchedJournal() bool                { return true }
+func (*AzureBackend) DurableJournal() bool             { return true }
 func (*LocalBackend) DurableJournal() bool             { return true }
 func (*S3Backend) DurableJournal() bool                { return true }
 func (s *S3Backend) TransactionView(id string) Backend { return s.ForTransaction(id) }
@@ -98,7 +110,7 @@ func PublishConditional(b Backend, key string, data []byte, exists bool, etag st
 	return s.PublishIndex(key, data, exists, etag)
 }
 
-// Streaming avoids materializing a sorted list of S3 keys before the
+// Streaming avoids materializing a sorted list of remote keys before the
 // first verify worker can start. Backends can retain ListBlobs ordering
 // for operations which explicitly require it.
 type KeyStreamer interface {
@@ -106,7 +118,7 @@ type KeyStreamer interface {
 }
 
 func (s *S3Backend) StreamKeys(prefix string, fn func(string) error) error {
-	return s.listObjects(prefix, func(key string, _ *int64) error { return fn(key) })
+	return listRemoteObjects(s, prefix, func(key string, _ *int64) error { return fn(key) })
 }
 func StreamKeys(b Backend, prefix string, fn func(string) error) error {
 	switch x := b.(type) {

@@ -16,6 +16,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: 22
+      - name: Enable Azure Blob Storage integration tests
+        if: runner.os == 'Linux'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/azurite" --ignore-scripts --no-audit --no-fund azurite@3.38.0
+          echo "ERWTENSOEP_AZURITE=$RUNNER_TEMP/azurite/node_modules/.bin/azurite-blob" >> "$GITHUB_ENV"
       - run: go vet ./...
       - run: go test -count=1 ./...
       - run: go test -race -count=1 ./...

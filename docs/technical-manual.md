@@ -35,6 +35,7 @@ erwtensoep/
 │   ├── archiveformat/   Index decoding and archive record checks
 │   ├── fs/              Archive model, operations, validation, tests
 │   ├── storage/         Object-storage interface and backends, tests
+│   ├── testutil/azuretest/ Isolated Azurite process for Azure integration tests
 │   ├── testutil/s3test/  Local S3 HTTP fixture shared by tests
 │   └── progress/        Synchronous operation events and timing
 ├── docs/                User and technical manuals
@@ -72,13 +73,15 @@ erwtensoep/
 | `internal/fs/verify.go`, `rebuild.go` | Object verification and separate index reconstruction. |
 | [`index.go`](../internal/fs/index.go), [`segments.go`](../internal/fs/segments.go) | Index query interface and version 1 segment storage. |
 | [`migrate.go`](../internal/fs/migrate.go), [`identity.go`](../internal/fs/identity.go) | Version conversion and object identity. |
-| `cmd/compare.go`, `internal/fs/compare.go`, `internal/storage/walk.go` | Read-only physical comparison of local, tar/gzip, and S3 repositories, independent of the superblock. |
-| [`internal/storage/backend.go`](../internal/storage/backend.go), [`location.go`](../internal/storage/location.go), `local.go`, [`s3.go`](../internal/storage/s3.go), `memory.go`, `path.go`, `inventory.go` | Object operations, local/S3 fan-out mapping, memory backend, key validation, inventory/pruning. |
+| `cmd/compare.go`, `internal/fs/compare.go`, `internal/storage/walk.go` | Read-only physical comparison of local, tar/gzip, ZIP, S3 and Azure repositories, independent of the superblock. |
+| [`internal/storage/backend.go`](../internal/storage/backend.go), [`location.go`](../internal/storage/location.go), `local.go`, [`s3.go`](../internal/storage/s3.go), [`azure.go`](../internal/storage/azure.go), `memory.go`, `path.go`, `inventory.go` | Object operations, shared fan-out mapping, memory backend, key validation, inventory/pruning. |
 | `internal/storage/tar.go`, `readonly.go`, `internal/tarutil/paths.go` | Direct read-only tar access, backend write protection, and shared tar path/framing rules. |
 
 Direct dependencies declared in [go.mod](../go.mod) are Cobra and pflag for
 commands/options, `go-humanize` for formatted sizes, and `golang.org/x/term` for
-terminal editing and paging. AWS SDK for Go v2 supplies the S3 client, endpoint
+terminal editing and paging. Azure SDK for Go supplies `azblob`, `azcore` and
+`azidentity` for Blob Storage, conditional operations and authentication.
+AWS SDK for Go v2 supplies the S3 client, endpoint
 resolution, signing, and retries; Smithy supplies API/HTTP error types. `x/crypto` provides Argon2id
 and XChaCha20-Poly1305, and `x/sys` supplies Unix system calls. `mousetrap`
 and SDK support modules are indirect dependencies. Gzip, JSON,
@@ -107,7 +110,8 @@ Package `main` registers commands through `init` functions. Cobra's root
    `recipe` skip repository initialization.
 4. Open the selected backend with `RepositoryLocation.Open`. S3 resolves the
    bucket's server, signing region and credential source before constructing
-   the client. Encrypted keys are unlocked on the first signed request.
+   the client. Azure resolves the account and creates its client lazily.
+   Encrypted credentials are unlocked on the first request that needs them.
    Memory creates a fresh store for this invocation.
 
 The CLI resolves names only in repository positions. `repositoryAliases.resolve`
@@ -126,7 +130,7 @@ a superblock. Both locations are validated before scanning starts.
 `merge_repo` resolves both repository names using one configuration load.
 The normal destination checks reject read-only access before opening the
 source. The source backend is selected independently from its URL or path.
-Both repositories share the per-bucket S3 settings and configuration unlock.
+Both repositories share S3 bucket settings, Azure account settings and the configuration unlock.
 
 Configuration uses pointer fields to distinguish an omitted value from zero or
 false. `applyConfigSection` sets the value of each applicable flag unless it
@@ -146,14 +150,14 @@ command-line overrides distinct from shared defaults, even for empty values.
 unknown-field checking and scans JSON tokens for duplicate keys and nulls.
 Ordinary execution uses the same strict decoder and checks supported options
 in the active section. Both paths share command section
-selection, scalar fields, alias resolution, S3 bucket merging and region
+selection, scalar fields, alias resolution, Azure account merging, S3 bucket merging and region
 selection. Inspection validates every section and explicit credential
 reference before writing output. It builds a separate report with redacted
 credential fields and never serializes the original credential structures.
 It can stat a bare path to recognize a tar, but never opens a backend.
 
 `config encrypt` uses the strict JSON decoder and token offsets to replace
-only literal S3 credential strings in shared and command-specific settings.
+only literal S3 and Azure credential strings in shared and command-specific settings.
 It skips environment references. When adding a key to an encrypted file,
 it authenticates the existing fields before encrypting the new values.
 With no new literals it skips password entry and disk writes. It writes
@@ -507,7 +511,7 @@ Storage statistics count the physical sizes, including encryption overhead.
 The transaction journal starts with `ERWTENC1` and a raw base64-encoded
 sealed header followed by LF. Each appended local intent has its own nonce
 and tag, bound to that header and its zero-based position. A partial last
-line precedes the corresponding object creation and can be ignored. Each S3
+line precedes the corresponding object creation and can be ignored. Each S3 or Azure
 journal batch is encrypted separately and bound to its storage key. S3
 keeps its conditional index writes and transaction ownership tags. Lock
 claims, physical object keys, sizes and equality remain visible. Object
@@ -555,7 +559,7 @@ trees in child-before-parent order. Backends without that interface fall back
 to enumerating canonical objects for fsck, with no physical-layout repair.
 
 `storage.BlobSize` uses an optional `BlobSize(string) (int64, error)` method.
-Local storage uses `Stat`, S3 uses `HeadObject`, tar uses the member index and
+Local storage uses `Stat`, S3 uses `HeadObject`, Azure uses `GetProperties`, tar uses the member index and
 memory storage reports buffer length. Other backends fall back to reading
 and counting the object bytes, then closing the reader.
 
@@ -610,7 +614,7 @@ size and modification time against the indexed file, then returns a bounded
 `io.SectionReader` with its own file handle, closed by the caller. Independent
 readers cannot interfere with one another's offsets. `BlobSize` uses indexed
 sizes. Listings and inventory validate the source and translate the same
-fan-out layout used by local and S3 backends. The tar must stay idle during use.
+fan-out layout used by local, S3 and Azure backends. The tar must stay idle during use.
 Memory scales with member paths and metadata, not stored payload bytes; the
 superblock is still loaded into memory by ordinary repository commands.
 
@@ -625,6 +629,47 @@ open until close, context cancellation or process exit. The containing
 file's identity, size and modification time are checked on subsequent reads.
 Neither backend creates member paths on disk. Physical comparison can
 walk ZIP files and stream gzip tars without staging the tar.
+
+### Azure Blob Storage
+
+[`azure_config.go`](../internal/storage/azure_config.go) parses
+`azure://account/container[/prefix]` and selects settings by account.
+The service endpoint defaults to `https://<account>.blob.core.windows.net`.
+The container must exist. Shared Key, SAS and Microsoft Entra ID use the
+Azure SDK's corresponding container client constructors. A single lazy
+client is shared across context-scoped views. The HTTP client refuses
+redirects. Diagnostics retain status and service error codes while omitting
+signed URLs, request headers and response bodies.
+
+[`AzureBackend`](../internal/storage/azure.go) uses block blobs under the
+prefix, with the same fan-out mapping as S3 and local storage. One upload
+installs each object. The configured access tier applies only to new
+`blocks/` uploads. A download returns its own ETag. Only `BlobNotFound`
+means a missing object. Authorization errors and missing containers stop
+the operation. Flat paginated listings verify the prefix, markers and
+sizes before exposing results. [`remote.go`](../internal/storage/remote.go)
+maps physical names to logical keys and builds repair inventories.
+`compare` walks physical names directly. Copies to or from Azure use the
+existing streamed transfer path on the client.
+
+[`azure_writer.go`](../internal/storage/azure_writer.go) coordinates writers
+with [finite blob leases](https://learn.microsoft.com/en-us/rest/api/storageservices/lease-blob).
+The first writer conditionally creates a zero-byte `.erwtensoep-azure-lock`
+blob. It remains after release and is excluded from physical comparisons
+and destination emptiness checks. Writers lease this control blob first,
+then lease the current `superblock.json.gz` if it exists. Creation uses
+`If-None-Match: *`. Replacing an existing index supplies its lease ID and
+the original ETag. The background worker renews 60-second leases every 20
+seconds, including during rollback. Explicit ownership checks renew them
+too. Expiry or a failed renewal cancels in-flight writes and blocks further
+mutations under that lock. `recover --list-locks` reads lease status from
+blob properties. S3 claim receipts and manual claim release are independent.
+
+Azure and S3 opt into [batched journals](#s3-and-azure-transaction-batches)
+independently of their lock types. [Blob Batch](https://learn.microsoft.com/en-us/rest/api/storageservices/blob-batch)
+can partially succeed, so cleanup checks response counts and each subrequest
+before removing the journal. A missing blob is already clean. Unsupported
+batch operations fall back to individual deletes.
 
 ### S3-compatible storage
 
@@ -779,13 +824,13 @@ to the repository library leave logging to the caller.
 
 `storage.WithContext` scopes a backend to the operation while preserving
 the concrete implementation for locking, hard links and native S3 copies.
-S3 reads, writes, listings, server-side copies and conditional index PUTs
+S3 and Azure reads, writes, listings, conditional index PUTs and S3 copies
 receive the operation context. Directory walks, streaming comparisons,
 tar scans, file reads and validation loops check for cancellation between
 units of work. A blocking local system call may have to return first.
 
 Cancellation stops normal work. An ambiguous PUT still requires index
-readback. Rollback, final journal removal and release of the S3 claim use
+readback. Rollback, final journal removal and release of S3 claims or Azure leases use
 independent, bounded contexts so the canceled request cannot prevent cleanup.
 Pending cleanup after publication remains recoverable. Readers can test
 `errors.Is(err, context.Canceled)` even when another error occurred during
@@ -808,17 +853,17 @@ reclaim a [verified stale local claim](#same-machine-s3-recovery).
    digest of the stored index with the bytes originally opened. A missing
    index is a distinct state. Work against a private index until publication.
 2. Before installing new objects, write a `.erwtensoep.transaction` header.
-   Local writers append and sync each key before installation. S3 writers
+   Local writers append and sync each key before installation. S3 and Azure writers
    record batches of new keys before issuing PUT or CopyObject requests.
    Each checkpoint flushes all pending writes before preparing the index.
 3. Recheck the original index and back it up if present. Backup failure
    aborts publication. Record the intended index digest and the sets of new
    and retired objects before publishing a change that needs cleanup.
-4. Replace the index atomically. S3 uses `If-None-Match: *` for creation and
+4. Replace the index atomically. S3 and Azure use `If-None-Match: *` for creation and
    `If-Match` with the original GET's ETag for replacement. For Hetzner
    (`*.your-objectstorage.com`), conditional PUTs send hexadecimal ETags
    without the surrounding quotes expected on GET. This also applies to
-   heartbeat updates. Other endpoints retain the original value. If a provider
+   heartbeat updates. Other endpoints retain the original value. If an S3 provider
    lacks ETags or explicitly rejects conditional writes as unimplemented,
    the claim and another index comparison guard the write. A failed
    precondition never triggers an unconditional retry.
@@ -884,9 +929,9 @@ without taking a writer lock or opening the index. For manual recovery,
 `recover --release-lock CLAIM` still accepts an exact ID, including an
 older claim. It refuses an active local writer.
 
-### S3 transaction batches
+### S3 and Azure transaction batches
 
-[`s3_journal.go`](../internal/fs/s3_journal.go) groups up to 128 new keys
+[`batch_journal.go`](../internal/fs/batch_journal.go) groups up to 128 new keys
 across files, with an 8 MiB limit on buffered payload bytes. A larger
 individual object goes in its own batch. Server-side copies queue a transfer
 operation. The writer checks for existing objects before recording intent,
@@ -895,7 +940,7 @@ and entry descriptors, index segments and snapshot catalogs. A failed batch
 aborts the current transaction, including any earlier files in that batch.
 Previously published checkpoints remain intact.
 
-The S3 staging header contains a `batches` object starting at `count: 0`.
+The object storage staging header contains a `batches` object starting at `count: 0`.
 For each batch, the writer stores a JSON array of logical keys at
 `.erwtensoep-transactions/<transaction-id>/<number>`, numbering pages from
 `00000001`. It then replaces the header with the new count and digest.
@@ -911,8 +956,8 @@ include uploads that never started. Deleting an absent key is harmless.
 The prepared header contains the complete `created` and `retire` lists,
 so recovery after preparation needs no page reads.
 
-Rollback and recovery use `DeleteObjects` for up to 1,000 validated keys
-per request. A per-key error, even in a successful HTTP response, stops
+Rollback and recovery use S3 `DeleteObjects` for up to 1,000 validated keys
+or Azure Blob Batch for up to 256 keys per request. A per-key error, even in a successful HTTP response, stops
 cleanup and leaves the journal available for retry. If multi-delete is
 unavailable, cleanup falls back to individual deletes. The one-minute
 rollback deadline is independent of the original operation. Explicit
@@ -922,7 +967,7 @@ After a staging rollback, recovery sets `batches.cleaning` before deleting
 recorded pages. A retry can then finish cleanup even if some pages are gone.
 Cleanup lists only the current transaction's page prefix. This also finds
 a page written just before a header update. Where supported, S3 deletes
-up to 1,000 pages per request. The writer removes the main journal last.
+up to 1,000 pages per request and Azure deletes up to 256. The writer removes the main journal last.
 Each new transaction, including the one after a merge checkpoint, gets
 its own ID and page sequence.
 
@@ -940,9 +985,9 @@ saved under `superblock.json.gz.recovery.bak` before promotion.
 
 `reachable` computes the live and historical object union. `gc` adds all
 available backup roots and stops on an unreadable index. It only deletes
-canonical unreachable objects after confirming the generation. S3 uses
-batches of up to 1,000 keys, checks individual errors, and can fall back
-to single-key deletion. `prune` recomputes references after applying the
+canonical unreachable objects after confirming the generation. S3 handles
+up to 1,000 keys per batch and Azure handles up to 256. Both check
+individual errors and can fall back to single-key deletion. `prune` recomputes references after applying the
 version and snapshot policies, then publishes via the transaction journal.
 
 `heal` validates replacement bytes against the target descriptors. A donor
@@ -1017,7 +1062,7 @@ The reader splits, hashes and deduplicates blocks in order. A pending ID
 prevents duplicate work before a prior result reaches the index. Workers
 validate existing objects or compress and store missing ones. Each worker
 owns its input buffer until it finishes. The transaction serializes
-local journal appends and S3 batch assembly. S3 uploads run in a bounded
+local journal appends and remote batch assembly. S3 and Azure uploads run in a bounded
 worker queue after the batch is durable. The caller applies results in submission
 order, including byte counters, index changes and progress callbacks.
 All outstanding writes finish before cleanup, checkpoint or publication.
@@ -1072,7 +1117,7 @@ With `merge --single_pass`, `scanTar` streams size-eligible regular files
 through the same block reader during validation. `tarImport` stages distinct
 missing blocks under their normal keys, tracking which objects it created.
 Payload processing keeps only the blocks being processed and the exclusion
-files in memory. Excluded data may be uploaded to S3 before the rules are known.
+files in memory. Excluded data may be uploaded to S3 or Azure before the rules are known.
 
 After the stream validates, the importer selects versions using the final
 rules, processes hard links after regular members and writes only the retained
@@ -1126,7 +1171,7 @@ Use `verify` or `fsck` to check the contents independently.
 `merge_repo --dry-run` uses the same plan and checks for reusable objects
 before counting missing blocks. It skips destination directory creation,
 object writes and index publication. `BlockCopier.Estimate` reads stored
-sizes from file metadata, tar headers or S3 HEAD responses. It compares
+sizes from file metadata, tar headers or S3 and Azure HEAD responses. It compares
 the source file's device with the nearest existing destination directory's
 device and checks whether S3 endpoints match. The report separates logical
 bytes, compressed bytes and estimated direct-copy bytes. No probe writes
@@ -1144,7 +1189,7 @@ per active transfer, including reads from tar sources.
 
 To overlap transfers across small files, `merge_repo` groups up to one version
 per worker. The pending set spans the group. The caller stages missing
-blocks, then blob descriptors and entry descriptors. On S3, a journal
+blocks, then blob descriptors and entry descriptors. On S3 and Azure, a journal
 batch can span several groups. Workers can upload descriptors and copy
 blocks concurrently once the batch is durable.
 
@@ -1380,7 +1425,7 @@ a merge rebuilds them from the active index.
    the live index. Retire physical objects only after this point. A cleanup
    failure leaves the new index and its counts active.
 
-A failed cleanup leaves a journal on local and S3 repositories. Run `recover`
+A failed cleanup leaves a journal on local, S3 and Azure repositories. Run `recover`
 before fsck to finish the pending deletions. Local storage prunes empty
 physical parent directories after each deletion.
 
@@ -1410,7 +1455,7 @@ holding a full set of referring paths for every block.
 
 The method checks referenced metadata and size consistency, but it does not
 decompress block data. Local storage uses file sizes. For multiple referenced
-S3 blocks, `Stats` consumes `ListBlobSizes` pages and counts only the first
+S3 or Azure blocks, `Stats` consumes `ListBlobSizes` pages and counts only the first
 occurrence of each referenced ID. A completed listing missing a referenced
 block is an error. `Stats` uses individual HEAD requests for a single
 referenced block or when the provider denies or lacks listing support.
@@ -1447,12 +1492,13 @@ each accessed block before exposing its bytes, including version 0 blocks.
 ### Archive comparison
 
 `CompareArchives` compares two physical repositories independently of key
-normalization and superblock loading. Either side can be a directory, tar/gzip
-file, or S3 location. `ArchiveWalker` exposes literal storage paths, types,
+normalization and superblock loading. Either side can be a directory, packed
+file, S3 or Azure location. `ArchiveWalker` exposes literal storage paths, types,
 sizes, link targets, and a reader valid during each visit. Local walking does
-not follow child symlinks; S3 listing retains exact physical keys and sizes,
+not follow child symlinks. S3 and Azure listings retain physical keys and sizes,
 including malformed or misplaced objects that normal `ListBlobs` filters out.
-S3 reads use those literal keys without fan-out remapping.
+Both backends read those literal keys without fan-out remapping. Azure skips
+the reserved empty lease blob.
 
 Each side is scanned once. Full mode hashes regular files with SHA-256
 through a bounded buffer. Shallow mode uses metadata. Both include backups,
@@ -1478,11 +1524,11 @@ Plain tar retains the underlying file's seek capability so shallow checks can
 skip payloads. Nonzero trailing bytes are rejected, preventing a concatenated
 tar from silently hiding extra members. Unsafe paths and invalid hard links
 abort checking; duplicate file paths and unsupported types prevent success.
-Shallow S3 comparison only lists objects and their sizes; full comparison also
+Shallow S3 or Azure comparison lists objects and sizes. Full comparison also
 downloads each object. I/O failures abort comparison rather than appearing as
 missing files. The command accepts two positional locations, or the left
 location via `-a`/configuration and the right as an argument. Global backend
-selection applies to the left. Each side resolves S3 settings independently.
+selection applies to the left. Each side resolves S3 and Azure settings independently.
 Explicit global S3 flags override both sides, and right-side flags override
 only the right copy of `storage.S3Options`. Issue callbacks stream discrepancies. Optional progress
 callbacks report the side, visited path counts, and processed regular-file
@@ -1639,8 +1685,22 @@ go test ./cmd -run Integration
 go test ./internal/storage ./internal/fs ./cmd -run S3
 ```
 
+Run the Azure unit tests with `go test ./internal/storage ./internal/fs ./cmd -run Azure`.
+For integration tests, install Azurite in a temporary directory and point
+`ERWTENSOEP_AZURITE` at its executable. Each test starts a loopback-only
+emulator with its own temporary data, account and container. No cloud
+credentials are required.
+
+```sh
+azdir=$(mktemp -d)
+npm install --prefix "$azdir" --ignore-scripts --no-audit --no-fund azurite@3.38.0
+ERWTENSOEP_AZURITE="$azdir/node_modules/.bin/azurite-blob" \
+  go test -count=1 ./internal/storage ./internal/fs ./cmd -run Azure
+```
+
 | Test area | Important behaviors |
 | --- | --- |
+| `internal/storage/azure_test.go`, `internal/fs/azure_test.go`, `cmd/azure_test.go` | URL and request validation, config encryption, both formats, leases, conditional writes, batch cleanup, recovery, encrypted restore and S3 replication. |
 | `internal/fs/snapshot_test.go`, `cmd/phase_eight_test.go` | Snapshot retention, interrupted publication, lost manifests, encrypted migration and transfers, tamper detection, read-only tar restore, local and mock S3 recovery. |
 | `cmd/config_command_test.go` | Strict validation, effective defaults and overrides, alias resolution, credential redaction on both output streams and offline inspection. |
 | `cmd/config_encrypt_test.go` | Credential encryption and tamper detection, safe file replacement, file and environment precedence, separate repository passwords, noninteractive failures and one unlock across two S3 buckets. |

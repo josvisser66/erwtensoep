@@ -21,10 +21,10 @@ func init() {
 	command := &cobra.Command{
 		Use:   "config [COMMAND]",
 		Short: "Validate ~/.erwtensoep.json and show effective settings with credentials redacted",
-		Long: "Validate the complete configuration without opening a repository or contacting S3.\n" +
+		Long: "Validate the complete configuration without opening a repository or contacting cloud storage.\n" +
 			"Print JSON with shared defaults and command-specific differences, or name a\n" +
 			"command to see its merged settings. Global flags override configured values.\n" +
-			"Both S3 keys are redacted. Explicit $NAME references must be set and nonempty.\n" +
+			"S3 and Azure credentials are redacted. Explicit $NAME references must be set and nonempty.\n" +
 			"Inspection checks encrypted fields without prompting for a password.",
 		Example: "  erwtensoep config\n  erwtensoep config --check\n  erwtensoep -a @work config merge\n  erwtensoep config encrypt",
 		Args:    cobra.MaximumNArgs(1),
@@ -132,6 +132,9 @@ func configReport(cmd *cobra.Command, cfg *config, target string) (map[string]an
 		} else if target == "" {
 			maps.DeleteFunc(view, func(k string, v any) bool {
 				// Redaction can make two different credential pairs look equal.
+				if k == "azure-accounts" && section != nil && len(section.AzureAccounts) > 0 {
+					return false
+				}
 				if k == "s3-buckets" && section != nil && (len(section.S3Buckets) > 0 || len(section.S3Credentials) > 0) {
 					return false
 				}
@@ -164,6 +167,7 @@ func resolveConfigLocation(aliases repositoryAliases, address, backend string) (
 
 func effectiveConfig(cmd *cobra.Command, cfg *config, command string, section *config) (map[string]any, error) {
 	view := configDefaults(command)
+	var azure storage.AzureOptions
 	s3 := storage.S3Options{
 		OverrideEndpoint: cmd.Flags().Changed("endpoint-url"),
 		OverrideRegion:   cmd.Flags().Changed("region"),
@@ -173,6 +177,7 @@ func effectiveConfig(cmd *cobra.Command, cfg *config, command string, section *c
 			continue
 		}
 		layer.mergeBuckets(&s3)
+		layer.mergeAzure(&azure)
 		for key, value := range layer.values() {
 			if _, applies := view[key]; applies && !cmd.Flags().Changed(key) {
 				view[key] = value
@@ -200,7 +205,7 @@ func effectiveConfig(cmd *cobra.Command, cfg *config, command string, section *c
 	if len(cfg.Repositories) != 0 {
 		view["repositories"] = cfg.Repositories
 	}
-	var bucket string
+	var bucket, account string
 	if address := view["archive-dir"].(string); address != "" {
 		loc, err := resolveConfigLocation(cfg.Repositories, address, backend)
 		if err != nil {
@@ -214,6 +219,9 @@ func effectiveConfig(cmd *cobra.Command, cfg *config, command string, section *c
 		view["resolved-archive"], view["resolved-backend"] = loc.Path, loc.Backend
 		if storage.Packed(loc.Backend) || (loc.ReadOnly && !cmd.Flags().Changed("read-only")) {
 			view["read-only"] = true
+		}
+		if loc.Backend == "azure" {
+			account, _, _, _ = storage.ParseAzureArchive(loc.Path)
 		}
 		if loc.Backend == "s3" {
 			bucket, _, _ = storage.ParseS3Archive(loc.Path)
@@ -229,6 +237,31 @@ func effectiveConfig(cmd *cobra.Command, cfg *config, command string, section *c
 	view["endpoint_url"], view["region"] = server, region
 	if len(s3.Buckets) > 0 || bucket != "" {
 		view["s3-buckets"] = redactedBuckets(s3, bucket)
+	}
+	if len(azure.Accounts) > 0 || account != "" {
+		accounts := map[string]any{}
+		add := func(name string) {
+			a := azure.Accounts[name]
+			item := map[string]any{"server": a.Endpoint(name), "credentials": "Microsoft Entra ID"}
+			if a.Tier != nil {
+				item["tier"] = *a.Tier
+			}
+			if c := a.Credentials; c != nil && !c.Entra {
+				field := "account-key"
+				if c.SASToken != "" {
+					field = "sas-token"
+				}
+				item["credentials"] = map[string]string{field: "[redacted]"}
+			}
+			accounts[name] = item
+		}
+		for name := range azure.Accounts {
+			add(name)
+		}
+		if account != "" {
+			add(account)
+		}
+		view["azure-accounts"] = accounts
 	}
 	return view, nil
 }

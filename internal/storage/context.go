@@ -15,6 +15,10 @@ func WithContext(ctx context.Context, backend Backend) Backend {
 	switch b := backend.(type) {
 	case *encryptedBackend:
 		return b.withContext(ctx)
+	case *AzureBackend:
+		scoped := *b
+		scoped.ctx = ctx
+		return &scoped
 	case *S3Backend:
 		scoped := *b
 		scoped.ctx = ctx

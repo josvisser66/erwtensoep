@@ -27,7 +27,7 @@ func ensureStorage(options *Options) error {
 		return err
 	}
 	if options.Storage == nil {
-		b, err := loc.Open(options.S3, storage.TarOptions{Prefix: options.TarPrefix, Context: options.ctx(), Events: options.Progress})
+		b, err := loc.Open(options.S3, options.Azure, storage.TarOptions{Prefix: options.TarPrefix, Context: options.ctx(), Events: options.Progress})
 		if err != nil {
 			return err
 		}

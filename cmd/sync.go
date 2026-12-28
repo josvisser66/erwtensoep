@@ -10,7 +10,7 @@ import (
 )
 
 func sourceOptions(cmd *cobra.Command, source storage.RepositoryLocation) (fs.Options, error) {
-	backend, err := source.Open(options.S3, tarOptions(cmd))
+	backend, err := source.Open(options.S3, options.Azure, tarOptions(cmd))
 	if err != nil {
 		return fs.Options{}, fmt.Errorf("source: %w", err)
 	}

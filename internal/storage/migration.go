@@ -9,7 +9,7 @@ import (
 )
 
 // Keep migration writes outside the source, even through a read-only view
-// or a second client pointing at the same bucket.
+// or a second client pointing at the same bucket or container.
 func CheckMigrationRoots(dst, src Backend) error {
 	src = physical(src)
 	if ro, ok := src.(*readOnlyBackend); ok {
@@ -47,6 +47,11 @@ func CheckMigrationRoots(dst, src Backend) error {
 				return overlap
 			}
 		}
+	case *AzureBackend:
+		if s, ok := src.(*AzureBackend); ok && s.account == d.account && s.container == d.container &&
+			(strings.HasPrefix(d.prefix, s.prefix) || strings.HasPrefix(s.prefix, d.prefix)) {
+			return overlap
+		}
 	case *S3Backend:
 		if s, ok := src.(*S3Backend); ok && s.endpoint == d.endpoint && s.bucket == d.bucket &&
 			(strings.HasPrefix(d.prefix, s.prefix) || strings.HasPrefix(s.prefix, d.prefix)) {
@@ -56,13 +61,16 @@ func CheckMigrationRoots(dst, src Backend) error {
 	return nil
 }
 
-// Check under the writer lock. The S3 claim itself is a control object.
+// Check under the writer lock, excluding the provider's own lock objects.
 func RequireEmptyDestination(dst Backend) error {
 	reject := func(name string) error {
 		if name == EncryptionHeader && IsEncrypted(dst) {
 			return nil
 		}
 		return fmt.Errorf("destination must be empty (found %q)", name)
+	}
+	if a, ok := physical(dst).(*AzureBackend); ok {
+		return a.listPhysical("", func(name string, _ *int64) error { return reject(name) })
 	}
 	if s, ok := physical(dst).(*S3Backend); ok {
 		return s.listPhysical("", func(name string, _ *int64) error {

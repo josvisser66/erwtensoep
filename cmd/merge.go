@@ -56,7 +56,7 @@ var mergeCmd = &cobra.Command{
 		"erwtensoep.key safe. Later commands detect encryption automatically.\n" +
 		"By default, each tar is validated before import.\n" +
 		"With --single_pass, blocks are staged as the tar is read. Excluded data\n" +
-		"may reach the destination, including S3, before cleanup. The index is\n" +
+		"may reach the destination, including S3 or Azure, before cleanup. The index is\n" +
 		"updated only after the stream validates. Directory sources are unchanged.",
 	RunE: func(cmd *cobra.Command, args []string) (result error) {
 		if len(args) == 0 {

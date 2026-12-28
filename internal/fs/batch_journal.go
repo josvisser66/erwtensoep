@@ -18,7 +18,7 @@ const (
 	journalBufferSize = 8 << 20
 )
 
-// A non-nil Batches distinguishes even an empty S3 write-ahead journal
+// A non-nil Batches distinguishes even an empty batched write-ahead journal
 // from a legacy journal that needs an ownership scan.
 type journalBatches struct {
 	Count    int    `json:"count"`

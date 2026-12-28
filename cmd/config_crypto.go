@@ -220,6 +220,26 @@ func (k *configKey) deferPair(path credentialPath, pair *storage.S3Credentials) 
 }
 
 func (cfg *config) deferEncryptedCredentials(command string, key *configKey) {
+	for name, account := range cfg.AzureAccounts {
+		c := account.Credentials
+		if c == nil || (!isEncrypted(c.AccountKey) && !isEncrypted(c.SASToken)) {
+			continue
+		}
+		original := *c
+		path := credentialPath{command, "azure-accounts", name}
+		*c = storage.AzureCredentials{Load: func() (storage.AzureCredentials, error) {
+			if err := (storage.AzureAccount{Credentials: &original}).Validate(name); err != nil {
+				return storage.AzureCredentials{}, err
+			}
+			value := original
+			var err error
+			value.AccountKey, err = key.open(original.AccountKey, path.associatedData("account-key"))
+			if err == nil {
+				value.SASToken, err = key.open(original.SASToken, path.associatedData("sas-token"))
+			}
+			return value, err
+		}}
+	}
 	for name, bucket := range cfg.S3Buckets {
 		key.deferPair(credentialPath{command, "s3-buckets", name}, bucket.Credentials)
 	}

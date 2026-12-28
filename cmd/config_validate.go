@@ -122,7 +122,7 @@ func (cfg *config) validateSection(command string, aliases repositoryAliases) er
 		return errors.New("index-cache-bytes must be -1 or nonnegative")
 	}
 	if cfg.StorageBackend != nil && !storage.ValidBackend(*cfg.StorageBackend) {
-		return errors.New("storage-backend must be auto, local, tar, zip, tgz, s3 or memory")
+		return errors.New("storage-backend must be auto, local, tar, zip, tgz, s3, azure or memory")
 	}
 	if cfg.ArchiveDir != nil {
 		if _, err := resolveConfigLocation(aliases, *cfg.ArchiveDir, "auto"); err != nil {
@@ -158,6 +158,21 @@ func (cfg *config) validateSection(command string, aliases repositoryAliases) er
 	if cfg.EndpointURL != nil {
 		if err := storage.ValidateS3Endpoint(*cfg.EndpointURL); err != nil {
 			return fmt.Errorf("endpoint_url: %w", err)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.AzureAccounts)) {
+		account := cfg.AzureAccounts[name]
+		if err := account.Validate(name); err != nil {
+			return fmt.Errorf("azure-accounts: %w", err)
+		}
+		if c := account.Credentials; c != nil {
+			for _, v := range []string{c.AccountKey, c.SASToken} {
+				if isEncrypted(v) {
+					if _, err := parseEncrypted(v); err != nil {
+						return fmt.Errorf("azure-accounts: %w", err)
+					}
+				}
+			}
 		}
 	}
 	for _, bucket := range slices.Sorted(maps.Keys(cfg.S3Buckets)) {

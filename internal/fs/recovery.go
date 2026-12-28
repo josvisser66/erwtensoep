@@ -15,7 +15,7 @@ import (
 )
 
 // The first line is an atomically replaced header. While staging, local
-// writers append one durable object name per line. S3 writers reference
+// writers append one durable object name per line. Object stores reference
 // separate batches of intents. Before publication the header
 // is replaced with both possible outcomes and their exact cleanup sets.
 type journal struct {
@@ -130,8 +130,8 @@ func readJournal(b storage.Backend) (journal, error) {
 		return plan, errors.New("unexpected data after prepared transaction")
 	}
 	if plan.Batches != nil {
-		if _, s3 := storage.Claims(b); !s3 || len(tail) != 0 || !plan.validBatches() {
-			return plan, errors.New("invalid S3 transaction journal header")
+		if !storage.UsesBatches(b) || len(tail) != 0 || !plan.validBatches() {
+			return plan, errors.New("invalid batched transaction journal header")
 		}
 		return plan, nil
 	}

@@ -153,7 +153,7 @@ func (tx *transaction) reset() error {
 		return err
 	}
 	tx.plan.ID = hex.EncodeToString(nonce[:])
-	if _, s3 := storage.Claims(tx.live.storage); s3 {
+	if storage.UsesBatches(tx.live.storage) {
 		tx.plan.Batches = &journalBatches{}
 	}
 	tx.work.storage = storage.ForTransaction(tx.live.storage, tx.plan.ID)
@@ -221,7 +221,7 @@ func (tx *transaction) current(keepBytes bool) (indexState, error) {
 	return state, nil
 }
 
-// Record a single intent before an immediate write. S3 normally goes
+// Record a single intent before an immediate write. Object storage normally goes
 // through enqueue instead so multiple writes share a durable intent.
 func (tx *transaction) track(key string) error {
 	if tx == nil || tx.lock == nil {

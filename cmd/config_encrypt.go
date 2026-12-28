@@ -17,8 +17,8 @@ import (
 func newConfigEncryptCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "encrypt",
-		Short: "Password-protect literal S3 keys in ~/.erwtensoep.json",
-		Long: "Encrypt literal access-key and secret-key values in all buckets and command\n" +
+		Short: "Password-protect literal S3 and Azure credentials in ~/.erwtensoep.json",
+		Long: "Encrypt S3 keys, Azure account keys and SAS tokens in all accounts and command\n" +
 			"sections of ~/.erwtensoep.json. Leave $NAME references unchanged.\n" +
 			"Use --config-password-file FILE or ERWTENSOEP_CONFIG_PASSWORD for unattended\n" +
 			"use. Otherwise enter the password in a terminal and confirm a new one.\n" +
@@ -51,13 +51,17 @@ type configSecret struct {
 }
 
 // Both the current and legacy layouts may also occur in command sections.
-// JSON field names are case-insensitive, but bucket names are exact.
+// JSON field names are case-insensitive, but bucket and account names are exact.
 func secretPath(path []string) (credentialPath, string, error) {
 	var p credentialPath
 	// Match encoding/json's Unicode case folding for struct fields. Simple
 	// lowercasing can miss a credential the ordinary loader would accept.
 	field := path[len(path)-1]
 	switch {
+	case strings.EqualFold(field, "account-key"):
+		field = "account-key"
+	case strings.EqualFold(field, "sas-token"):
+		field = "sas-token"
 	case strings.EqualFold(field, "access-key"):
 		field = "access-key"
 	case strings.EqualFold(field, "secret-key"):
@@ -74,6 +78,8 @@ func secretPath(path []string) (credentialPath, string, error) {
 		}
 	}
 	switch {
+	case len(path) == 4 && strings.EqualFold(path[0], "azure-accounts") && strings.EqualFold(path[2], "credentials"):
+		p.format = "azure-accounts"
 	case len(path) == 4 && strings.EqualFold(path[0], "s3-buckets") && strings.EqualFold(path[2], "credentials"):
 		p.format = "s3-buckets"
 	case len(path) == 3 && strings.EqualFold(path[0], "s3-credentials"):

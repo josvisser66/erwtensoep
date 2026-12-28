@@ -101,6 +101,7 @@ type config struct {
 	Recipe          *config `json:"recipe"`
 
 	Repositories  repositoryAliases                `json:"repositories"`
+	AzureAccounts map[string]storage.AzureAccount  `json:"azure-accounts"`
 	S3Buckets     map[string]storage.S3Bucket      `json:"s3-buckets"`
 	S3Credentials map[string]storage.S3Credentials `json:"s3-credentials"` // Legacy credentials-only format.
 }
@@ -143,6 +144,7 @@ func applyConfig(cmd *cobra.Command) (repositoryAliases, error) {
 		return nil, err
 	}
 	options.S3.Buckets = nil
+	options.Azure.Accounts = nil
 	options.S3.OverrideEndpoint = cmd.Flags().Changed("endpoint-url")
 	options.S3.OverrideRegion = cmd.Flags().Changed("region")
 	cfg, err := loadConfig()
@@ -150,7 +152,7 @@ func applyConfig(cmd *cobra.Command) (repositoryAliases, error) {
 		return nil, err
 	}
 
-	// Both repositories share one unlock, even with separate buckets.
+	// Both repositories share one unlock, even across storage providers.
 	key := &configKey{password: configPassword(cmd)}
 	section := cfg.sections()[commandKey(cmd)]
 	// Validate the settings used by this invocation. Unrelated credentials
@@ -189,11 +191,31 @@ func applyConfigSection(cmd *cobra.Command, cfg *config) {
 		return
 	}
 	cfg.mergeBuckets(&options.S3)
+	cfg.mergeAzure(&options.Azure)
 	for name, value := range cfg.values() {
 		flag := cmd.Flag(name)
 		if flag != nil && !flag.Changed {
 			_ = flag.Value.Set(fmt.Sprint(value))
 		}
+	}
+}
+
+func (cfg *config) mergeAzure(opts *storage.AzureOptions) {
+	if len(cfg.AzureAccounts) > 0 && opts.Accounts == nil {
+		opts.Accounts = make(map[string]storage.AzureAccount)
+	}
+	for name, layer := range cfg.AzureAccounts {
+		a := opts.Accounts[name]
+		if layer.Server != nil {
+			a.Server = layer.Server
+		}
+		if layer.Tier != nil {
+			a.Tier = layer.Tier
+		}
+		if layer.Credentials != nil {
+			a.Credentials = layer.Credentials
+		}
+		opts.Accounts[name] = a
 	}
 }
 

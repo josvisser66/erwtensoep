@@ -170,9 +170,12 @@ func ListWriterClaims(ctx context.Context, backend Backend) ([]WriterClaim, erro
 	if ro, ok := backend.(*readOnlyBackend); ok {
 		backend = ro.Backend
 	}
+	if azure, ok := physical(backend).(*AzureBackend); ok {
+		return azure.listLeases(ctx)
+	}
 	s3, ok := physical(backend).(*S3Backend)
 	if !ok {
-		return nil, errors.New("--list-locks only applies to S3 repositories")
+		return nil, errors.New("--list-locks only applies to S3 or Azure repositories")
 	}
 	b := *s3
 	b.ctx = ctx

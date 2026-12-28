@@ -28,7 +28,9 @@ var rootCmd = &cobra.Command{
 		"bucket under s3-buckets. Credentials contain access-key and secret-key.\n" +
 		"A leading $ in either key reads an environment variable. Without a\n" +
 		"configured pair, S3 uses AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.\n" +
-		"Use 'erwtensoep config encrypt' to password-protect literal keys.\n" +
+		"For azure://account/container/prefix, use Microsoft Entra ID\n" +
+		"or configure an account key or SAS token under azure-accounts.\n" +
+		"Use 'erwtensoep config encrypt' to password-protect literal credentials.\n" +
 		"Supply the configuration password with --config-password-file,\n" +
 		"ERWTENSOEP_CONFIG_PASSWORD or the terminal prompt, in that order.\n\n" +
 		"Use merge --encrypt to create an encrypted version 1 repository.\n" +
@@ -112,7 +114,7 @@ func configureRepository(cmd *cobra.Command) error {
 		}
 	}
 
-	b, err := loc.Open(options.S3, tarOptions(cmd))
+	b, err := loc.Open(options.S3, options.Azure, tarOptions(cmd))
 	if err != nil {
 		return err
 	}

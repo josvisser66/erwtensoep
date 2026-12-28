@@ -10,8 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -104,24 +102,6 @@ func (c S3Credentials) Validate() error {
 		}
 	}
 	return nil
-}
-
-func credentialValue(field, value string) (string, error) {
-	if value == "" {
-		return "", fmt.Errorf("%s is required", field)
-	}
-	name, reference := strings.CutPrefix(value, "$")
-	if !reference {
-		return value, nil
-	}
-	if name == "" {
-		return "", fmt.Errorf("%s needs an environment variable name after $", field)
-	}
-	resolved := os.Getenv(name)
-	if resolved == "" {
-		return "", fmt.Errorf("%s references unset or empty environment variable %q", field, name)
-	}
-	return resolved, nil
 }
 
 func credentialsForBucket(bucket string, entry *S3Credentials) (aws.Credentials, error) {
@@ -235,14 +215,7 @@ func newS3Backend(location string, options S3Options) (*S3Backend, error) {
 }
 
 func (b *S3Backend) objectKey(key string) (string, error) {
-	if key == "" || path.IsAbs(key) || path.Clean(key) != key || key == "." || key == ".." ||
-		strings.HasPrefix(key, "../") || strings.ContainsAny(key, "\\\x00") {
-		return "", pathInvalid("key", key)
-	}
-	if section, hash, ok := splitFanoutKey(key); ok {
-		key = filepath.ToSlash(fanoutPath(section, hash))
-	}
-	return b.prefix + key, nil
+	return remoteObjectKey(b.prefix, key)
 }
 
 func s3ObjectError(op, key string, err error) error {
@@ -357,34 +330,6 @@ func (b *S3Backend) listPhysical(prefix string, fn func(string, *int64) error) e
 	}
 }
 
-func canonicalS3Object(physical string) (string, bool) {
-	section, suffix, _ := strings.Cut(physical, "/")
-	if !archiveSection(section) {
-		return physical, true
-	}
-	hash, ok := hashFromFanout(suffix)
-	return section + "/" + hash, ok
-}
-
-func (b *S3Backend) listObjects(prefix string, fn func(string, *int64) error) error {
-	if prefix == "." {
-		prefix = ""
-	}
-	prefix = strings.TrimSuffix(prefix, "/")
-	if prefix != "" {
-		if _, err := b.objectKey(prefix); err != nil {
-			return err
-		}
-		prefix += "/"
-	}
-	return b.listPhysical(prefix, func(physical string, size *int64) error {
-		if key, ok := canonicalS3Object(physical); ok {
-			return fn(key, size)
-		}
-		return nil
-	})
-}
-
 // Only cache a definite permission or capability failure. A timeout,
 // throttling, a missing key, or an unrecognized error may affect one request.
 func s3OperationUnavailable(err error) bool {
@@ -408,7 +353,7 @@ func s3OperationUnavailable(err error) bool {
 }
 
 func (b *S3Backend) ListBlobSizes(prefix string, fn func(string, int64) error) error {
-	err := b.listObjects(prefix, func(key string, size *int64) error {
+	err := listRemoteObjects(b, prefix, func(key string, size *int64) error {
 		if size == nil || *size < 0 {
 			return fmt.Errorf("S3 object %s has no valid listing size", key)
 		}
@@ -422,44 +367,16 @@ func (b *S3Backend) ListBlobSizes(prefix string, fn func(string, int64) error) e
 }
 
 func (b *S3Backend) ListBlobs(prefix string, fn func(string) error) error {
-	var keys []string
-	if err := b.listObjects(prefix, func(key string, _ *int64) error {
-		keys = append(keys, key)
-		return nil
-	}); err != nil {
-		return err
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		if err := fn(key); err != nil {
-			return err
-		}
-	}
-	return nil
+	return listRemoteKeys(b, prefix, fn)
 }
 
 func (b *S3Backend) InspectArchive() (*Inventory, error) {
-	result := &Inventory{}
-	for _, section := range []string{"blocks/", "blobs/", "entries/"} {
-		if err := b.listPhysical(section, func(physical string, _ *int64) error {
-			if key, ok := canonicalS3Object(physical); ok {
-				result.Objects = append(result.Objects, key)
-			} else {
-				result.InvalidPaths = append(result.InvalidPaths, physical)
-			}
-			return nil
-		}); err != nil {
-			return nil, err
-		}
-	}
-	sort.Strings(result.Objects)
-	sort.Strings(result.InvalidPaths)
-	return result, nil
+	return inspectRemoteArchive(b)
 }
 
 func (b *S3Backend) RemoveInvalidArchivePath(name string) error {
 	section, _, _ := strings.Cut(name, "/")
-	if _, valid := canonicalS3Object(name); valid || !archiveSection(section) || !strings.Contains(name, "/") {
+	if _, valid := canonicalRemoteObject(name); valid || !archiveSection(section) || !strings.Contains(name, "/") {
 		return pathInvalid("repair", name)
 	}
 	// Do not path.Clean this name: S3 permits literal dot components and repeated

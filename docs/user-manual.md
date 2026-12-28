@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Technical manual](technical-manual.md) · [Changes](../CHANGES.md)
 
-Erwtensoep stores versioned backups in a local directory or on S3. It shares
+Erwtensoep stores versioned backups in a directory, on S3 or in Azure Blob Storage. It shares
 identical file contents and data blocks across versions and compresses stored
 objects with gzip. You can also browse and restore a read-only repository
 packed as a tar, gzip tar or ZIP file.
@@ -53,11 +53,11 @@ erwtensoep [GLOBAL OPTIONS] SUBCOMMAND [OPTIONS] [ARGUMENTS...]
 | Global option | Meaning |
 | --- | --- |
 | `-a`, `--archive-dir LOCATION` | Repository `@name`, URL or bare path. Supply it here or in configuration for archive operations. |
-| `--storage-backend NAME` | `auto` selects storage from the location. Also accepts `local`, `tar`, `zip`, `tgz`, `s3`, and `memory`. See the selection rules below. |
+| `--storage-backend NAME` | `auto` selects storage from the location. Also accepts `local`, `tar`, `zip`, `tgz`, `s3`, `azure` and `memory`. See the selection rules below. |
 | `--read-only` | Treat any repository as read-only. Write commands fail before repository access; interactive removal and repairs are also denied. Packed repositories are always read-only. |
 | `--index-cache-bytes N` | Compressed segment cache per query or snapshot walk. Default 32 MiB, `0` uses the default and `-1` disables caching. |
 | `--password-file FILE` | Read the repository password from this file when needed. See [repository encryption](#encrypt-a-repository). |
-| `--config-password-file FILE` | Read the [configuration password](#config-encrypt) for encrypted S3 credentials. Takes precedence over `ERWTENSOEP_CONFIG_PASSWORD`. |
+| `--config-password-file FILE` | Read the [configuration password](#config-encrypt) for encrypted S3 or Azure credentials. Takes precedence over `ERWTENSOEP_CONFIG_PASSWORD`. |
 | `--snapshot NAME` | Read a [saved version 1 generation](#snapshot-commands) with `ls`, `file`, `stats`, `restore`, `verify`, `cli`, `mc`, `diff`, `export` or `mount`. |
 | `-q`, `--quiet` | Suppress progress and timings. Keep results, warnings and errors. |
 | `--progress MODE` | Choose `auto` (default), `quiet` or `json`. See [progress and cancellation](#progress-and-cancellation). |
@@ -85,6 +85,7 @@ for `compare`. The examples below use [names](#named-repositories) such as
 | Tar | `tar:///Volumes/S4/tmp/archive.DeepSpaceX.tar` | Read-only repository in a tar file, with any filename suffix |
 | Gzip tar | `tgz:///backup/repo.tar.gz` | Read-only, spools the decompressed tar to temporary storage |
 | ZIP | `zip:///backup/repo.zip` | Read-only, reads individual members directly |
+| [Azure Blob Storage](#use-azure-blob-storage) | `azure://myaccount/backups/work` | Repository in an existing container. The prefix is optional. |
 | S3 | `s3://my-bucket/backups/work` | Repository under a bucket prefix. Supply the service endpoint separately. |
 | Memory | `memory://` | Fresh temporary store for this command. Its contents disappear when the command exits. |
 
@@ -107,7 +108,7 @@ For S3, [configure each bucket](#configure-s3-by-bucket) or supply
 `--endpoint-url` and `--region`.
 
 The default `auto` and the older `local` backend setting both honor the URL.
-An explicit `tar`, `tgz`, `zip`, `s3`, or `memory` selector must agree with the URL.
+An explicit `tar`, `tgz`, `zip`, `s3`, `azure` or `memory` selector must agree with the URL.
 Merge source operands and restore output directories keep their ordinary
 filesystem path syntax.
 
@@ -143,10 +144,11 @@ erwtensoep compare @deepspace @offsite
 ```
 
 For S3, configure the [bucket's connection settings](#configure-s3-by-bucket)
-using its actual bucket name, here `my-backups`. A name can add
+using its actual bucket name, here `my-backups`. For Azure, use the storage
+account name in [`azure-accounts`](#use-azure-blob-storage). A name can add
 [read-only protection](#protect-a-repository-with-read-only-mode) with
 `"read-only": true`. This applies when you use that name. It does not
-change permissions on the underlying directory or bucket. An explicit
+change permissions on the underlying directory, bucket or container. An explicit
 `--read-only=false` can override this setting on writable backends.
 Packed repositories always remain read-only.
 
@@ -159,7 +161,7 @@ inside an archive and restore destinations always treat `@` literally.
 ## Understand archive paths and versions
 
 The archive location contains erwtensoep's storage objects. Its physical
-directory layout, tar members, or S3 object keys are separate from the file paths displayed
+directory layout, tar members, or cloud object keys are separate from the file paths displayed
 when browsing.
 
 Merging `/home/alice/work` stores `/home/alice/work/documents/notes.txt` as
@@ -471,7 +473,7 @@ A typical block update looks like this.
   just before the final `error` event. A `warning` level on `error_log`
   means the log could not be created or may be incomplete.
 
-Ctrl+C or SIGTERM requests cancellation, including an in-flight S3 request.
+Ctrl+C or SIGTERM requests cancellation, including an in-flight S3 or Azure request.
 Wait for cleanup to finish. A second signal can terminate the process
 immediately. In the interactive shell and `mc`, the terminal's normal
 keyboard controls still apply.
@@ -559,8 +561,8 @@ erwtensoep -a @new --password-file /secure/new.pass merge_repo --encrypt \
   --source-password-file /secure/old.pass @private
 ```
 
-These options are independent of [S3 credential encryption](#config-encrypt).
-An encrypted S3 repository can require both passwords.
+These options are independent of [cloud credential encryption](#config-encrypt).
+An encrypted S3 or Azure repository can require both passwords.
 
 ### Use S3-compatible storage
 
@@ -763,6 +765,87 @@ S3 usage differs from local disk usage:
   three from automatic lifecycle cleanup.
   See [recovery](#recover) if a stopped process left an S3 claim.
 
+### Use Azure Blob Storage
+
+Create a storage account and a private blob container. The URL
+`azure://account/container[/prefix]` selects Azure automatically. Use a
+separate prefix for each repository, for example `homejosv`, `etc` and
+`var` in one container. Avoid nesting repositories. You can use the
+container root for a single repository. Both archive formats work and the
+usual repository encryption, verification and restore options apply.
+
+The default authentication method is Microsoft Entra ID through the Azure
+SDK's `DefaultAzureCredential`. For example, sign in with `az login` on a
+workstation or use a managed identity on Azure. Grant the identity access
+to blob data in the container. A writer needs list, read, create, write,
+delete and blob lease operations. The **Storage Blob Data Contributor**
+role is one option. See [Microsoft's Go setup guide](https://learn.microsoft.com/en-us/azure/storage/blobs/storage-blob-go-get-started).
+
+```sh
+erwtensoep -a azure://myaccount/backups/homejosv merge /home/josv
+erwtensoep -a azure://myaccount/backups/homejosv verify
+erwtensoep -a azure://myaccount/backups/homejosv restore --latest -o /tmp/restored '*'
+```
+
+To use an account key instead, set `AZURE_STORAGE_KEY` in the environment
+and add the following settings to `~/.erwtensoep.json`.
+
+```json
+{
+  "repositories": {
+    "home-azure": { "url": "azure://myaccount/backups/homejosv" }
+  },
+  "azure-accounts": {
+    "myaccount": {
+      "credentials": { "account-key": "$AZURE_STORAGE_KEY" },
+      "tier": "Cool"
+    }
+  }
+}
+```
+
+Each entry applies to all containers in that account. Command sections
+can override `server`, `tier` and the whole `credentials` object separately.
+Choose one authentication method per entry.
+
+- Omit `credentials` or set `"credentials": {"entra": true}` for Microsoft Entra ID.
+- Set `"credentials": {"account-key": "$AZURE_STORAGE_KEY"}` for a storage account key.
+- Set `"credentials": {"sas-token": "$AZURE_STORAGE_SAS_TOKEN"}` for a shared
+  access signature. Supply the query string with or without its leading `?`.
+  Grant access to all repository blobs for the duration of the operation.
+  A read-only connection can use a SAS with read and list permissions.
+
+Keep secrets out of repository URLs. Both secret fields accept explicit
+`$NAME` references or literal values protected by [`config encrypt`](#config-encrypt).
+The normal service endpoint is `https://account.blob.core.windows.net`.
+For a custom endpoint, set `server` to the HTTPS Blob service URL without
+a container, query or fragment. HTTP is allowed only on loopback for
+[Azurite](https://learn.microsoft.com/en-us/azure/storage/common/storage-use-azurite),
+for example `http://127.0.0.1:10000/devstoreaccount1` with an emulator key.
+
+The optional `tier` sets **Hot**, **Cool** or **Cold** on newly uploaded
+data blocks. Other objects and uploads without an explicit tier use the
+account default. Changing the setting leaves existing blocks in place.
+Keep the entire repository online. Exclude it from lifecycle policies
+that delete objects or move them to the offline Archive tier. Retention,
+soft deletion and versioning may keep older data billable after removal.
+Review [Azure access tiers](https://learn.microsoft.com/en-us/azure/storage/blobs/access-tiers-overview)
+before choosing a tier for frequently read or short-lived backups.
+
+Use `replicate` to copy a version 1 repository, including snapshots, to
+a separate Azure prefix. For example, with the source S3 bucket configured,
+preview the transfer and then run it.
+
+```sh
+erwtensoep -a azure://myaccount/backups/replica replicate --dry-run s3://my-bucket/work
+erwtensoep -a azure://myaccount/backups/replica replicate s3://my-bucket/work
+erwtensoep -a azure://myaccount/backups/replica verify
+```
+
+`merge_repo`, `replicate` and `compare` accept Azure on either side.
+Transfers involving Azure pass through the host running erwtensoep.
+See [Azure writer leases](#azure-writer-leases) for interrupted backups.
+
 ### Use a tar file as a read-only repository
 
 Pass an existing tar of a repository as the archive location:
@@ -815,7 +898,7 @@ stored objects.
 
 ### Protect a repository with read-only mode
 
-Use `--read-only` with local or S3 repositories. The setting also works as
+Use `--read-only` with local, S3 or Azure repositories. The setting also works as
 `"read-only": true` globally, in a command section or on a [named
 repository](#named-repositories).
 
@@ -828,7 +911,7 @@ erwtensoep --read-only -a /path/to/archive fsck
 `heal`, `passwd`, `gc`, `prune`, `ln`, top-level `rm`, `rebuild`, mutating `recover`
 operations, `snapshot create`, `snapshot delete`, `tombstone add`,
 `tombstone remove` and `fsck -y` fail
-before opening or indexing the repository, accessing S3, or prompting to create
+before opening or indexing the repository, contacting cloud storage, or prompting to create
 storage. The interactive shell blocks `ln`, `rm` and tombstone placement before
 expanding patterns or prompting. `tombstone list`, command help, navigation
 and read commands remain available. In `mc`, the footer shows **READ ONLY**
@@ -920,7 +1003,7 @@ if a later source fails.
 **Excluded file data may reach the destination.** Erwtensoep writes new
 blocks as it reads, even when a later rule excludes the file. It removes
 unneeded new blocks once all paths are known and attempts cleanup on error.
-For S3 this can mean extra uploads and deletes. A versioned bucket may retain
+For S3 and Azure this can mean extra uploads and deletes. A versioned bucket may retain
 deleted data. Use the default mode when excluded data must stay private.
 If cleanup fails or the process is killed, run [`recover`](#recover)
 before `fsck -n`.
@@ -929,7 +1012,7 @@ Only tar files explicitly passed as sources are expanded. A tar found while
 walking a directory, or a tar member within another tar, is stored as an ordinary
 file. To store a tar container itself, merge its containing directory. Restore,
 CLI browsing, version selection, and sharing work normally for imported entries,
-whether the erwtensoep archive is stored locally or on S3.
+whether the erwtensoep archive is stored locally, on S3 or in Azure.
 
 ### Preview or limit a merge
 
@@ -1082,7 +1165,7 @@ incompressible data; that appears as an increase.
 
 `stats` excludes metadata, superblock backups, unreferenced objects, and
 filesystem allocation overhead. Use your host's `du` on a local archive directory
-for disk usage, or your provider's storage reports for S3. The CLI's `du`
+for disk usage, or your provider's storage reports for S3 or Azure. The CLI's `du`
 instead measures logical sizes of the selected file versions, without
 deduplication; `du --latest` uses the newest versions without asking.
 
@@ -1187,7 +1270,7 @@ command sections include `init`, `merge`, `merge_repo`, `migrate`, `ls`, `file`,
 
 Use the top-level [`repositories` map](#named-repositories) to define names.
 The other settings are `archive-dir`, `storage-backend`, `read-only`, `tar-prefix`,
-`endpoint_url`, `region`, `s3-buckets`, legacy `s3-credentials`, `min-size`, `max-size`,
+`endpoint_url`, `region`, `azure-accounts`, `s3-buckets`, legacy `s3-credentials`, `min-size`, `max-size`,
 `dry-run`, `auto-recover`, `change-detection`, `copy_blocks`, `sb-write-threshold`, `output-dir`,
 `overwrite`, `workers`, `shallow`, `index-cache-bytes`, `encrypt` and `verify-transfers`. Set `change-detection` in the `merge` section and
 `overwrite` in the `restore` section. JSON sizes are
@@ -1212,9 +1295,9 @@ erwtensoep -a @main merge_repo --workers 4 @offsite
 erwtensoep -a @main verify --workers 8
 ```
 
-More workers can help when compression or S3 request latency limits
+More workers can help when compression or cloud request latency limits
 throughput. Each worker can hold a 1 MiB block, compressed data and
-compression buffers. Reduce the count if memory use or S3 throttling
+compression buffers. Reduce the count if memory use or provider throttling
 increases. The count applies to one command. A merge still takes a single
 writer lock and preserves the repository format.
 
@@ -1241,7 +1324,7 @@ the destination and `SOURCE` is the repository to read.
 
 Validate `~/.erwtensoep.json` and print the effective settings as formatted
 JSON. No archive is required. The command never creates a directory, opens a
-repository, indexes a tar or contacts S3. If the optional file is absent,
+repository, indexes a tar or contacts cloud storage. If the optional file is absent,
 erwtensoep reports that on standard error and uses the built-in defaults.
 
 ```sh
@@ -1263,7 +1346,7 @@ it points and which backend will be used. The report accounts for read-only
 aliases and tar storage. For S3, it resolves the server and signing region
 and shows the older `s3-credentials` entries under `s3-buckets`.
 
-Both `access-key` and `secret-key` appear as `[redacted]`, including when
+`access-key`, `secret-key`, `account-key` and `sas-token` appear as `[redacted]`, including when
 they use environment references. The default AWS credential source appears
 as `AWS environment`. The report contains repository paths, bucket names and
 server addresses. Review these before sharing it. Keep the original file,
@@ -1272,18 +1355,18 @@ since the report includes derived fields and cannot restore the hidden keys.
 Validation checks the entire file even when you name a single command.
 It catches malformed JSON, unknown or duplicate keys, nulls, misplaced
 settings, invalid repository references, incompatible backends, unsafe tar
-prefixes, invalid size ranges and incomplete S3 key pairs. Each explicit
-`$NAME` reference must be set and nonempty, including in unused buckets.
+prefixes, invalid size ranges, incomplete S3 key pairs and conflicting Azure credentials. Each explicit
+`$NAME` reference must be set and nonempty, including in unused buckets and accounts.
 Ordinary archive commands also reject unknown and duplicate fields and nulls.
 They look up credentials only for the selected
-buckets. A selected S3 repository needs a server. The check does not test
-default AWS credentials, permissions, connectivity or repository contents.
+buckets and storage accounts. A selected S3 repository needs a server. The check does not test
+default AWS or Microsoft Entra credentials, permissions, connectivity or repository contents.
 For encrypted keys, inspection checks the format without asking for a
 password. Erwtensoep authenticates each protected value when it uses it.
 
 ### `config encrypt`
 
-Run this command after adding literal S3 keys to `~/.erwtensoep.json`.
+Run this command after adding literal S3 keys, Azure account keys or SAS tokens to `~/.erwtensoep.json`.
 
 ```sh
 erwtensoep config encrypt
@@ -1335,21 +1418,22 @@ For an encrypted repository, supply its separate `--password-file FILE`
 alongside either configuration password source.
 
 The command encrypts every literal `access-key` and `secret-key` under
-`s3-buckets` and the older `s3-credentials` map, including command overrides.
+`s3-buckets` and the older `s3-credentials` map. It also encrypts `account-key`
+and `sas-token` under `azure-accounts`. This includes command overrides.
 It preserves `$NAME` references without reading their values. Other settings,
-including bucket names, servers and paths, stay readable. The command
+including bucket and account names, servers and paths, stay readable. The command
 replaces the file atomically with owner-only permissions (`0600`). It makes
 no plaintext backup. Earlier copies and backups may still contain your keys.
 
-Keep each `ENC[v1:…]` value in its original bucket, section and field.
+Keep each `ENC[v1:…]` value in its original bucket or account, section and field.
 After adding or replacing a literal key, rerun `config encrypt`. If encrypted
 keys remain, supply the existing password to protect the new keys.
 If there are no new literal keys, the command exits without reading a
 password or rewriting the file.
 
 Archive commands read the password only when they first need an encrypted
-key to sign an S3 request. One unlock covers the whole invocation, including
-both sides of `compare` or `merge_repo`. Local archives, unused buckets,
+credential for S3 or Azure. One unlock covers the whole invocation, including
+both sides of `compare` or `merge_repo`. Local archives, unused buckets and accounts,
 settings overridden by a command and redacted `config` reports never need
 the configuration password. Using `$NAME` references for both keys or the
 [default AWS environment credentials](#use-default-credentials) also skips
@@ -1366,7 +1450,8 @@ writers, including mounts, and keep an independent backup.
 
 Create an empty repository and write its first index. A missing local directory
 is created without a prompt. An existing destination must be empty. For S3,
-create the bucket first and select an empty prefix.
+create the bucket first. For Azure, create the container first. Use an
+empty prefix in either case.
 
 ```sh
 erwtensoep -a /backup/work init --encrypt
@@ -1401,7 +1486,7 @@ The first change to a legacy header upgrades it, after which older binaries
 cannot open it. **An old password and a copy of the old header can still
 unlock the data.** To change the underlying data key, use
 [`replicate --encrypt`](#replicate-source) with a fresh destination.
-For S3 credentials in the configuration file, use [`config encrypt`](#config-encrypt).
+For S3 or Azure credentials in the configuration file, use [`config encrypt`](#config-encrypt).
 
 #### `prune`
 
@@ -1813,7 +1898,7 @@ or target, or an invalid UTF-8 owner or group name.
 
 Each source saves its completed changes before the next source starts.
 Cancellation preserves previously committed checkpoints and sources.
-An S3 upload batch can contain objects from several files. If the batch
+An S3 or Azure upload batch can contain objects from several files. If the batch
 fails, the merge stops and rolls back changes since the last checkpoint.
 The threshold counts uncompressed object bytes. See [merge tasks](#create-an-archive-and-add-files)
 and [exclusion rules](#preview-or-limit-a-merge).
@@ -1822,7 +1907,7 @@ and [exclusion rules](#preview-or-limit-a-merge).
 
 Convert a version 0 repository into an independent version 1 copy. Select a
 **separate, empty destination** with `-a` and pass the original as `SOURCE`.
-Use a directory, S3 URL or named repository on either side. The source can
+Use a directory, S3 or Azure URL, or named repository on either side. The source can
 also be a packed repository. A read-only source is fine.
 The destination must allow writes, including when previewing.
 To create an [encrypted copy](#encrypt-a-repository), add `--encrypt`.
@@ -1837,7 +1922,7 @@ erwtensoep -a @new fsck -n
 ```
 
 Keep the source idle. Even a preview reads all indexed descriptors and
-decompresses each distinct block once. With S3 this can incur download
+decompresses each distinct block once. With S3 or Azure this can incur download
 charges. `--dry-run` writes nothing and reports counts and uncompressed
 block bytes. `--workers N` controls parallel block reads and writes. Both
 settings can be set under `"migrate"` in `~/.erwtensoep.json`.
@@ -2303,7 +2388,7 @@ and snapshot catalogs. The command needs no repository password and rejects
 `--snapshot`. Independently encrypted copies differ even with identical files.
 Each side accepts a [repository name](#named-repositories) such as
 `@deepspace`, a bare directory or tar file, or a repository URL
-(`file:///`, `tar:///`, `tgz:///`, `zip:///` or `s3://`). For ZIP files,
+(`file:///`, `tar:///`, `tgz:///`, `zip:///`, `s3://` or `azure://`). For ZIP files,
 use `zip:///path/to/repo.zip` or select the `zip` backend explicitly.
 The temporary `memory://` backend has no stored repository to compare.
 Supply both locations as arguments, or select `LEFT` with `-a` /
@@ -2326,13 +2411,14 @@ erwtensoep compare /path/to/archive s3://bucket/backup \
 | `--tar-prefix PREFIX` | Remove this enclosing directory from packed member names on either side. Use `.` for no prefix. By default the first member of each input determines its prefix. |
 | `--left-tar-prefix PREFIX` | Override `--tar-prefix` for the left input only. |
 | `--right-tar-prefix PREFIX` | Override `--tar-prefix` for the right input only. |
-| `--storage-backend BACKEND` | Select the left backend from `auto`, `local`, `tar`, `tgz`, `zip` and `s3`. |
+| `--storage-backend BACKEND` | Select the left backend from `auto`, `local`, `tar`, `tgz`, `zip`, `s3` and `azure`. |
 | `--right-backend BACKEND` | Select the right backend; defaults to `auto` independently of the left. |
 | `--endpoint-url URL`, `--region REGION` | Override the configured server and signing region for both S3 inputs. |
 | `--right-endpoint-url URL`, `--right-region REGION` | Override the S3 endpoint and signing region for the right input. |
 
 Each S3 input independently resolves its [server, signing region and
-credentials](#configure-s3-by-bucket). Comparison requires only
+credentials](#configure-s3-by-bucket). Azure uses the [account settings](#use-azure-blob-storage)
+for each input. Comparison requires only
 list and read permissions. For local files without a conventional extension,
 select the format explicitly with a URL or a backend flag.
 
@@ -2366,7 +2452,7 @@ contents were not checked. Files are never extracted, repaired, or changed,
 and missing inputs are never created. Keep both inputs idle throughout the check.
 
 The progress `paths` count measures visited physical filesystem entries, tar
-members, or S3 objects on the named side; it resets when the other side starts.
+members, or cloud objects on the named side; it resets when the other side starts.
 It includes directory records where present, so it can exceed the final file
 count. It does not count original source paths or saved file versions in the
 superblock. File bytes are the accumulated regular-file payload sizes, scaled
@@ -2374,11 +2460,11 @@ in binary units; tar hard-link aliases do not add payload bytes.
 
 Full mode reads every regular file on both sides, including unmatched files.
 Plain tar payloads can be skipped by seeking in shallow mode; gzip inputs still
-require decompression. Shallow S3 comparison uses listed sizes without
-downloading objects. S3 keys retain their exact physical layout, including
+require decompression. Shallow S3 or Azure comparison uses listed sizes without
+downloading objects. Azure skips the reserved empty lease blob. Cloud keys retain their exact physical layout, including
 unindexed or misplaced objects; only current objects under the selected prefix
 are compared. Large repositories can take substantial time even in shallow
-mode because all directory entries, tar headers, and S3 listings must be visited.
+mode because all directory entries, tar headers, and cloud listings must be visited.
 
 Small comparisons keep file metadata in memory. Larger comparisons sort
 batches in private temporary files. Allow about 49 bytes per file plus
@@ -2396,7 +2482,7 @@ Choose one mode. Both `--list-indexes` and `--list-locks` work on read-only repo
 | Command | When to use it |
 | --- | --- |
 | `recover` | Finish cleanup after an interrupted write. The active index stays in place. |
-| `recover --list-locks` | Inspect [S3 writer claims](#s3-writer-claims) without making changes or opening the index. |
+| `recover --list-locks` | Inspect [S3 writer claims](#s3-writer-claims) or [Azure leases](#azure-writer-leases) without making changes or opening the index. |
 | `recover --release-lock CLAIM` | Release a stopped S3 writer's exact claim and run journal recovery. |
 | `recover --list-indexes` | Inspect the active index and backup generations without changing them. |
 | `recover --restore-index NAME` | Validate a backup and replace the active index with it. |
@@ -2465,9 +2551,10 @@ objects for inspection. Keep a copy before attempting manual repairs.
 
 A local writer lock disappears when its process exits. On S3, check
 [writer claims](#s3-writer-claims) if recovery reports another writer.
+On Azure, check the [blob leases](#azure-writer-leases).
 Journal recovery requires write access.
 
-S3 writers record batches of new object keys before uploading or copying
+S3 and Azure writers record batches of new object keys before uploading or copying
 the objects. This happens automatically with both archive formats. Each
 batch belongs to the current transaction. A merge checkpoint starts a
 fresh transaction, so earlier checkpoints remain committed.
@@ -2475,7 +2562,7 @@ fresh transaction, so earlier checkpoints remain committed.
 After an interruption, `recover` reads the recorded batches and checks the
 active index and snapshots. It can safely replay a batch even when only
 some uploads finished. Rollback and recovery group up to 1,000 deletions
-per request on S3 services that support it. If a request only partly
+per request on S3 services that support it and up to 256 on Azure. If a request only partly
 succeeds, rerun `recover` after resolving the error. The reported count
 includes recorded keys whose uploads never finished. If a required batch
 is missing or damaged, recovery stops before deleting data. Preserve the
@@ -2486,6 +2573,26 @@ before recording its final publication plan, `recover` has to list the
 archive objects and check their ownership metadata individually. This can
 take a long time on a large archive. Use `fsck -n` afterward to identify
 any remaining problems, including incomplete repairs of a damaged index.
+
+#### Azure writer leases
+
+A writer leases the empty `.erwtensoep-azure-lock` blob in the repository
+prefix and the active index when it already exists. The control blob stays
+in place after release. Its presence alone does not indicate an active writer.
+To see active leases without modifying the repository, run
+
+```sh
+erwtensoep -a @home-azure recover --list-locks
+```
+
+One writer can hold both leases. Erwtensoep renews them during long operations
+and stops writing if renewal fails. If a writer crashes, allow up to 60 seconds
+after the last renewal for the leases to expire. Leave the control blob in
+place. `--release-lock` applies only to S3.
+
+After the leases expire, rerun `merge` or `merge_repo` for automatic journal
+recovery, or run `recover` followed by `fsck -n`. Keep `.erwtensoep.transaction`
+and `.erwtensoep-transactions/` intact until recovery finishes.
 
 #### S3 writer claims
 
@@ -2580,7 +2687,7 @@ even `fsck -y`. Use a release that understands that format.
 `-n` and `-y` are mutually exclusive. Without either, discrepancies are listed
 with proposed actions, followed by a confirmation prompt. Declining or EOF
 makes no changes. An already consistent archive needs no confirmation.
-These flags control repair confirmation only. An encrypted S3 key still
+These flags control repair confirmation only. An encrypted cloud credential still
 requires the [configuration password](#config-encrypt).
 
 Verbose progress includes completed/total objects and percentage done for each
@@ -3002,6 +3109,9 @@ or [export rules](#tombstone-export-directory), use the host command line.
 | --- | --- |
 | `archive-dir is required` | Supply `-a` or configure `archive-dir` in `~/.erwtensoep.json`. |
 | `unknown repository` | Check the spelling under `repositories` in `~/.erwtensoep.json`. Use `./@name` for a literal relative path. |
+| Azure `ContainerNotFound` | Create the container first and check the account, container and service endpoint. |
+| Azure HTTP 403 | Check blob data permissions, the selected credential, SAS scope and expiration, and storage account network rules. |
+| Azure writer busy | Run `recover --list-locks` and allow a stopped writer’s leases to expire before retrying. |
 | S3 endpoint is required | Set `server` for the bucket in `s3-buckets`, set a shared `endpoint_url`, or pass `--endpoint-url`. |
 | S3 signing or access error | Check the bucket's `server`, `region` and `credentials`, the default AWS variables and bucket permissions. |
 | S3 removal does not reduce provider usage | Check retained object versions and lifecycle/retention settings; erwtensoep removes current objects, not historical provider versions. |

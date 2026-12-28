@@ -23,6 +23,7 @@ type Options struct {
 	ArchiveDir               string
 	StorageBackend           string
 	S3                       storage.S3Options
+	Azure                    storage.AzureOptions
 	MinSize                  int64
 	MaxSize                  int64
 	SuperblockWriteThreshold int64

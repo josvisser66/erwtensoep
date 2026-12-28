@@ -163,7 +163,7 @@ func TestS3BucketCredentials(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, err := loc.Open(options, TarOptions{})
+		b, err := loc.Open(options, AzureOptions{}, TarOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}

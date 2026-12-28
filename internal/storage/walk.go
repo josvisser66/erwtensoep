@@ -47,6 +47,7 @@ type ArchiveWalkOptions struct {
 	Context            context.Context
 	Backend, TarPrefix string
 	S3                 S3Options
+	Azure              AzureOptions
 }
 
 // ComparisonBackend preserves compare's shorthand for a bare regular file
@@ -75,8 +76,8 @@ func OpenArchiveWalker(location string, options ArchiveWalkOptions) (ArchiveWalk
 	switch loc.Backend {
 	case "memory":
 		return nil, errors.New("compare needs stored objects; memory repositories last for a single invocation")
-	case "s3":
-		b, err := newS3Backend(loc.Path, options.S3)
+	case "s3", "azure":
+		b, err := loc.Open(options.S3, options.Azure, TarOptions{})
 		if err != nil {
 			return nil, err
 		}
