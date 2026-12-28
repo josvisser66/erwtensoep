@@ -757,8 +757,9 @@ S3 usage differs from local disk usage:
   [S3 DeleteObject behavior](https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html)
 - Writers need strongly consistent object reads and prefix listings, user
   metadata support and permission to list, read, write and delete objects
-  under the repository prefix. This includes `.erwtensoep-writers/` and
-  `.erwtensoep.transaction`. Exclude these from automatic lifecycle cleanup.
+  under the repository prefix. This includes `.erwtensoep-writers/`,
+  `.erwtensoep.transaction` and `.erwtensoep-transactions/`. Exclude all
+  three from automatic lifecycle cleanup.
   See [recovery](#recover) if a stopped process left an S3 claim.
 
 ### Use a tar file as a read-only repository
@@ -1186,7 +1187,7 @@ command sections include `init`, `merge`, `merge_repo`, `migrate`, `ls`, `file`,
 Use the top-level [`repositories` map](#named-repositories) to define names.
 The other settings are `archive-dir`, `storage-backend`, `read-only`, `tar-prefix`,
 `endpoint_url`, `region`, `s3-buckets`, legacy `s3-credentials`, `min-size`, `max-size`,
-`dry-run`, `change-detection`, `copy_blocks`, `sb-write-threshold`, `output-dir`,
+`dry-run`, `auto-recover`, `change-detection`, `copy_blocks`, `sb-write-threshold`, `output-dir`,
 `overwrite`, `workers`, `shallow`, `index-cache-bytes`, `encrypt` and `verify-transfers`. Set `change-detection` in the `merge` section and
 `overwrite` in the `restore` section. JSON sizes are
 integer byte counts. Repository addresses use the same name, URL and bare-path rules
@@ -1765,12 +1766,17 @@ or target, or an invalid UTF-8 owner or group name.
 | `--min-size BYTES` | `0` | Smallest regular file to include. |
 | `--max-size BYTES` | `9223372036854775807` | Largest regular file to include. |
 | `--dry-run` | `false` | Preview changes without creating a directory, taking the writer lock or writing archive data. |
+| `--auto-recover` | `true` | [Resolve an unfinished transaction](#automatic-recovery-during-merges) before merging. Dry runs skip recovery. |
+| `--no-auto-recover` | `false` | Stop if a destination journal is pending and leave it for manual recovery. |
 | `--workers N` | `1` | Compress and store up to N blocks of the current file concurrently, including tar members. |
 | `--single_pass` | `false` | Read each tar once. Excluded blocks may be stored temporarily. |
 | `--sb-write-threshold BYTES` | `1000000000` | Flush the index after this many uncompressed object bytes. Checkpoints are deferred during a single-pass tar import. |
 
 Each source saves its completed changes before the next source starts.
-Cancellation preserves previously committed checkpoints and sources. The threshold counts uncompressed object bytes. See [merge tasks](#create-an-archive-and-add-files)
+Cancellation preserves previously committed checkpoints and sources.
+An S3 upload batch can contain objects from several files. If the batch
+fails, the merge stops and rolls back changes since the last checkpoint.
+The threshold counts uncompressed object bytes. See [merge tasks](#create-an-archive-and-add-files)
 and [exclusion rules](#preview-or-limit-a-merge).
 
 ### `migrate SOURCE`
@@ -1844,6 +1850,11 @@ a tar, gzip tar or ZIP copy of a repository. Use `--tar-prefix PREFIX` to
 specify its enclosing directory. To import a tar of ordinary files, use
 [`merge`](#merge-source). The destination must be writable. Keep both
 repositories idle during the merge.
+
+By default, `merge_repo` [resolves a pending journal](#automatic-recovery-during-merges)
+in the destination, even when all source versions are already present.
+Use `--no-auto-recover` to stop if a journal is pending. The source
+always stays read-only.
 
 For a tar repository, erwtensoep first indexes the tar members. It then
 checks both repositories and lists each missing version on stderr as it
@@ -2350,6 +2361,38 @@ Choose one mode. Only `--list-indexes` works on a read-only repository.
 | `recover --list-indexes` | Inspect the active index and backup generations without changing them. |
 | `recover --restore-index NAME` | Validate a backup and replace the active index with it. |
 
+#### Automatic recovery during merges
+
+By default, `merge` and `merge_repo` finish an interrupted write under
+the destination's writer lock before importing any data. To stop when
+there is an unfinished transaction and leave it for manual recovery,
+use `--no-auto-recover`.
+
+```sh
+erwtensoep -a @work merge --no-auto-recover "$HOME/backup-source"
+erwtensoep -a @main merge_repo --no-auto-recover @offsite
+```
+
+To disable automatic recovery for directory or tar imports, add this setting
+to `~/.erwtensoep.json`.
+
+```json
+{
+  "merge": {"auto-recover": false}
+}
+```
+
+Use the same setting under `merge_repo` for repository imports. To enable
+recovery for a single run, pass `--auto-recover`. The older spelling
+`--auto-recover=false` also disables recovery. Use only one recovery flag
+per command. A `--dry-run` always leaves the journal untouched.
+
+Recovery uses the active index to decide which objects to remove. If it
+cannot verify the journal or complete cleanup, the merge stops. Automatic
+recovery never restores a backup index or releases another writer's claim.
+If an S3 claim remains after a crash, follow the [manual recovery steps](#interrupted-writes)
+before retrying.
+
 #### Interrupted writes
 
 Use this command when erwtensoep reports an unfinished transaction after
@@ -2379,10 +2422,25 @@ erwtensoep -a s3://bucket/archive fsck -n
 ```
 
 Claims never expire automatically. Releasing a live writer's claim can
-cause data loss. Journal recovery requires write access. It can take time
-to inspect S3 object metadata after a crash during staging. Use `fsck -n`
-afterward to identify any remaining problems, including incomplete repairs
-of a previously damaged index.
+cause data loss. Journal recovery requires write access.
+
+S3 writers record batches of new object keys before uploading or copying
+the objects. This happens automatically with both archive formats. Each
+batch belongs to the current transaction. A merge checkpoint starts a
+fresh transaction, so earlier checkpoints remain committed.
+
+After an interruption, `recover` reads the recorded batches and checks the
+active index and snapshots. It can safely replay a batch even when only
+some uploads finished. The reported count includes recorded keys whose
+uploads never finished. If a required batch is missing or damaged, recovery
+stops before deleting data. Preserve the journal and its batch objects
+while investigating the failure.
+
+Older S3 journals work with the same command. If an older writer stopped
+before recording its final publication plan, `recover` has to list the
+archive objects and check their ownership metadata individually. This can
+take a long time on a large archive. Use `fsck -n` afterward to identify
+any remaining problems, including incomplete repairs of a damaged index.
 
 #### Inspect or restore an index
 

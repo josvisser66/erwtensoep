@@ -215,7 +215,7 @@ func (sb *Superblock) runMerge(importSource func(*Superblock) (int, int, error))
 	if sb.options.DryRun && sb.preview != nil {
 		base = sb.preview
 	}
-	tx, err := base.beginTransaction(base.options.ctx())
+	tx, err := base.startTransaction(base.options.ctx(), !base.options.NoAutoRecover)
 	if err != nil {
 		return 0, 1, err
 	}

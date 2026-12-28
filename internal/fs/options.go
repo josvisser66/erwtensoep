@@ -29,6 +29,7 @@ type Options struct {
 	ChangeDetection          string
 	Overwrite                string
 	DryRun                   bool
+	NoAutoRecover            bool // Stop a merge if the destination has an unfinished transaction.
 	SinglePass               bool // Stage blocks while reading explicit tar merge sources.
 	ReadOnly                 bool
 	TarPrefix                string

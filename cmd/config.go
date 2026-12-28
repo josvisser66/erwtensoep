@@ -72,6 +72,7 @@ type config struct {
 	MinSize         *int64  `json:"min-size"`
 	MaxSize         *int64  `json:"max-size"`
 	DryRun          *bool   `json:"dry-run"`
+	AutoRecover     *bool   `json:"auto-recover"`
 	CopyBlocks      *bool   `json:"copy_blocks"`
 	ReadOnly        *bool   `json:"read-only"`
 	TarPrefix       *string `json:"tar-prefix"`
@@ -238,6 +239,7 @@ func (cfg *config) values() map[string]any {
 	addValue(v, "min-size", cfg.MinSize)
 	addValue(v, "max-size", cfg.MaxSize)
 	addValue(v, "dry-run", cfg.DryRun)
+	addValue(v, "auto-recover", cfg.AutoRecover)
 	addValue(v, "copy_blocks", cfg.CopyBlocks)
 	addValue(v, "read-only", cfg.ReadOnly)
 	addValue(v, "tar-prefix", cfg.TarPrefix)

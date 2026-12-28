@@ -141,7 +141,7 @@ type blockTransfer struct {
 	stored int64
 }
 
-func (t *blockTransfer) run(m *repoMerge, copier *storage.BlockCopier) error {
+func (t *blockTransfer) prepare(m *repoMerge, copier *storage.BlockCopier) error {
 	id := t.block.ID
 	add, err := m.needsObject(m.dst.blocksDir, id, t.block)
 	if err != nil {
@@ -166,9 +166,21 @@ func (t *blockTransfer) run(m *repoMerge, copier *storage.BlockCopier) error {
 		}
 		return nil
 	}
+	// The coordinator groups S3 copies with other pending writes after
+	// workers have checked which destination keys actually need copying.
+	if m.dst.tx.plan.Batches != nil {
+		return nil
+	}
 	if err := m.dst.tx.track(key); err != nil {
 		return err
 	}
+	return t.copy(m, copier)
+}
+
+func (t *blockTransfer) copy(m *repoMerge, copier *storage.BlockCopier) error {
+	id := t.block.ID
+	key := blobKey(m.dst.blocksDir, id)
+	var err error
 	t.method, err = copier.CopyValidated(key, func(data []byte) error { return checkObject(singleObject{data: data}, key, t.block) })
 	if err == nil && (m.dst.options.VerifyTransfers || storage.IsEncrypted(m.dst.storage) || storage.IsEncrypted(m.src.storage)) {
 		var got *Block
@@ -216,22 +228,38 @@ func (m *repoMerge) stageVersions(copier *storage.BlockCopier, report *MergeRepo
 			}
 			pending[id] = true
 			transfer := blockTransfer{block: m.src.Blocks[id]}
+			record := func() error {
+				report.record(&transfer)
+				options.Progress.Emit(report.event("transfer", options.DryRun))
+				if progress != nil {
+					progress(MergeRepoProgress{MergeRepoReport: *report})
+				}
+				return options.ctx().Err()
+			}
 			err := queue.submit(func() error {
-				if err := transfer.run(m, copier); err != nil {
+				if err := transfer.prepare(m, copier); err != nil {
 					return fmt.Errorf("merging %q: %w", path, err)
 				}
 				return nil
 			}, func() error {
 				delete(pending, id)
 				m.dst.Blocks[id] = transfer.block
-				if transfer.added {
-					report.record(&transfer)
-					options.Progress.Emit(report.event("transfer", options.DryRun))
-					if progress != nil {
-						progress(MergeRepoProgress{MergeRepoReport: *report})
-					}
+				if !transfer.added {
+					return options.ctx().Err()
 				}
-				return options.ctx().Err()
+				if m.dst.tx.plan.Batches == nil {
+					return record()
+				}
+				return m.dst.tx.enqueue(stagedWrite{
+					key: blobKey(m.dst.blocksDir, id),
+					write: func() error {
+						if err := transfer.copy(m, copier); err != nil {
+							return fmt.Errorf("merging %q: %w", path, err)
+						}
+						return nil
+					},
+					apply: record,
+				}, 0)
 			})
 			if err != nil {
 				return err
@@ -284,7 +312,7 @@ func (m *repoMerge) stageVersions(copier *storage.BlockCopier, report *MergeRepo
 			report.Entries++
 		}
 	}
-	return nil
+	return m.dst.tx.flushPending()
 }
 
 // MergeRepositories saves the destination once, after every referenced block
@@ -331,15 +359,28 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 	if err := destination.ctx().Err(); err != nil {
 		return report, err
 	}
-	if len(m.entries) == 0 && (m.dst.readFromDisk || destination.DryRun) {
+	// A no-op import can still have a pending journal. Avoid creating a
+	// writer claim when there is nothing to import or recover.
+	noChanges := len(m.entries) == 0 && (m.dst.readFromDisk || destination.DryRun)
+	needsWriter := !noChanges
+	if noChanges && !destination.DryRun {
+		needsWriter, err = storage.BlobExists(m.dst.storage, storage.JournalKey)
+		if err != nil {
+			return report, err
+		}
+	}
+	var tx *transaction
+	if needsWriter {
+		tx, err = m.dst.startTransaction(destination.ctx(), !destination.NoAutoRecover)
+		if err != nil {
+			return report, err
+		}
+		defer func() { err = tx.finish(err) }()
+	}
+	if noChanges {
 		destination.Progress.Emit(report.event("complete", destination.DryRun))
 		return report, nil
 	}
-	tx, err := m.dst.beginTransaction(m.dst.options.ctx())
-	if err != nil {
-		return report, err
-	}
-	defer func() { err = tx.finish(err) }()
 	// This private destination was opened solely for the merge.
 	m.dst = tx.work
 	copier := storage.NewBlockCopier(m.dst.storage, m.src.storage, copyBlocks)

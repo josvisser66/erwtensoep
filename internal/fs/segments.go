@@ -137,9 +137,15 @@ func stageSection[T any](sb *Superblock, next map[string]string, section string,
 		case err == nil && bytes.Equal(old, out.Bytes()):
 			continue
 		case errors.Is(err, os.ErrNotExist):
-			if err := sb.tx.track(key); err != nil {
-				return err
+			data := out.Bytes()
+			if sb.tx != nil && sb.tx.plan.Batches != nil {
+				// The next segment must not reuse a pending upload's buffer.
+				out = bytes.Buffer{}
 			}
+			if err := sb.stagePut(key, data); err != nil {
+				return fmt.Errorf("%s: %w", key, err)
+			}
+			continue
 		case err != nil:
 			return fmt.Errorf("%s: %w", key, err)
 		case sb.tx == nil || !sb.tx.plan.Repair:

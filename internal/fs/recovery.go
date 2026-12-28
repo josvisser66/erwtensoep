@@ -10,20 +10,22 @@ import (
 	"strings"
 
 	"josvisser.nl/erwtensoep/internal/archiveformat"
+	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
 // The first line is an atomically replaced header. While staging, local
-// writers append one durable object name per line. S3 records the same
-// ownership as metadata on the object itself. Before publication the header
+// writers append one durable object name per line. S3 writers reference
+// separate batches of intents. Before publication the header
 // is replaced with both possible outcomes and their exact cleanup sets.
 type journal struct {
-	ID      string   `json:"id"`
-	Repair  bool     `json:"repair,omitempty"`
-	Base    string   `json:"base"`
-	Target  string   `json:"target,omitempty"`
-	Created []string `json:"created,omitempty"`
-	Retire  []string `json:"retire,omitempty"`
+	ID      string          `json:"id"`
+	Repair  bool            `json:"repair,omitempty"`
+	Base    string          `json:"base"`
+	Target  string          `json:"target,omitempty"`
+	Created []string        `json:"created,omitempty"`
+	Retire  []string        `json:"retire,omitempty"`
+	Batches *journalBatches `json:"batches,omitempty"`
 }
 
 func checkPending(b storage.Backend) error {
@@ -43,11 +45,19 @@ func (tx *transaction) writeJournal() error {
 	if !tx.durable() {
 		return nil
 	}
-	data, err := json.Marshal(tx.plan)
+	return storeJournal(tx.live.storage, tx.plan)
+}
+
+func storeJournal(b storage.Backend, plan journal) error {
+	// Staging updates stay small even for a merge with millions of keys.
+	if plan.Batches != nil && plan.Target == "" {
+		plan.Created, plan.Retire = nil, nil
+	}
+	data, err := json.Marshal(plan)
 	if err != nil {
 		return err
 	}
-	return tx.live.storage.PutBlob(storage.JournalKey, append(data, '\n'))
+	return b.PutBlob(storage.JournalKey, append(data, '\n'))
 }
 
 func (tx *transaction) startJournal() error {
@@ -66,11 +76,28 @@ func (tx *transaction) prepareJournal() error {
 
 func (tx *transaction) clearJournal(b storage.Backend) error {
 	if tx.started && tx.durable() {
-		if err := b.DeleteBlob(storage.JournalKey); err != nil && !errors.Is(err, os.ErrNotExist) {
+		plan := tx.plan
+		if !tx.published {
+			// A failed prepare may have left the staging header in place.
+			plan.Target = ""
+		}
+		if err := removeJournal(b, plan); err != nil {
 			return fmt.Errorf("could not finish transaction journal: %w", err)
 		}
 	}
 	tx.started = false
+	return nil
+}
+
+func removeJournal(b storage.Backend, plan journal) error {
+	if plan.Batches != nil {
+		if err := plan.clearBatches(b); err != nil {
+			return err
+		}
+	}
+	if err := b.DeleteBlob(storage.JournalKey); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return nil
 }
 
@@ -101,6 +128,12 @@ func readJournal(b storage.Backend) (journal, error) {
 	}
 	if plan.Target != "" && len(tail) != 0 {
 		return plan, errors.New("unexpected data after prepared transaction")
+	}
+	if plan.Batches != nil {
+		if _, s3 := storage.Claims(b); !s3 || len(tail) != 0 || !plan.validBatches() {
+			return plan, errors.New("invalid S3 transaction journal header")
+		}
+		return plan, nil
 	}
 	// An incomplete last append cannot have been followed by an object write.
 	for len(tail) > 0 {
@@ -158,23 +191,48 @@ func Recover(options *Options, abandoned string) (count int, err error) {
 			if err := lock.Check(); err != nil {
 				return 0, err
 			}
-			return 0, b.DeleteBlob(storage.JournalKey)
+			return 0, removeJournal(b, plan)
 		}
 	}
 	if err != nil {
 		return 0, fmt.Errorf("cannot verify active index for recovery: %w", err)
 	}
+	return sb.applyJournal(lock, plan, "recover")
+}
+
+// Keep the merge's writer lock throughout recovery and staging. The opened
+// index is checked again against storage before deleting any journal keys.
+func (sb *Superblock) recoverBeforeMerge(lock *storage.WriterLock) error {
+	sb.options.Progress.Emit(progress.Event{Operation: "index", Phase: "auto_recover"})
+	plan, err := readJournal(sb.storage)
+	if err != nil {
+		return fmt.Errorf("automatic recovery: %w", err)
+	}
+	count, err := sb.applyJournal(lock, plan, "index")
+	if err != nil {
+		return fmt.Errorf("automatic recovery: %w", err)
+	}
+	sb.options.Progress.Emit(progress.Event{Operation: "index", Phase: "recovered", Count: int64(count)})
+	return nil
+}
+
+func (sb *Superblock) applyJournal(lock *storage.WriterLock, plan journal, operation string) (int, error) {
+	b, options := sb.storage, sb.options
 	var keys []string
+	var err error
 	switch {
 	case plan.Target != "" && sb.indexID == plan.Target:
 		keys = plan.Retire
 	case sb.indexID == plan.Base:
 		keys = plan.Created
-		if s3, ok := storage.Claims(b); ok && plan.Target == "" {
+		if plan.Target == "" && plan.Batches != nil {
+			keys, err = plan.readBatches(b)
+		} else if s3, ok := storage.Claims(b); ok && plan.Target == "" {
+			// Older staging journals only recorded ownership on each object.
 			keys, err = s3.CreatedBy(plan.ID)
-			if err != nil {
-				return 0, err
-			}
+		}
+		if err != nil {
+			return 0, err
 		}
 	default:
 		return 0, fmt.Errorf("transaction does not match the current index: %w", ErrChanged)
@@ -249,10 +307,10 @@ func Recover(options *Options, abandoned string) (count int, err error) {
 	if current.id != sb.indexID {
 		return 0, ErrChanged
 	}
-	if err := deleteWithProgress(options.ctx(), b, removable, options.Progress, "recover"); err != nil {
+	if err := deleteWithProgress(options.ctx(), b, removable, options.Progress, operation); err != nil {
 		return 0, err
 	}
-	if err := b.DeleteBlob(storage.JournalKey); err != nil {
+	if err := removeJournal(b, plan); err != nil {
 		return 0, err
 	}
 	return len(removable), nil

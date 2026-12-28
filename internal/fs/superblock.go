@@ -147,8 +147,8 @@ func (sb *Superblock) recordWrite(n uint64) {
 	sb.totalBytesWritten += n
 }
 
-// putData may run concurrently for distinct keys. The coordinator records
-// successful writes, updates the index and decides when to checkpoint.
+// putData may run concurrently for distinct keys. The coordinator accounts
+// for staged bytes, updates the index and decides when to checkpoint.
 func (sb *Superblock) putData(key string, data []byte) error {
 	if err := sb.requireWritable(); err != nil {
 		return err
@@ -170,10 +170,7 @@ func (sb *Superblock) putData(key string, data []byte) error {
 	if err := gzipWriter.Close(); err != nil {
 		return err
 	}
-	if err := sb.tx.track(key); err != nil {
-		return err
-	}
-	return sb.storage.PutBlob(key, buf.Bytes())
+	return sb.stagePut(key, buf.Bytes())
 }
 
 // SelectVersion applies an explicit format choice before the first merge.

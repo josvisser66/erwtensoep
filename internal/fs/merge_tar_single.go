@@ -164,6 +164,9 @@ func (t *tarImport) keepBlob(id string) error {
 // Drop excluded candidates after validation, before publishing the index.
 func (t *tarImport) discardUnusedBlocks() error {
 	tx := t.dst.tx
+	if err := tx.flushPending(); err != nil {
+		return err
+	}
 	kept := make([]string, 0, len(tx.plan.Created))
 	for _, key := range tx.plan.Created {
 		id, block := strings.CutPrefix(key, "blocks/")

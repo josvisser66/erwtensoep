@@ -17,9 +17,26 @@ func init() {
 	addMinSizeFlag(mergeCmd)
 	addMaxSizeFlag(mergeCmd)
 	addDryRunFlag(mergeCmd)
+	addAutoRecoverFlags(mergeCmd)
 	mergeCmd.Flags().StringVar(&options.ChangeDetection, "change-detection", "content", "Detect changes by content, precise timestamps or fast whole-second metadata (content, precise, fast)")
 	addSuperblockWriteThresholdFlag(mergeCmd)
 	mergeCmd.Flags().BoolVar(&options.SinglePass, "single_pass", false, "Read each tar source once, temporarily storing blocks even for excluded files")
+}
+
+func addAutoRecoverFlags(cmd *cobra.Command) {
+	cmd.Flags().Bool("auto-recover", true, "Recover a pending destination journal before merging (skipped during --dry-run, never releases S3 claims)")
+	cmd.Flags().BoolVar(&options.NoAutoRecover, "no-auto-recover", false, "Stop if the destination has an unfinished transaction")
+	cmd.MarkFlagsMutuallyExclusive("auto-recover", "no-auto-recover")
+}
+
+func mergeOptions(cmd *cobra.Command) fs.Options {
+	opts := options
+	// An explicit negative flag takes precedence over the configured default.
+	if !cmd.Flags().Changed("no-auto-recover") {
+		enabled, _ := cmd.Flags().GetBool("auto-recover")
+		opts.NoAutoRecover = !enabled
+	}
+	return opts
 }
 
 var mergeCmd = &cobra.Command{
@@ -48,7 +65,7 @@ var mergeCmd = &cobra.Command{
 
 		var log mergeErrorLog
 		defer func() { result = log.finish(cmd.Name(), result) }()
-		opts := options
+		opts := mergeOptions(cmd)
 		opts.Progress = log.reporter(opts.Progress)
 		sb, err := fs.GetSuperblock(&opts)
 		if err != nil {

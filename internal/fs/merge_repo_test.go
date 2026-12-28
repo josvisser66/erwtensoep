@@ -247,6 +247,21 @@ func TestMergeRepoS3Transfers(t *testing.T) {
 			if err != nil || result.Blocks != 1 || (result.ServerCopied == 1) != (mode == "native") {
 				t.Fatalf("S3 transfer: %+v %v", result, err)
 			}
+			if mode == "native" {
+				// The server-side copy and both descriptors share one page.
+				pages := 0
+				for _, r := range target.Requests()[start:] {
+					if r.Method == "PUT" && strings.Contains(r.Path, "/.erwtensoep-transactions/") {
+						pages++
+					}
+					if r.CopySource != "" && pages != 1 {
+						t.Fatal("copy started before journaling")
+					}
+				}
+				if pages != 1 {
+					t.Fatalf("expected one journal batch, got %d", pages)
+				}
+			}
 			var copies, reads int
 			for _, r := range server.Requests()[start:] {
 				if r.CopySource != "" {
@@ -268,8 +283,11 @@ func TestMergeRepoS3Transfers(t *testing.T) {
 				t.Fatalf("repeat: %+v %v", r, err)
 			}
 			for _, r := range target.Requests()[again:] {
+				if r.Method == "HEAD" && r.Path == "/bucket/"+mode+"/"+storage.JournalKey {
+					continue
+				}
 				if r.Method != "GET" || !strings.HasSuffix(r.Path, "/superblock.json.gz") {
-					t.Fatalf("repeat should read only indexes: %+v", r)
+					t.Fatalf("repeat should only read indexes and check the destination journal: %+v", r)
 				}
 			}
 		})

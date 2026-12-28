@@ -106,6 +106,10 @@ func (p *terminalProgress) show(e progress.Event) {
 		fmt.Fprintf(out, "Writing the super block took %s\n", e.Elapsed)
 	case "new_index":
 		fmt.Fprintln(out, "Creating new super block in", e.Path)
+	case "auto_recover":
+		fmt.Fprintln(diag, "Recovering an interrupted transaction before merging...")
+	case "recovered":
+		fmt.Fprintf(diag, "Recovery complete. Objects processed: %d\n", e.Count)
 	case "rebuild_time":
 		fmt.Fprintf(out, "\nRebuilding the super block took %s\n", e.Elapsed)
 	case "entries", "blobs":

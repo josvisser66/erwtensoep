@@ -33,9 +33,8 @@ func (b *LocalBackend) AppendIntent(key string) error {
 	return errors.Join(err, f.Close())
 }
 
-// Tag new S3 objects in their original PUT or CopyObject request. This avoids
-// a separate remote journal append per block. A crash during staging is the
-// only time recovery needs to look up individual ownership tags.
+// Keep tagging PUT and CopyObject requests for compatibility. Only older
+// staging journals without intent batches require a scan of these tags.
 const ownerMetadata = "erwtensoep-transaction"
 
 func (b *S3Backend) ForTransaction(id string) *S3Backend {

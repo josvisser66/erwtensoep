@@ -507,7 +507,8 @@ Storage statistics count the physical sizes, including encryption overhead.
 The transaction journal starts with `ERWTENC1` and a raw base64-encoded
 sealed header followed by LF. Each appended local intent has its own nonce
 and tag, bound to that header and its zero-based position. A partial last
-line precedes the corresponding object creation and can be ignored. S3
+line precedes the corresponding object creation and can be ignored. Each S3
+journal batch is encrypted separately and bound to its storage key. S3
 keeps its conditional index writes and transaction ownership tags. Lock
 claims, physical object keys, sizes and equality remain visible. Object
 authentication does not prevent deletion or replay of an older repository.
@@ -798,13 +799,13 @@ checks its claim again before publication and cleanup. There is no timeout
 that could evict a slow writer. After verifying the owner has stopped,
 `recover --release-lock CLAIM` can remove that exact claim.
 
-1. Acquire the writer lock, reject pending recovery and compare the SHA-256
+1. Acquire the writer lock, resolve or reject pending recovery and compare the SHA-256
    digest of the stored index with the bytes originally opened. A missing
    index is a distinct state. Work against a private index until publication.
 2. Before installing new objects, write a `.erwtensoep.transaction` header.
    Local writers append and sync each key before installation. S3 writers
-   set transaction metadata on PUT and CopyObject. A crash while staging on
-   S3 can require listing objects and reading their ownership metadata.
+   record batches of new keys before issuing PUT or CopyObject requests.
+   Each checkpoint flushes all pending writes before preparing the index.
 3. Recheck the original index and back it up if present. Backup failure
    aborts publication. Record the intended index digest and the sets of new
    and retired objects before publishing a change that needs cleanup.
@@ -824,6 +825,59 @@ active index under the same lock. It refuses unexpected index changes,
 invalid object IDs and any replay that could delete an indexed object.
 If an interrupted repair left its original damaged index active, recovery
 preserves all objects for a new fsck inspection. Recovery preserves the active archive format.
+
+`merge` and `merge_repo` replay pending destination journals by default.
+`--no-auto-recover` or `"auto-recover": false` restores the behavior of
+stopping on a pending journal. Each writer checks the journal under
+the destination lock. If recovery is enabled, the merge uses the same
+validation and cleanup as `recover` against the opened index, rechecking
+the lock and stored index before deletion. It keeps that lock through
+staging and publication. A failed replay stops the merge before staging.
+An import with no missing versions checks for a destination journal
+before acquiring a lock and rechecks under the lock if one was found.
+Recovery never applies to the source or to a dry run. An existing S3 claim
+still requires explicit release by an operator who has verified the
+writer stopped.
+
+### S3 transaction batches
+
+[`s3_journal.go`](../internal/fs/s3_journal.go) groups up to 128 new keys
+across files, with an 8 MiB limit on buffered payload bytes. A larger
+individual object goes in its own batch. Server-side copies queue a transfer
+operation. The writer checks for existing objects before recording intent,
+so reused objects stay out of rollback. A batch may include blocks, blob
+and entry descriptors, index segments and snapshot catalogs. A failed batch
+aborts the current transaction, including any earlier files in that batch.
+Previously published checkpoints remain intact.
+
+The S3 staging header contains a `batches` object starting at `count: 0`.
+For each batch, the writer stores a JSON array of logical keys at
+`.erwtensoep-transactions/<transaction-id>/<number>`, numbering pages from
+`00000001`. It then replaces the header with the new count and digest.
+The digest is SHA-256 of the transaction ID, the previous digest (initially
+empty), and the exact page bytes, concatenated in that order. IDs and digests
+use hexadecimal text. Only after both writes succeed can the batch start
+uploading. Updating the staging header never rewrites earlier key lists.
+
+If staging stops, `recover` reads the numbered pages and checks the complete
+digest chain before validating deletion candidates against the active index
+and snapshots. Missing or corrupt pages stop recovery. Recorded keys may
+include uploads that never started. Deleting an absent key is harmless.
+The prepared header contains the complete `created` and `retire` lists,
+so recovery after preparation needs no page reads.
+
+After a staging rollback, recovery sets `batches.cleaning` before deleting
+recorded pages. A retry can then finish cleanup even if some pages are gone.
+Cleanup lists only the current transaction's page prefix. This also finds
+a page written just before a header update. Where supported, S3 deletes
+up to 1,000 pages per request. The writer removes the main journal last.
+Each new transaction, including the one after a merge checkpoint, gets
+its own ID and page sequence.
+
+For a legacy S3 staging header without `batches`, recovery still lists
+`blocks/`, `blobs/`, `entries/` and `index/` and checks each object's
+`erwtensoep-transaction` metadata with HEAD. Older prepared journals use
+their existing cleanup lists directly. Local journal replay is unchanged.
 
 ### Maintenance and recovery
 
@@ -910,8 +964,9 @@ object operations when using multiple workers.
 The reader splits, hashes and deduplicates blocks in order. A pending ID
 prevents duplicate work before a prior result reaches the index. Workers
 validate existing objects or compress and store missing ones. Each worker
-owns its input buffer until it finishes. `transaction.track` serializes
-journal intents before writes. The caller applies results in submission
+owns its input buffer until it finishes. The transaction serializes
+local journal appends and S3 batch assembly. S3 uploads run in a bounded
+worker queue after the batch is durable. The caller applies results in submission
 order, including byte counters, index changes and progress callbacks.
 All outstanding writes finish before cleanup, checkpoint or publication.
 The same queue handles repository transfers and full verification.
@@ -1036,12 +1091,14 @@ Cancellation stops the transfer. Direct copies use a separate bounded buffer
 per active transfer, including reads from tar sources.
 
 To overlap transfers across small files, `merge_repo` groups up to one version
-per worker. The pending set spans the group. After the group finishes, the
-caller stages its blob descriptors and then its entry descriptors.
+per worker. The pending set spans the group. The caller stages missing
+blocks, then blob descriptors and entry descriptors. On S3, a journal
+batch can span several groups. Workers can upload descriptors and copy
+blocks concurrently once the batch is durable.
 
-The destination writes missing blocks, blob descriptors and entry descriptors
-in dependency order. It backs up the original compressed index and publishes
-the merged index once. An unchanged merge skips all writes. On a handled
+The destination waits for all transfers and requested verification to
+finish. It backs up the original compressed index and publishes
+the merged index once. An unchanged merge skips index publication. On a handled
 failure, cleanup targets only objects added by this run. If publishing
 fails, cleanup requires confirmation that the previous index is still active.
 After an interruption or an ambiguous remote write, run `recover` and then `fsck -n`.
@@ -1540,7 +1597,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | `internal/fs/backup_test.go`, `restore_test.go`, `rebuild_test.go` | Versions, sharing, restoration patterns, independent index reconstruction. |
 | `internal/fs/merge_tar_test.go`, `internal/fs/merge_tar_single_test.go`, `cmd/merge_tar_test.go` | Both tar import modes, forward-only reads, rollback, metadata, hard links, exclusion order, size limits, dry runs, damaged/unsafe sources, fixed block boundaries, warnings, mixed sources and local/S3 round trips. |
 | `internal/fs/progress_test.go`, `cmd/progress_test.go` | Event counts, quiet and JSON output, blocked S3 calls, signals, checkpoints, rollback and restore cancellation. |
-| `internal/fs/transaction_test.go`, `cmd/recover_test.go` | Competing writers, interrupted staging, conditional publication, lost responses, cleanup and recovery. |
+| `internal/fs/transaction_test.go`, `internal/fs/s3_journal_test.go`, `cmd/recover_test.go` | Competing writers, interrupted staging, batched and legacy S3 recovery, conditional publication, lost responses and cleanup retries. |
 | `internal/fs/migrate_test.go`, `cmd/migrate_test.go` | Version conversion, SHA-256 identities, query isolation, segment reuse, rollback, recovery and tar compatibility. |
 | `internal/fs/merge_repo_test.go`, `cmd/merge_repo_test.go` | Version union, dry-run counts and transfer estimates, block reuse, conflicts, rollback, inode identity, source protection, tar import, S3 copy requests and cross-backend fallback. |
 | `internal/storage/tar_test.go`, `readonly_test.go`, `internal/fs/readonly_test.go`, `cmd/tar_backend_test.go` | Tar offset reads, bounds, hard links, malformed/replaced inputs, modern/legacy indexes, read-only API enforcement, early command rejection, configuration overrides, and S3 reads without write requests. |

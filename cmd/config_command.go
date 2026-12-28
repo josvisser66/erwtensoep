@@ -81,6 +81,9 @@ func configDefaults(command string) map[string]any {
 	if command == "merge_repo" {
 		v["verify-transfers"] = false
 	}
+	if command == "merge" || command == "merge_repo" {
+		v["auto-recover"] = true
+	}
 	switch command {
 	case "merge":
 		v["change-detection"] = options.ChangeDetection

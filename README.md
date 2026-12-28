@@ -591,6 +591,22 @@ erwtensoep -a /path/to/archive fsck -n
 
 Plain `recover` keeps the active index. It removes staged additions if the
 index was never published, or finishes pending deletions if publication succeeded.
+On S3, writers record new object keys in batches before uploading them.
+Recovery can read those batches directly. It also recognizes older journals,
+which can require checking ownership metadata across the entire archive.
+
+By default, `merge` and `merge_repo` finish a pending destination transaction
+before importing data. To stop the merge and leave the journal for manual
+recovery, use `--no-auto-recover`.
+
+```sh
+erwtensoep -a @work merge --no-auto-recover "$HOME/backup-source"
+```
+
+To disable automatic recovery for every `merge`, set `"merge": {"auto-recover": false}`
+in `~/.erwtensoep.json`. Dry runs skip recovery. A failed recovery or
+an existing S3 writer claim stops the merge.
+
 For a damaged index, `recover --list-indexes` lists available candidates.
 Read the [index recovery instructions](docs/user-manual.md#inspect-or-restore-an-index) before using
 `recover --restore-index`, which replaces the active index.

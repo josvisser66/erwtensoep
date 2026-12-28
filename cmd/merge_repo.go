@@ -43,7 +43,7 @@ func init() {
 			if err != nil {
 				return err
 			}
-			report, err := fs.MergeRepositories(options, src, copyBlocks, nil)
+			report, err := fs.MergeRepositories(mergeOptions(cmd), src, copyBlocks, nil)
 			if err != nil {
 				return err
 			}
@@ -65,6 +65,7 @@ func init() {
 	}
 	command.Flags().BoolVar(&copyBlocks, "copy_blocks", false, "Copy missing blocks instead of creating local hard links")
 	command.Flags().BoolVar(&options.DryRun, "dry-run", false, "Preview additions and transfer sizes without writing to either repository")
+	addAutoRecoverFlags(command)
 	addWorkersFlag(command)
 	addEncryptionFlags(command, true)
 	command.Flags().BoolVar(&options.VerifyTransfers, "verify-transfers", false, "Validate transferred blocks at the destination before publishing (automatic with encryption)")

@@ -262,6 +262,9 @@ func TestTransactionS3ClaimRecovery(t *testing.T) {
 	if _, err := tx.work.storeBlock(checkHash(data), data); err != nil {
 		t.Fatal(err)
 	}
+	if err := tx.flushPending(); err != nil {
+		t.Fatal(err)
+	}
 	var token string
 	for key := range server.Snapshot() {
 		if strings.HasPrefix(key, "test/.erwtensoep-writers/") {

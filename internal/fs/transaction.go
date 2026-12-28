@@ -32,6 +32,8 @@ var (
 type transaction struct {
 	intents                       int
 	trackMu                       sync.Mutex // Serialize journal intents from parallel block writers.
+	pending                       []stagedWrite
+	pendingBytes                  int
 	live, work                    *Superblock
 	lock                          *storage.WriterLock
 	ctx                           context.Context
@@ -46,6 +48,10 @@ type transaction struct {
 }
 
 func (sb *Superblock) beginTransaction(ctx context.Context) (*transaction, error) {
+	return sb.startTransaction(ctx, false)
+}
+
+func (sb *Superblock) startTransaction(ctx context.Context, autoRecover bool) (*transaction, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -59,10 +65,17 @@ func (sb *Superblock) beginTransaction(ctx context.Context) (*transaction, error
 	if !sb.options.DryRun {
 		lock, err := sb.storage.LockWriter(ctx)
 		if err != nil {
+			if _, s3 := storage.Claims(sb.storage); s3 && autoRecover && errors.Is(err, storage.ErrWriterBusy) {
+				return nil, fmt.Errorf("%w. Run recover --release-lock CLAIM only after confirming the writer has stopped", err)
+			}
 			return nil, err
 		}
 		tx.lock = lock
-		if err := checkPending(sb.storage); err != nil {
+		err = checkPending(sb.storage)
+		if autoRecover && errors.Is(err, ErrRecovery) {
+			err = sb.recoverBeforeMerge(lock)
+		}
+		if err != nil {
 			return nil, errors.Join(err, lock.Release())
 		}
 		if _, err := tx.current(false); err != nil {
@@ -132,6 +145,9 @@ func (tx *transaction) reset() error {
 		return err
 	}
 	tx.plan.ID = hex.EncodeToString(nonce[:])
+	if _, s3 := storage.Claims(tx.live.storage); s3 {
+		tx.plan.Batches = &journalBatches{}
+	}
 	tx.work.storage = storage.ForTransaction(tx.live.storage, tx.plan.ID)
 	return nil
 }
@@ -197,8 +213,8 @@ func (tx *transaction) current(keepBytes bool) (indexState, error) {
 	return state, nil
 }
 
-// track is called only after determining that a key does not already exist.
-// Record intent before the write, since a failed PUT may have reached storage.
+// Record a single intent before an immediate write. S3 normally goes
+// through enqueue instead so multiple writes share a durable intent.
 func (tx *transaction) track(key string) error {
 	if tx == nil || tx.lock == nil {
 		return nil
@@ -210,6 +226,15 @@ func (tx *transaction) track(key string) error {
 	}
 	if err := tx.ctx.Err(); err != nil {
 		return err
+	}
+	if tx.plan.Batches != nil {
+		if err := tx.flushPending(); err != nil {
+			return err
+		}
+		if err := tx.recordBatch([]string{key}); err != nil {
+			tx.checkpointErr = fmt.Errorf("%w: %w", ErrCommit, err)
+		}
+		return tx.checkpointErr
 	}
 	if err := tx.startJournal(); err != nil {
 		tx.checkpointErr = fmt.Errorf("%w: start journal: %w", ErrCommit, err)
@@ -288,6 +313,9 @@ func (tx *transaction) commit() error {
 	w.LastUpdate = time.Now()
 	data, err := w.encodeIndex()
 	if err != nil {
+		return err
+	}
+	if err := tx.flushPending(); err != nil {
 		return err
 	}
 	if err := tx.ctx.Err(); err != nil {
@@ -410,6 +438,9 @@ func (tx *transaction) finish(result error) error {
 // A partial source may have installed blocks before a read or descriptor
 // failed. Preserve prior orphans and any data shared with a completed file.
 func (tx *transaction) discardIncomplete() error {
+	if err := tx.flushPending(); err != nil {
+		return err
+	}
 	w := tx.work
 	used := make(map[string]bool)
 	for _, versions := range w.Entries {

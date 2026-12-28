@@ -317,6 +317,12 @@ func TestEncryptedRepositoryRecovery(t *testing.T) {
 			if err != nil || !bytes.HasPrefix(raw, []byte(storage.CipherMagic)) || bytes.Contains(raw, []byte("blocks/")) {
 				t.Fatalf("journal not sealed: %v", err)
 			}
+			if kind == "s3" {
+				page, err := readRawObject(b, tx.plan.batchKey(1))
+				if err != nil || !bytes.HasPrefix(page, []byte(storage.CipherMagic)) || bytes.Contains(page, []byte("blocks/")) {
+					t.Fatalf("journal batch not sealed: %v", err)
+				}
+			}
 			if err := tx.lock.Release(); err != nil {
 				t.Fatal(err)
 			}

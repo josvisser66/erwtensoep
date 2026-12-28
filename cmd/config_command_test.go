@@ -76,7 +76,7 @@ func TestConfigCommand(t *testing.T) {
 			"bucket":{"region":"bucket-region","credentials":{"access-key":"private-id","secret-key":"$CONFIG_KEY"}},
 			"other":{"server":"https://example.org"}
 		},
-		"merge":{"min-size":0, "max-size":99, "dry-run":true},
+		"merge":{"min-size":0, "max-size":99, "dry-run":true, "auto-recover":false},
 		"verify":{"shallow":false,"workers":8},
 		"cli":{"archive-dir":"@snapshot"},
 		"compare":{"archive-dir":"@remote","s3-buckets":{"bucket":{"region":"other-region"}}}
@@ -91,6 +91,9 @@ func TestConfigCommand(t *testing.T) {
 		t.Fatal(all)
 	}
 	merge := report("merge", "--read-only=false")
+	if merge["auto-recover"] != false || report("merge_repo")["auto-recover"] != true || report("verify")["auto-recover"] != nil {
+		t.Fatal("incorrect auto-recover defaults or scope", all)
+	}
 	if merge["min-size"] != json.Number("0") || merge["max-size"] != json.Number("99") || merge["dry-run"] != true ||
 		merge["sb-write-threshold"] != json.Number("1000000000") || merge["read-only"] != false || merge["shallow"] != nil {
 		t.Fatal(merge)

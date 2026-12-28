@@ -317,10 +317,7 @@ func Replicate(dst, src Options) (report SyncReport, result error) {
 		if dst.DryRun {
 			continue
 		}
-		if err := tx.track(key); err != nil {
-			return report, err
-		}
-		if err := w.storage.PutBlob(key, data); err != nil {
+		if err := w.stagePut(key, data); err != nil {
 			return report, err
 		}
 	}
