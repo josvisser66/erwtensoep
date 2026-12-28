@@ -6,6 +6,19 @@ for current behavior.
 
 ## 2026-12-27
 
+- [`fad0729`](https://github.com/josvisser66/erwtensoep/commit/fad07293e62987fbecd281c35c068e96585badd6)
+  Added [`recover --list-locks`](docs/user-manual.md#s3-writer-claims) to
+  inspect S3 writer claims. On Linux and macOS, `recover` and automatic
+  merge recovery can release a claim from the same machine after 60 seconds
+  without a heartbeat, provided the original process is gone, the local
+  lock is free and the local record confirms all writes have finished.
+  Remote and legacy claims still require manual release.
+  Fixed conditional index writes on Hetzner Object Storage and clarified
+  merge failures when the index cannot be saved. [Rollback and recovery](docs/user-manual.md#interrupted-writes)
+  now delete up to 1,000 staged S3 objects per request where supported.
+  For unattended backups, [`config encrypt`](docs/user-manual.md#config-encrypt)
+  and commands using encrypted S3 credentials accept `--config-password-file`
+  or `ERWTENSOEP_CONFIG_PASSWORD`. The file takes precedence.
 - [`9eaa67a`](https://github.com/josvisser66/erwtensoep/commit/9eaa67abe7c4780c3ab0a6f8f769718edddfd44d)
   `merge` and `merge_repo` now [recover unfinished destination transactions](docs/user-manual.md#automatic-recovery-during-merges)
   by default. Use `--no-auto-recover` or set `"auto-recover": false` to
