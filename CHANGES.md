@@ -4,6 +4,19 @@ Each dated entry links to a commit on `master`, newest first. Command names and
 defaults reflect the code at the time. See the [user manual](docs/user-manual.md)
 for current behavior.
 
+## 2026-12-28
+
+- [`21ffaa7`](https://github.com/josvisser66/erwtensoep/commit/21ffaa724769d628250e919a24df2d21c288e10c)
+  Both archive formats now support [Azure Blob Storage](docs/user-manual.md#use-azure-blob-storage)
+  at `azure://account/container/prefix`. Use an existing container and
+  authenticate with Microsoft Entra ID, an account key or a SAS token.
+  [`config encrypt`](docs/user-manual.md#config-encrypt) protects literal
+  Azure keys and tokens. New data blocks can use the Hot, Cool or Cold tier.
+  Writers use [renewable blob leases](docs/user-manual.md#azure-writer-leases),
+  conditional index updates and batched journals for automatic merge recovery.
+  `recover --list-locks` shows active leases. `merge_repo`, `replicate`
+  and `compare` accept Azure on either side, including transfers to and from S3.
+
 ## 2026-12-27
 
 - [`fad0729`](https://github.com/josvisser66/erwtensoep/commit/fad07293e62987fbecd281c35c068e96585badd6)
