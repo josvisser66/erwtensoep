@@ -57,6 +57,7 @@ erwtensoep [GLOBAL OPTIONS] SUBCOMMAND [OPTIONS] [ARGUMENTS...]
 | `--read-only` | Treat any repository as read-only. Write commands fail before repository access; interactive removal and repairs are also denied. Packed repositories are always read-only. |
 | `--index-cache-bytes N` | Compressed segment cache per query or snapshot walk. Default 32 MiB, `0` uses the default and `-1` disables caching. |
 | `--password-file FILE` | Read the repository password from this file when needed. See [repository encryption](#encrypt-a-repository). |
+| `--config-password-file FILE` | Read the [configuration password](#config-encrypt) for encrypted S3 credentials. Takes precedence over `ERWTENSOEP_CONFIG_PASSWORD`. |
 | `--snapshot NAME` | Read a [saved version 1 generation](#snapshot-commands) with `ls`, `file`, `stats`, `restore`, `verify`, `cli`, `mc`, `diff`, `export` or `mount`. |
 | `-q`, `--quiet` | Suppress progress and timings. Keep results, warnings and errors. |
 | `--progress MODE` | Choose `auto` (default), `quiet` or `json`. See [progress and cancellation](#progress-and-cancellation). |
@@ -1282,16 +1283,56 @@ password. Erwtensoep authenticates each protected value when it uses it.
 
 ### `config encrypt`
 
-Run this command in a terminal after adding literal S3 keys to
-`~/.erwtensoep.json`.
+Run this command after adding literal S3 keys to `~/.erwtensoep.json`.
 
 ```sh
 erwtensoep config encrypt
 ```
 
-Enter a strong, unique password twice. Input stays hidden. Save the password
-in a password manager. If you lose it, you will need to replace the encrypted
-values with credentials from another source.
+Choose a strong, unique configuration password and save it in a password
+manager. If you lose it, you will need to replace the encrypted values with
+credentials from another source.
+
+Both `config encrypt` and commands that use encrypted credentials select
+the password in this order.
+
+1. `--config-password-file FILE` accepts files up to 64 KiB and removes one
+   final line ending (LF, CRLF or CR). Spaces are preserved.
+2. `ERWTENSOEP_CONFIG_PASSWORD` supplies the literal password, including
+   any spaces or line endings. A job scheduler can set it for a backup.
+3. If neither is specified, erwtensoep prompts in a terminal. Input stays
+   hidden. Confirm a new password by typing it twice. Piping a password
+   into standard input fails.
+
+An empty, unreadable or incorrect password source stops the operation.
+Erwtensoep never tries a lower-priority source after a failure. File and
+environment inputs require no interactive confirmation.
+
+For unattended backups, keep the password file outside the repository and
+the directories you back up. Restrict access to the backup account.
+
+```sh
+chmod 600 /secure/config.pass
+erwtensoep --config-password-file /secure/config.pass config encrypt
+erwtensoep --config-password-file /secure/config.pass -a @work merge /data
+```
+
+For several commands in one Bash session, read the password once and
+export it inside a subshell. Each command inherits it until the subshell
+exits.
+
+```bash
+(
+  IFS= read -rs -p "Configuration password: " ERWTENSOEP_CONFIG_PASSWORD || exit 1
+  printf '\n'
+  export ERWTENSOEP_CONFIG_PASSWORD
+  erwtensoep -a @work merge /data &&
+    erwtensoep -a @work stats
+)
+```
+
+For an encrypted repository, supply its separate `--password-file FILE`
+alongside either configuration password source.
 
 The command encrypts every literal `access-key` and `secret-key` under
 `s3-buckets` and the older `s3-credentials` map, including command overrides.
@@ -1302,19 +1343,17 @@ no plaintext backup. Earlier copies and backups may still contain your keys.
 
 Keep each `ENC[v1:…]` value in its original bucket, section and field.
 After adding or replacing a literal key, rerun `config encrypt`. If encrypted
-keys remain, enter the existing password once to protect the new keys.
-If there are no new literal keys, the command exits without prompting or
-rewriting the file.
+keys remain, supply the existing password to protect the new keys.
+If there are no new literal keys, the command exits without reading a
+password or rewriting the file.
 
-Archive commands ask for the password only when they first need an encrypted
+Archive commands read the password only when they first need an encrypted
 key to sign an S3 request. One unlock covers the whole invocation, including
-both sides of `compare` or `merge_repo`. Local archives, unused buckets, settings overridden
-by a command, and redacted `config` reports never trigger a configuration password prompt.
-
-When a password is required, standard input must be a terminal. Piping a
-password or redirecting input fails. For unattended backups, use `$NAME`
-references for **both** keys or use the [default AWS environment
-credentials](#use-default-credentials).
+both sides of `compare` or `merge_repo`. Local archives, unused buckets,
+settings overridden by a command and redacted `config` reports never need
+the configuration password. Using `$NAME` references for both keys or the
+[default AWS environment credentials](#use-default-credentials) also skips
+the configuration password.
 
 ### Repository maintenance and recovery
 
@@ -1767,7 +1806,7 @@ or target, or an invalid UTF-8 owner or group name.
 | `--max-size BYTES` | `9223372036854775807` | Largest regular file to include. |
 | `--dry-run` | `false` | Preview changes without creating a directory, taking the writer lock or writing archive data. |
 | `--auto-recover` | `true` | [Resolve an unfinished transaction](#automatic-recovery-during-merges) before merging. Dry runs skip recovery. |
-| `--no-auto-recover` | `false` | Stop if a destination journal is pending and leave it for manual recovery. |
+| `--no-auto-recover` | `false` | Leave S3 writer claims and pending destination journals for manual recovery. |
 | `--workers N` | `1` | Compress and store up to N blocks of the current file concurrently, including tar members. |
 | `--single_pass` | `false` | Read each tar once. Excluded blocks may be stored temporarily. |
 | `--sb-write-threshold BYTES` | `1000000000` | Flush the index after this many uncompressed object bytes. Checkpoints are deferred during a single-pass tar import. |
@@ -2352,11 +2391,12 @@ A temporary storage error fails the check.
 
 ### `recover`
 
-Choose one mode. Only `--list-indexes` works on a read-only repository.
+Choose one mode. Both `--list-indexes` and `--list-locks` work on read-only repositories.
 
 | Command | When to use it |
 | --- | --- |
 | `recover` | Finish cleanup after an interrupted write. The active index stays in place. |
+| `recover --list-locks` | Inspect [S3 writer claims](#s3-writer-claims) without making changes or opening the index. |
 | `recover --release-lock CLAIM` | Release a stopped S3 writer's exact claim and run journal recovery. |
 | `recover --list-indexes` | Inspect the active index and backup generations without changing them. |
 | `recover --restore-index NAME` | Validate a backup and replace the active index with it. |
@@ -2389,11 +2429,23 @@ per command. A `--dry-run` always leaves the journal untouched.
 
 Recovery uses the active index to decide which objects to remove. If it
 cannot verify the journal or complete cleanup, the merge stops. Automatic
-recovery never restores a backup index or releases another writer's claim.
-If an S3 claim remains after a crash, follow the [manual recovery steps](#interrupted-writes)
-before retrying.
+recovery never restores a backup index. It can release [verified stale S3
+claims](#s3-writer-claims) left by a previous process on this machine.
+`--no-auto-recover` disables both automatic claim release and journal replay.
 
 #### Interrupted writes
+
+The merge byte count and file error count describe source processing.
+The superblock timing includes failed attempts. Check the command's exit
+status to determine whether it finished successfully. With the default
+`--sb-write-threshold` of 1,000,000,000 bytes, a smaller directory merge
+can reach the end of the source before attempting its first index update.
+
+If S3 rejects the update with `412 PreconditionFailed`, erwtensoep reads
+the index again. A message saying `previous index still active` means
+that the latest transaction did not commit. Earlier successful checkpoints
+remain available. Keep the source files and rerun the merge after cleanup.
+If you see `rollback incomplete`, leave the journal in place for recovery.
 
 Use this command when erwtensoep reports an unfinished transaction after
 a crash, failed cleanup or uncertain index update. First confirm that the
@@ -2411,18 +2463,9 @@ the active index. A second run after success is harmless. If the index
 matches neither recorded state, recovery stops and retains the journal and
 objects for inspection. Keep a copy before attempting manual repairs.
 
-A local writer lock disappears when its process exits. An S3 claim remains
-until released. When the error lists an S3 claim, **confirm that the owner
-has stopped on every machine**. A slow or disconnected client may still be
-writing. Only then use the exact claim from the error in place of `CLAIM`.
-
-```sh
-erwtensoep -a s3://bucket/archive recover --release-lock CLAIM
-erwtensoep -a s3://bucket/archive fsck -n
-```
-
-Claims never expire automatically. Releasing a live writer's claim can
-cause data loss. Journal recovery requires write access.
+A local writer lock disappears when its process exits. On S3, check
+[writer claims](#s3-writer-claims) if recovery reports another writer.
+Journal recovery requires write access.
 
 S3 writers record batches of new object keys before uploading or copying
 the objects. This happens automatically with both archive formats. Each
@@ -2431,16 +2474,65 @@ fresh transaction, so earlier checkpoints remain committed.
 
 After an interruption, `recover` reads the recorded batches and checks the
 active index and snapshots. It can safely replay a batch even when only
-some uploads finished. The reported count includes recorded keys whose
-uploads never finished. If a required batch is missing or damaged, recovery
-stops before deleting data. Preserve the journal and its batch objects
-while investigating the failure.
+some uploads finished. Rollback and recovery group up to 1,000 deletions
+per request on S3 services that support it. If a request only partly
+succeeds, rerun `recover` after resolving the error. The reported count
+includes recorded keys whose uploads never finished. If a required batch
+is missing or damaged, recovery stops before deleting data. Preserve the
+journal and its batch objects while investigating the failure.
 
 Older S3 journals work with the same command. If an older writer stopped
 before recording its final publication plan, `recover` has to list the
 archive objects and check their ownership metadata individually. This can
 take a long time on a large archive. Use `fsck -n` afterward to identify
 any remaining problems, including incomplete repairs of a damaged index.
+
+#### S3 writer claims
+
+To see which process holds an S3 archive, run
+
+```sh
+erwtensoep -a s3://bucket/archive recover --list-locks
+```
+
+The listing shows the claim ID and status. New claims also show the
+hostname, PID, operation, creation time, last heartbeat, boot identifier
+and process start value. Times are in UTC. This command works without the
+archive password. Anyone who can read the claim objects can see these
+details, even for encrypted archives.
+
+On Linux and macOS, plain `recover` and merges with automatic recovery
+enabled can reclaim a stopped local writer. Use the same machine, local
+account, cache directory and S3 endpoint as the original backup. Writers
+attempt to refresh their heartbeat every 30 seconds. An old timestamp
+alone never authorizes release. When recovery releases a claim, the
+progress report includes its ID.
+
+| Status | What to do |
+| --- | --- |
+| `active` | The original process still exists. Wait for it to finish. |
+| `recent` | The process is gone but its last heartbeat is less than 60 seconds old. Retry after the grace period. |
+| `stale` | The local lock is free, the previous process is gone or the machine rebooted, and the local record confirms no outstanding writes. Retry the merge or run `recover`. |
+| `remote` or `legacy` | The claim belongs to another machine or an older writer that saved only its ID. Check the original host before manual release. |
+| `unconfirmed` | An S3 request may still be in progress. Confirm that the provider has finished processing it before manual recovery. |
+| `unknown` | Local evidence is unavailable, inconsistent or locked. Check the original host and account. |
+| `invalid` | The claim is malformed. Preserve it for inspection. Automatic and manual release both refuse it. |
+
+Keep the local writer records in the operating system's user cache
+under `erwtensoep/writers/`. When backing up your home directory, `merge`
+skips the active archive's writer directory. Clearing this cache can prevent
+automatic recovery. Hosts with unavailable process identity or local
+records still use S3 claims and require manual confirmation.
+
+**Release a claim manually only after confirming that the original writer
+has stopped and all its requests have finished.** A paused or disconnected
+client can resume and cause data loss. Substitute the exact ID from the
+listing for `CLAIM`. The command refuses to override a held local writer lock.
+
+```sh
+erwtensoep -a s3://bucket/archive recover --release-lock CLAIM
+erwtensoep -a s3://bucket/archive fsck -n
+```
 
 #### Inspect or restore an index
 

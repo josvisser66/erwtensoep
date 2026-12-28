@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -33,36 +32,51 @@ func repositoryPassword(cmd *cobra.Command, source bool) storage.Password {
 }
 
 func passwordInput(cmd *cobra.Command, path, label string) storage.Password {
+	if path != "" {
+		return func(bool) ([]byte, error) {
+			return readPasswordFile(path, "repository")
+		}
+	}
+	return promptedPassword(terminalPasswordPrompt(cmd, "repository"), "repository", label)
+}
+
+func readPasswordFile(path, subject string) ([]byte, error) {
+	const limit = 64 << 10
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s password file: %w", subject, err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(data) > limit {
+		clear(data)
+		return nil, fmt.Errorf("cannot read %s password file (maximum 64 KiB)", subject)
+	}
+	data = bytes.TrimSuffix(bytes.TrimSuffix(data, []byte("\n")), []byte("\r"))
+	if len(data) == 0 {
+		return nil, fmt.Errorf("%s password file is empty", subject)
+	}
+	return data, nil
+}
+
+func promptedPassword(prompt passwordPrompt, subject, label string) storage.Password {
 	return func(create bool) ([]byte, error) {
-		if path != "" {
-			f, err := os.Open(path)
-			if err != nil {
-				return nil, fmt.Errorf("repository password file: %w", err)
-			}
-			defer f.Close()
-			data, err := io.ReadAll(io.LimitReader(f, 65537))
-			if err != nil || len(data) > 65536 {
-				clear(data)
-				return nil, errors.New("cannot read repository password file (maximum 64 KiB)")
-			}
-			return bytes.TrimSuffix(bytes.TrimSuffix(data, []byte("\n")), []byte("\r")), nil
-		}
-		prompt := terminalPasswordPrompt(cmd, "repository")
+		title := label
 		if create {
-			label = "New repository"
+			title = "New " + subject
 		}
-		password, err := prompt(label + " password: ")
+		password, err := prompt(title + " password: ")
 		if err != nil || !create {
 			return password, err
 		}
-		again, err := prompt("Confirm repository password: ")
+		again, err := prompt("Confirm " + subject + " password: ")
 		defer clear(again)
 		if err != nil || !bytes.Equal(password, again) {
 			clear(password)
 			if err != nil {
 				return nil, err
 			}
-			return nil, errors.New("repository passwords do not match")
+			return nil, fmt.Errorf("%s passwords do not match", subject)
 		}
 		return password, nil
 	}

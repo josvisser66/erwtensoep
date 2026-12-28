@@ -105,6 +105,31 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s3Error(w, f.code, f.status)
 		return
 	}
+	if r.Method == http.MethodPost && key == "" && r.URL.Query().Has("delete") {
+		var batch struct {
+			Keys []string `xml:"Object>Key"`
+		}
+		if xml.NewDecoder(r.Body).Decode(&batch) != nil || len(batch.Keys) < 1 || len(batch.Keys) > 1000 {
+			s3Error(w, "MalformedXML", http.StatusBadRequest)
+			return
+		}
+		type failure struct{ Key, Code string }
+		result := struct {
+			XMLName xml.Name  `xml:"DeleteResult"`
+			Errors  []failure `xml:"Error"`
+		}{}
+		for _, name := range batch.Keys {
+			if f, ok := s.faults["DELETE "+name]; ok {
+				result.Errors = append(result.Errors, failure{name, f.code})
+				continue
+			}
+			delete(s.objects, name)
+			delete(s.owners, name)
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		_ = xml.NewEncoder(w).Encode(result)
+		return
+	}
 	if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" {
 		var keys []string
 		for name := range s.objects {

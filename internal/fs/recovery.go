@@ -170,11 +170,14 @@ func Recover(options *Options, abandoned string) (count int, err error) {
 			return 0, err
 		}
 	}
-	lock, err := b.LockWriter(options.ctx())
+	lock, err := b.LockWriter(storage.WriterContext(options.ctx(), "recover", abandoned == ""))
 	if err != nil {
 		return 0, err
 	}
 	defer func() { err = errors.Join(err, lock.Release()) }()
+	for _, token := range lock.Reclaimed {
+		options.Progress.Emit(progress.Event{Operation: "recover", Phase: "reclaimed", Path: token})
+	}
 	plan, err := readJournal(b)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -307,7 +310,7 @@ func (sb *Superblock) applyJournal(lock *storage.WriterLock, plan journal, opera
 	if current.id != sb.indexID {
 		return 0, ErrChanged
 	}
-	if err := deleteWithProgress(options.ctx(), b, removable, options.Progress, operation); err != nil {
+	if err := deleteJournalObjects(options.ctx(), b, removable, options.Progress, operation); err != nil {
 		return 0, err
 	}
 	if err := removeJournal(b, plan); err != nil {

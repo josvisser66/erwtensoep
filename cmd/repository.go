@@ -59,7 +59,8 @@ func policyFor(cmd *cobra.Command) commandPolicy {
 	}
 	if cmd.Name() == "recover" {
 		list, _ := cmd.Flags().GetBool("list-indexes")
-		p.writes = !list
+		locks, _ := cmd.Flags().GetBool("list-locks")
+		p.writes = !list && !locks
 	}
 	return p
 }

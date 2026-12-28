@@ -119,6 +119,9 @@ func (sb *Superblock) readIgnorePatterns(fullPath, relative string, prev *ignore
 }
 
 func (sb *Superblock) walkDir(fullPath, relative string, ip *ignorePatterns) (changes int, errors int, err error) {
+	if sb.tx != nil && sb.tx.lock != nil && fullPath == sb.tx.lock.LocalStateDir {
+		return 0, 0, nil
+	}
 	// Skip the archive directory to avoid self-ingesting metadata.
 	root := sb.options.localArchiveDir
 	if root != "" && (fullPath == root || strings.HasPrefix(fullPath, strings.TrimSuffix(root, "/")+"/")) {
@@ -215,7 +218,7 @@ func (sb *Superblock) runMerge(importSource func(*Superblock) (int, int, error))
 	if sb.options.DryRun && sb.preview != nil {
 		base = sb.preview
 	}
-	tx, err := base.startTransaction(base.options.ctx(), !base.options.NoAutoRecover)
+	tx, err := base.startTransaction(base.options.ctx(), "merge")
 	if err != nil {
 		return 0, 1, err
 	}

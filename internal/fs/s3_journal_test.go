@@ -237,6 +237,84 @@ func TestS3JournalCheckpoint(t *testing.T) {
 	checkMergedRepo(t, opts)
 }
 
+func TestS3JournalBulkRollback(t *testing.T) {
+	server, b := transactionS3(t)
+	opts := repoWithFile(t, b, "original", []byte("keep"))
+	before := server.Snapshot()
+	tx, err := openTransactionTest(t, &opts).beginTransaction(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A prepared journal is self-contained. Only a few uploads need to
+	// exist since recovery must also tolerate keys already rolled back.
+	const count = 2002
+	for i := range count {
+		key := fmt.Sprintf("entries/%016x", i)
+		tx.plan.Created = append(tx.plan.Created, key)
+		if i == 0 || i == 1001 || i == count-1 {
+			if err := b.PutBlob(key, []byte("staged")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	tx.plan.Target = strings.Repeat("f", 64)
+	if err := tx.writeJournal(); err != nil {
+		t.Fatal(err)
+	}
+	const denied = "test/entries/0000/0000/0000/03e9"
+	server.Fail("DELETE", denied, "AccessDenied", 403)
+	start := len(server.Requests())
+	err = tx.finish(ErrCommit)
+	if !errors.Is(err, ErrRecovery) || !strings.Contains(err.Error(), "AccessDenied") {
+		t.Fatalf("partial rollback ignored: %v", err)
+	}
+	assertDeletes := func(want int) {
+		t.Helper()
+		var batches int
+		for _, r := range server.Requests()[start:] {
+			if r.Method == "POST" && strings.Contains(r.Query, "delete") {
+				batches++
+			}
+			if r.Method == "DELETE" && strings.Contains(r.Path, "/entries/") {
+				t.Fatal("unexpected individual entry deletion")
+			}
+		}
+		if batches != want {
+			t.Fatalf("got %d deletion requests, want %d", batches, want)
+		}
+	}
+	assertDeletes(2)
+	partial := server.Snapshot()
+	if partial["test/"+storage.JournalKey] == nil || partial[denied] == nil || partial["test/entries/0000/0000/0000/0000"] != nil {
+		t.Fatal("unexpected partial rollback state")
+	}
+	server.Fail("DELETE", denied, "", 0)
+	start = len(server.Requests())
+	if n, err := Recover(&opts, ""); err != nil || n != count {
+		t.Fatalf("recover: %d %v", n, err)
+	}
+	assertDeletes(3)
+	if !reflect.DeepEqual(before, server.Snapshot()) {
+		t.Fatal("recovery changed the original archive or left staged objects")
+	}
+}
+
+func TestS3JournalBulkFallback(t *testing.T) {
+	server, b := transactionS3(t)
+	keys := []string{"entries/0123456789abcdef", "blocks/a5256832daa33ea7"}
+	for code, status := range map[string]int{"NotImplemented": 501, "MissingContentMD5": 400} {
+		for _, key := range keys {
+			if err := b.PutBlob(key, []byte("staged")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		server.Fail("POST", "", code, status)
+		if err := deleteJournalObjects(context.Background(), b, keys, nil, ""); err != nil || len(server.Snapshot()) > 0 {
+			t.Fatalf("individual deletion fallback for %s: %v", code, err)
+		}
+	}
+}
+
 func TestS3MergeAutoRecover(t *testing.T) {
 	server, b := transactionS3(t)
 	sb, opts := snapshotFixture(t, b, true)

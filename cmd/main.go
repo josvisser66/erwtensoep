@@ -28,7 +28,9 @@ var rootCmd = &cobra.Command{
 		"bucket under s3-buckets. Credentials contain access-key and secret-key.\n" +
 		"A leading $ in either key reads an environment variable. Without a\n" +
 		"configured pair, S3 uses AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.\n" +
-		"Use 'erwtensoep config encrypt' to password-protect literal keys.\n\n" +
+		"Use 'erwtensoep config encrypt' to password-protect literal keys.\n" +
+		"Supply the configuration password with --config-password-file,\n" +
+		"ERWTENSOEP_CONFIG_PASSWORD or the terminal prompt, in that order.\n\n" +
 		"Use merge --encrypt to create an encrypted version 1 repository.\n" +
 		"Use snapshot create NAME to save a generation and --snapshot NAME\n" +
 		"to read it. See 'erwtensoep snapshot --help' for examples.",
@@ -89,6 +91,7 @@ func init() {
 	addBackendFlag(rootCmd)
 	rootCmd.PersistentFlags().Int64Var(&options.CacheBytes, "index-cache-bytes", 32<<20, "Bound compressed index cache per operation in bytes (-1 disables)")
 	rootCmd.PersistentFlags().StringVar(&passwordFile, "password-file", "", "Read the repository password from a file instead of a terminal")
+	rootCmd.PersistentFlags().String("config-password-file", "", "Read the configuration password from a file, overriding ERWTENSOEP_CONFIG_PASSWORD")
 	rootCmd.PersistentFlags().StringVar(&options.Snapshot, "snapshot", "", "Open a named snapshot read-only (ls, file, restore, stats, verify, cli, mc, diff, export, mount)")
 }
 

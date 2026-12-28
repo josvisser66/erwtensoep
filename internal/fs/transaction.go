@@ -48,10 +48,10 @@ type transaction struct {
 }
 
 func (sb *Superblock) beginTransaction(ctx context.Context) (*transaction, error) {
-	return sb.startTransaction(ctx, false)
+	return sb.startTransaction(ctx, "")
 }
 
-func (sb *Superblock) startTransaction(ctx context.Context, autoRecover bool) (*transaction, error) {
+func (sb *Superblock) startTransaction(ctx context.Context, mergeOperation string) (*transaction, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -63,14 +63,22 @@ func (sb *Superblock) startTransaction(ctx context.Context, autoRecover bool) (*
 	}
 	tx := &transaction{live: sb, ctx: ctx, backup: sb.sbFile + ".bak"}
 	if !sb.options.DryRun {
-		lock, err := sb.storage.LockWriter(ctx)
+		autoRecover := mergeOperation != "" && !sb.options.NoAutoRecover
+		lockCtx := ctx
+		if mergeOperation != "" {
+			lockCtx = storage.WriterContext(ctx, mergeOperation, autoRecover)
+		}
+		lock, err := sb.storage.LockWriter(lockCtx)
 		if err != nil {
 			if _, s3 := storage.Claims(sb.storage); s3 && autoRecover && errors.Is(err, storage.ErrWriterBusy) {
-				return nil, fmt.Errorf("%w. Run recover --release-lock CLAIM only after confirming the writer has stopped", err)
+				return nil, fmt.Errorf("%w. Inspect with recover --list-locks. Run recover --release-lock CLAIM only after confirming the writer has stopped", err)
 			}
 			return nil, err
 		}
 		tx.lock = lock
+		for _, token := range lock.Reclaimed {
+			sb.options.Progress.Emit(progress.Event{Operation: "index", Phase: "reclaimed", Path: token})
+		}
 		err = checkPending(sb.storage)
 		if autoRecover && errors.Is(err, ErrRecovery) {
 			err = sb.recoverBeforeMerge(lock)
@@ -347,7 +355,10 @@ func (tx *transaction) commit() error {
 			tx.uncertain = true
 			return errors.Join(fmt.Errorf("cannot confirm index publication; staged data preserved: %w", err), readErr)
 		case current.id == previous.id:
-			return fmt.Errorf("publishing superblock: %w", err)
+			if previous.id == "" {
+				return fmt.Errorf("publishing superblock failed (no index created): %w", err)
+			}
+			return fmt.Errorf("publishing superblock failed (previous index still active): %w", err)
 		}
 		// The exact bytes were accepted despite the failed acknowledgement.
 	}
@@ -420,7 +431,7 @@ func (tx *transaction) finish(result error) error {
 			}
 		}
 		if err == nil {
-			err = deleteWithProgress(ctx, b, tx.plan.Created, nil, "")
+			err = deleteJournalObjects(ctx, b, tx.plan.Created, nil, "")
 		}
 		if err == nil {
 			err = tx.clearJournal(b)

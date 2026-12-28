@@ -24,8 +24,8 @@ func init() {
 }
 
 func addAutoRecoverFlags(cmd *cobra.Command) {
-	cmd.Flags().Bool("auto-recover", true, "Recover a pending destination journal before merging (skipped during --dry-run, never releases S3 claims)")
-	cmd.Flags().BoolVar(&options.NoAutoRecover, "no-auto-recover", false, "Stop if the destination has an unfinished transaction")
+	cmd.Flags().Bool("auto-recover", true, "Recover verified stale local S3 claims and pending destination journals before merging (skipped during --dry-run)")
+	cmd.Flags().BoolVar(&options.NoAutoRecover, "no-auto-recover", false, "Leave writer claims and pending journals for manual recovery")
 	cmd.MarkFlagsMutuallyExclusive("auto-recover", "no-auto-recover")
 }
 
@@ -96,11 +96,12 @@ var mergeCmd = &cobra.Command{
 			}
 			totalChanges += c
 			totalErrors += e
+			if errors.Is(err, fs.ErrCommit) {
+				fmt.Fprintf(cmd.OutOrStdout(), "Merge failed for %s after processing %d changes with %d file errors\n", arg, c, e)
+				return fmt.Errorf("%w: %w", errSaveFailed, err)
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Result for %s: %d changes, %d errors\n", arg, c, e)
 			if err != nil {
-				if errors.Is(err, fs.ErrCommit) {
-					return fmt.Errorf("%w: %w", errSaveFailed, err)
-				}
 				if totalChanges > 0 {
 					return fmt.Errorf("%w: %w", errPartial, err)
 				}

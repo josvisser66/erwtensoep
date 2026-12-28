@@ -151,7 +151,7 @@ func applyConfig(cmd *cobra.Command) (repositoryAliases, error) {
 	}
 
 	// Both repositories share one unlock, even with separate buckets.
-	key := &configKey{prompt: configPasswordPrompt(cmd)}
+	key := &configKey{password: configPassword(cmd)}
 	section := cfg.sections()[commandKey(cmd)]
 	// Validate the settings used by this invocation. Unrelated credentials
 	// and aliases stay lazy, including credentials in another command.

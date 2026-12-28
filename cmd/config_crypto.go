@@ -32,8 +32,30 @@ const (
 
 type passwordPrompt func(label string) ([]byte, error)
 
-func configPasswordPrompt(cmd *cobra.Command) passwordPrompt {
-	return terminalPasswordPrompt(cmd, "configuration")
+const configPasswordEnv = "ERWTENSOEP_CONFIG_PASSWORD"
+
+// Resolve secrets only when a credential is needed. An explicit source
+// must succeed on its own, even when another source is available.
+func configPassword(cmd *cobra.Command) storage.Password {
+	if flag := cmd.Flag("config-password-file"); flag != nil && flag.Changed {
+		path := flag.Value.String()
+		return func(bool) ([]byte, error) {
+			if path == "" {
+				return nil, errors.New("--config-password-file requires a nonempty path")
+			}
+			return readPasswordFile(path, "configuration")
+		}
+	}
+	interactive := promptedPassword(terminalPasswordPrompt(cmd, "configuration"), "configuration", "Configuration")
+	return func(create bool) ([]byte, error) {
+		if value, ok := os.LookupEnv(configPasswordEnv); ok {
+			if value == "" {
+				return nil, errors.New(configPasswordEnv + " cannot be empty")
+			}
+			return []byte(value), nil
+		}
+		return interactive(create)
+	}
 }
 
 func terminalPasswordPrompt(cmd *cobra.Command, subject string) passwordPrompt {
@@ -79,11 +101,11 @@ func terminalPasswordPrompt(cmd *cobra.Command, subject string) passwordPrompt {
 // A key belongs to one invocation. Only the derived cipher is cached, never
 // the password. The SDK may retrieve credentials from a separate goroutine.
 type configKey struct {
-	prompt passwordPrompt
-	once   sync.Once
-	salt   []byte
-	aead   cipher.AEAD
-	err    error
+	password storage.Password
+	once     sync.Once
+	salt     []byte
+	aead     cipher.AEAD
+	err      error
 }
 
 func (k *configKey) unlock(salt []byte, create bool) error {
@@ -101,25 +123,13 @@ func (k *configKey) unlock(salt []byte, create bool) error {
 }
 
 func (k *configKey) derive(create bool) error {
-	label := "Configuration password: "
-	if create {
-		label = "New configuration password: "
-	}
-	password, err := k.prompt(label)
+	password, err := k.password(create)
 	if err != nil {
 		return err
 	}
 	defer clear(password)
-	if create {
-		again, err := k.prompt("Confirm configuration password: ")
-		if err != nil {
-			return err
-		}
-		match := bytes.Equal(password, again)
-		clear(again)
-		if !match {
-			return errors.New("configuration passwords do not match")
-		}
+	if len(password) == 0 {
+		return errors.New("configuration password cannot be empty")
 	}
 	// RFC 9106 section 4, second recommended Argon2id profile.
 	key := argon2.IDKey(password, k.salt, 3, 64*1024, 4, 32)

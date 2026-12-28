@@ -247,6 +247,17 @@ func TestIntegrationS3Archive(t *testing.T) {
 	if err := os.Chtimes(notePath, info.ModTime(), info.ModTime().Add(2*time.Second)); err != nil {
 		t.Fatal(err)
 	}
+	// Processing files without errors does not imply successful publication.
+	const indexKey = "archives/work/superblock.json.gz"
+	previous := server.Snapshot()[indexKey]
+	server.Fail("CONDITIONAL", indexKey, "PreconditionFailed", 412)
+	failed := run(true, "", "merge", source)
+	reportedMergeLog(t, failed)
+	if !strings.Contains(failed, "Merge failed for") || !strings.Contains(failed, "previous index still active") ||
+		strings.Contains(failed, "Result for ") || !bytes.Equal(previous, server.Snapshot()[indexKey]) {
+		t.Fatalf("misreported failed index update: %s", failed)
+	}
+	server.Fail("CONDITIONAL", indexKey, "", 0)
 	run(false, "", "merge", "--dry-run=false", "--min-size=0", "--max-size=9223372036854775807", source)
 	if out := run(false, "2\n", "ls", "documents/notes.txt"); !strings.Contains(out, "(2 versions)") {
 		t.Fatalf("missing S3 version count: %s", out)

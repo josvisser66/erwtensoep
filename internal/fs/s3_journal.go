@@ -1,6 +1,7 @@
 package fs
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"josvisser.nl/erwtensoep/internal/progress"
 	"josvisser.nl/erwtensoep/internal/storage"
 )
 
@@ -129,19 +131,37 @@ func (p journal) clearBatches(b storage.Backend) error {
 	if err != nil {
 		return err
 	}
+	return deleteJournalObjects(context.Background(), b, keys, nil, "")
+}
+
+// Rollback and recovery can cover many thousands of staged objects. Use
+// the same bounded multi-delete as page cleanup, only after validation.
+// Any partial failure leaves the journal for an idempotent retry.
+func deleteJournalObjects(ctx context.Context, b storage.Backend, keys []string, events progress.Reporter, operation string) error {
 	deleter, bulk := storage.BatchDeletion(b)
-	for bulk && len(keys) > 1 {
-		n := min(1000, len(keys))
-		err := deleter.DeleteBatch(keys[:n])
+	if !bulk || len(keys) < 2 {
+		return deleteWithProgress(ctx, b, keys, events, operation)
+	}
+	for start := 0; start < len(keys); {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		end := min(start+1000, len(keys))
+		err := deleter.DeleteBatch(keys[start:end])
 		if errors.Is(err, errors.ErrUnsupported) {
-			break
+			return deleteWithProgress(ctx, b, keys[start:], func(e progress.Event) {
+				e.Count += int64(start)
+				e.Total = int64(len(keys))
+				events.Emit(e)
+			}, operation)
 		}
 		if err != nil {
 			return err
 		}
-		keys = keys[n:]
+		events.Emit(progress.Event{Operation: operation, Phase: "retire", Path: keys[end-1], Count: int64(end), Total: int64(len(keys))})
+		start = end
 	}
-	return deleteObjects(b, keys)
+	return nil
 }
 
 // A staged write owns its compressed buffer or a transfer operation. Only

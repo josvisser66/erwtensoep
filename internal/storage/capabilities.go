@@ -10,6 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 )
 
 // Transaction capabilities are forwarded without exposing the unencrypted
@@ -138,7 +139,10 @@ func (b *S3Backend) DeleteBatch(keys []string) error {
 	}
 	result, err := b.client.DeleteObjects(b.ctx, &s3.DeleteObjectsInput{Bucket: &b.bucket, Delete: &types.Delete{Objects: objects, Quiet: aws.Bool(true)}})
 	if err != nil {
-		if s3OperationUnavailable(err) {
+		// Older gateways may refuse the SDK's multi-delete checksum.
+		// They still support deleting the validated objects one at a time.
+		var api smithy.APIError
+		if s3OperationUnavailable(err) || (errors.As(err, &api) && api.ErrorCode() == "MissingContentMD5") {
 			return errors.ErrUnsupported
 		}
 		return err

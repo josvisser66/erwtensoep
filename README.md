@@ -267,11 +267,22 @@ references, without connecting to S3 or opening any repository.
 See [configuration inspection](docs/user-manual.md#config-command).
 
 To password-protect literal S3 access keys and secret keys in that file, run
-`erwtensoep config encrypt` in a terminal and enter the new password twice.
-The command leaves `$NAME` references and other settings readable. Erwtensoep
-prompts once when it first needs an encrypted key. If standard input is
-not a terminal, that operation fails. Local archives, other buckets that use
-only environment credentials, and configuration reports need no password.
+`erwtensoep config encrypt`. The command leaves `$NAME` references and
+other settings readable. For both encryption and unlocking,
+`--config-password-file FILE` takes precedence over `ERWTENSOEP_CONFIG_PASSWORD`.
+If neither is set, erwtensoep prompts in a terminal with input hidden.
+
+For unattended backups, keep the password file outside the backup source
+and restrict it to your account.
+
+```sh
+erwtensoep --config-password-file /secure/config.pass config encrypt
+erwtensoep --config-password-file /secure/config.pass -a @work merge "$HOME/backup-source"
+```
+
+The separate `--password-file` flag unlocks an encrypted repository.
+Local archives, buckets using only environment credentials, and configuration
+reports need no configuration password.
 See [encrypting credentials](docs/user-manual.md#config-encrypt).
 
 ## Repository locations
@@ -604,14 +615,20 @@ erwtensoep -a @work merge --no-auto-recover "$HOME/backup-source"
 ```
 
 To disable automatic recovery for every `merge`, set `"merge": {"auto-recover": false}`
-in `~/.erwtensoep.json`. Dry runs skip recovery. A failed recovery or
-an existing S3 writer claim stops the merge.
+in `~/.erwtensoep.json`. Dry runs skip recovery. A failed recovery stops
+the merge.
+
+On Linux and macOS, `recover` and automatic merge recovery can release
+a stale S3 claim from the same machine. The previous process must be
+gone, its heartbeat at least a minute old, and its local record must
+show no outstanding writes. Inspect claims without changing the archive
+with `erwtensoep -a @work recover --list-locks`. See
+[S3 writer claims](docs/user-manual.md#s3-writer-claims) for the checks
+and manual recovery steps.
 
 For a damaged index, `recover --list-indexes` lists available candidates.
 Read the [index recovery instructions](docs/user-manual.md#inspect-or-restore-an-index) before using
 `recover --restore-index`, which replaces the active index.
-If an S3 writer stopped without releasing its claim, see the
-[recovery instructions](docs/user-manual.md#recover) before releasing it.
 Use this version for all writers. Readers do not take locks, so keep the
 repository idle during comparisons, restores and consistency checks.
 

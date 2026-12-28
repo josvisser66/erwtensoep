@@ -371,7 +371,7 @@ func MergeRepositories(destination, source Options, copyBlocks bool, progress fu
 	}
 	var tx *transaction
 	if needsWriter {
-		tx, err = m.dst.startTransaction(destination.ctx(), !destination.NoAutoRecover)
+		tx, err = m.dst.startTransaction(destination.ctx(), "merge_repo")
 		if err != nil {
 			return report, err
 		}

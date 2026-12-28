@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -80,6 +82,19 @@ func ETag(r io.ReadCloser) string {
 	return ""
 }
 
+var quotedObjectTag = regexp.MustCompile(`^"[0-9a-fA-F]+(-[0-9]+)?"$`)
+
+// Hetzner's Ceph gateway returns quoted ETags on GET but compares
+// If-Match on PUT with the bare value. Preserve the exact tag and scope
+// this wire-format adjustment to that service. Never turn a tag into "*".
+func (b *S3Backend) putIfMatch(etag string) string {
+	endpoint, err := url.Parse(b.endpoint)
+	if err == nil && strings.HasSuffix(strings.ToLower(endpoint.Hostname()), ".your-objectstorage.com") && quotedObjectTag.MatchString(etag) {
+		return etag[1 : len(etag)-1]
+	}
+	return etag
+}
+
 // PublishIndex adds a provider-side precondition to the exclusive writer
 // protocol. Only an explicit "not implemented" permits a coordinated retry.
 // A rejected condition, authorization error or lost response never does.
@@ -92,14 +107,14 @@ func (b *S3Backend) PublishIndex(key string, data []byte, exists bool, etag stri
 	if !exists {
 		in.IfNoneMatch = aws.String("*")
 	} else if etag != "" {
-		in.IfMatch = &etag
+		in.IfMatch = aws.String(b.putIfMatch(etag))
 	}
 	_, err = b.client.PutObject(b.ctx, in)
 	var response *smithyhttp.ResponseError
 	if errors.As(err, &response) {
 		switch response.HTTPStatusCode() {
 		case http.StatusPreconditionFailed, http.StatusConflict:
-			return fmt.Errorf("repository index changed during publication: %w", err)
+			return fmt.Errorf("S3 rejected conditional update of %s: %w", key, err)
 		case http.StatusNotImplemented:
 			if in.IfNoneMatch != nil || in.IfMatch != nil {
 				return ErrConditionsUnsupported

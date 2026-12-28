@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"josvisser.nl/erwtensoep/internal/storage"
 )
 
 func newConfigEncryptCommand() *cobra.Command {
@@ -18,8 +20,9 @@ func newConfigEncryptCommand() *cobra.Command {
 		Short: "Password-protect literal S3 keys in ~/.erwtensoep.json",
 		Long: "Encrypt literal access-key and secret-key values in all buckets and command\n" +
 			"sections of ~/.erwtensoep.json. Leave $NAME references unchanged.\n" +
-			"Use a terminal to enter and confirm a new password. When adding keys to\n" +
-			"an encrypted file, enter its existing password. Keep the password safe.\n" +
+			"Use --config-password-file FILE or ERWTENSOEP_CONFIG_PASSWORD for unattended\n" +
+			"use. Otherwise enter the password in a terminal and confirm a new one.\n" +
+			"When adding keys to an encrypted file, supply its existing password.\n" +
 			"Only commands that use encrypted keys need to unlock them.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -27,7 +30,7 @@ func newConfigEncryptCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			count, err := encryptConfigFile(path, configPasswordPrompt(cmd))
+			count, err := encryptConfigFile(path, configPassword(cmd))
 			if err != nil {
 				return fmt.Errorf("encrypt ~/.erwtensoep.json: %w", err)
 			}
@@ -82,7 +85,7 @@ func secretPath(path []string) (credentialPath, string, error) {
 	return p, field, nil
 }
 
-func encryptConfig(data []byte, prompt passwordPrompt) ([]byte, int, error) {
+func encryptConfig(data []byte, password storage.Password) ([]byte, int, error) {
 	var plain, protected []configSecret
 	_, err := decodeConfigFields(data, func(path []string, value string, start, end int64) error {
 		p, field, err := secretPath(path)
@@ -108,7 +111,7 @@ func encryptConfig(data []byte, prompt passwordPrompt) ([]byte, int, error) {
 		return nil, 0, err
 	}
 
-	key := &configKey{prompt: prompt}
+	key := &configKey{password: password}
 	if len(protected) == 0 {
 		salt := make([]byte, saltSize)
 		if _, err := rand.Read(salt); err != nil {
@@ -142,7 +145,7 @@ func encryptConfig(data []byte, prompt passwordPrompt) ([]byte, int, error) {
 	return output.Bytes(), len(plain), nil
 }
 
-func encryptConfigFile(path string, prompt passwordPrompt) (int, error) {
+func encryptConfigFile(path string, password storage.Password) (int, error) {
 	// Preserve dotfile symlinks by replacing their target in its own directory.
 	path, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -160,7 +163,7 @@ func encryptConfigFile(path string, prompt passwordPrompt) (int, error) {
 		return 0, err
 	}
 	defer clear(data)
-	encrypted, count, err := encryptConfig(data, prompt)
+	encrypted, count, err := encryptConfig(data, password)
 	if err != nil || count == 0 {
 		return 0, err
 	}

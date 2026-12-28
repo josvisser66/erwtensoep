@@ -27,6 +27,61 @@ func s3Environment(t *testing.T) {
 	t.Setenv("AWS_DEFAULT_REGION", "")
 }
 
+func TestS3HetznerConditionalPut(t *testing.T) {
+	s3Environment(t)
+	const tag = "a5256832daa33ea70123456789abcdef"
+	const quoted = `"` + tag + `"`
+	// Model Ceph returning a quoted ETag but comparing PUT against the bare value.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case "GET":
+			w.Header().Set("ETag", quoted)
+			_, _ = io.WriteString(w, "previous index")
+		case "PUT":
+			if r.Header.Get("If-Match") == "" {
+				t.Error("unconditional replacement")
+			}
+			if r.Header.Get("If-Match") != tag {
+				w.WriteHeader(http.StatusPreconditionFailed)
+			}
+		}
+	}))
+	defer server.Close()
+	b, err := NewS3Backend("s3://bucket/test", server.URL, "region")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The actual SDK client continues to use the local server.
+	b.endpoint = "https://nbg1.your-objectstorage.com"
+	const index = "superblock.json.gz"
+	r, err := b.GetBlob(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	etag := ETag(r)
+	r.Close()
+	if etag != quoted {
+		t.Fatalf("changed GET tag %q", etag)
+	}
+	if err := b.PublishIndex(index, []byte("new index"), true, etag); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PublishIndex(index, []byte("stale update"), true, `"deadbeef"`); err == nil || !strings.Contains(err.Error(), "412") {
+		t.Fatalf("stale ETag accepted: %v", err)
+	}
+	for input, want := range map[string]string{tag: tag, `"abc123-2"`: "abc123-2", `"*"`: `"*"`, `W/"902"`: `W/"902"`} {
+		if got := b.putIfMatch(input); got != want {
+			t.Errorf("If-Match %q: got %q, want %q", input, got, want)
+		}
+	}
+	for _, endpoint := range []string{"https://s3.amazonaws.com", "https://nbg1.your-objectstorage.com.example.org"} {
+		b.endpoint = endpoint
+		if got := b.putIfMatch(quoted); got != quoted {
+			t.Errorf("changed ETag for %s: %q", endpoint, got)
+		}
+	}
+}
+
 func TestS3ArchiveValidation(t *testing.T) {
 	for _, location := range []string{"bucket/prefix", "s3://", "s3:bucket/key", "s3://user:secret@bucket/prefix", "s3://bucket:443/prefix", "s3://bucket/a?x=1", "s3://bucket/a#frag", "s3://bucket/a/../b", "s3://bucket/..", "s3://bucket/a//b", "s3://bucket//", "s3://bucket/%00", "s3://bucket/a%5Cb"} {
 		if _, _, err := ParseS3Archive(location); err == nil {

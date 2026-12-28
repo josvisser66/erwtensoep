@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"josvisser.nl/erwtensoep/internal/progress"
+	"josvisser.nl/erwtensoep/internal/storage"
 )
 
 var progressMode string
@@ -29,7 +30,7 @@ func prepareOperation(cmd *cobra.Command) error {
 	if quiet && cmd.Flags().Changed("progress") {
 		return fmt.Errorf("choose either --quiet or --progress")
 	}
-	options.Context = cmd.Context()
+	options.Context = storage.WriterContext(cmd.Context(), cmd.Name(), false)
 	switch progressMode {
 	case "auto", "quiet", "json":
 	default:
@@ -108,6 +109,8 @@ func (p *terminalProgress) show(e progress.Event) {
 		fmt.Fprintln(out, "Creating new super block in", e.Path)
 	case "auto_recover":
 		fmt.Fprintln(diag, "Recovering an interrupted transaction before merging...")
+	case "reclaimed":
+		fmt.Fprintf(diag, "Released stale local S3 writer claim %s\n", e.Path)
 	case "recovered":
 		fmt.Fprintf(diag, "Recovery complete. Objects processed: %d\n", e.Count)
 	case "rebuild_time":

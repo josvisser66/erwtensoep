@@ -51,7 +51,7 @@ erwtensoep/
 | --- | --- |
 | [`cmd/main.go`](../cmd/main.go), [`config.go`](../cmd/config.go), [`flags.go`](../cmd/flags.go) | Root Cobra command, home configuration, shared options, backend selection, exit status. |
 | [`cmd/config_command.go`](../cmd/config_command.go), [`config_validate.go`](../cmd/config_validate.go) | Effective configuration, strict validation and credential redaction. |
-| [`cmd/config_encrypt.go`](../cmd/config_encrypt.go), [`config_crypto.go`](../cmd/config_crypto.go) | In-place configuration encryption, terminal password entry and deferred credential decryption. |
+| [`cmd/config_encrypt.go`](../cmd/config_encrypt.go), [`config_crypto.go`](../cmd/config_crypto.go) | In-place configuration encryption, password selection and deferred credential decryption. |
 | `cmd/merge.go`, `list.go`, `remove.go`, `restore.go`, `verify.go`, `rebuild.go`, `stats.go`, `fsck.go` | Top-level command arguments, output, and confirmation behavior. |
 | [`cmd/cli.go`](../cmd/cli.go), [`cli_fs.go`](../cmd/cli_fs.go) | Shell loop, tokenizer/globbing, on-demand directory listings, archive path resolution. |
 | `cmd/cli_commands.go`, `cli_versions.go`, `cli_display.go`, `cli_rm.go`, `version_selection.go`, `remove_versions.go` | Navigation/listing/usage, saved-version tables, streaming display/pager, and shared single/multiple version-selection prompts. |
@@ -672,8 +672,14 @@ select independent credentials without modifying the process environment.
 For encrypted pairs, `applyConfig` installs an `S3Credentials.Load` callback
 before merging the settings. Only the provider selected for a signed request
 calls it. A shared `sync.Once` derives the cipher once per invocation, even
-for concurrent clients. Password entry uses `term.ReadPassword` on standard
-input and fails before reading if the input is not a terminal.
+for concurrent clients. Both this callback and `config encrypt` use
+`configPassword`. An explicit `--config-password-file` wins over
+`ERWTENSOEP_CONFIG_PASSWORD`. The shared password file reader bounds input
+to 64 KiB and strips one trailing line ending. Environment values are used
+verbatim. A selected source must provide a nonempty password. With neither
+source specified, `term.ReadPassword` requires a terminal and new passwords
+require confirmation. The configuration and repository passwords are
+selected independently. Neither source is part of the JSON configuration.
 The options exclude credentials from JSON serialization, and the archive
 index contains no credential settings. Environment changes require a new
 client. Signing-region precedence is
@@ -794,10 +800,9 @@ lock. A preview can simulate changes without acquiring a lock or writing data.
 
 Each S3 writer creates a random claim below `.erwtensoep-writers/` and
 requires a strongly consistent prefix listing showing only its own claim.
-Contenders may both back off. Each removes only its own claim. A writer
-checks its claim again before publication and cleanup. There is no timeout
-that could evict a slow writer. After verifying the owner has stopped,
-`recover --release-lock CLAIM` can remove that exact claim.
+Contenders may both back off. Each normally removes its own claim. A writer
+checks its claim again before publication and cleanup. Only recovery can
+reclaim a [verified stale local claim](#same-machine-s3-recovery).
 
 1. Acquire the writer lock, resolve or reject pending recovery and compare the SHA-256
    digest of the stored index with the bytes originally opened. A missing
@@ -810,7 +815,10 @@ that could evict a slow writer. After verifying the owner has stopped,
    aborts publication. Record the intended index digest and the sets of new
    and retired objects before publishing a change that needs cleanup.
 4. Replace the index atomically. S3 uses `If-None-Match: *` for creation and
-   `If-Match` with the original GET's ETag for replacement. If a provider
+   `If-Match` with the original GET's ETag for replacement. For Hetzner
+   (`*.your-objectstorage.com`), conditional PUTs send hexadecimal ETags
+   without the surrounding quotes expected on GET. This also applies to
+   heartbeat updates. Other endpoints retain the original value. If a provider
    lacks ETags or explicitly rejects conditional writes as unimplemented,
    the claim and another index comparison guard the write. A failed
    precondition never triggers an unconditional retry.
@@ -835,9 +843,46 @@ the lock and stored index before deletion. It keeps that lock through
 staging and publication. A failed replay stops the merge before staging.
 An import with no missing versions checks for a destination journal
 before acquiring a lock and rechecks under the lock if one was found.
-Recovery never applies to the source or to a dry run. An existing S3 claim
-still requires explicit release by an operator who has verified the
-writer stopped.
+Recovery never applies to the source or to a dry run.
+
+### Same-machine S3 recovery
+
+[`writer.go`](../internal/storage/writer.go) publishes a versioned JSON
+claim containing the random ID, host, PID, process start, operation, creation
+time and heartbeat. Machine and boot IDs are hashed with the claim ID.
+These fields remain visible outside repository encryption. Token-only
+claims from older versions remain valid for explicit release. A heartbeat
+goroutine attempts a conditional PUT every 30 seconds, using the claim's
+ETag. It stops before normal release. Missing ETags or unsupported
+preconditions leave the timestamp unchanged. There is no unconditional
+heartbeat fallback.
+
+[`writer_local.go`](../internal/storage/writer_local.go) takes a nonblocking
+exclusive `flock` on a directory under `os.UserCacheDir()/erwtensoep/writers/`
+scoped to the endpoint, bucket and prefix. A per-claim file binds the
+immutable owner fields to this host. Before sending the first overlapping
+mutating HTTP request, the shared S3 client writes and syncs a pending
+marker. It clears the marker after the last confirmed response. This covers
+retries, concurrent uploads, copies, index publication and cleanup. Losing
+an acknowledgement or stopping during a mutation leaves evidence that a
+request could still take effect. Missing or uncertain evidence prevents
+automatic release.
+
+Only `recover` and merges with automatic recovery enabled can take over
+an abandoned claim. [`writer_claim.go`](../internal/storage/writer_claim.go)
+requires the local lock, matching machine and receipt, a heartbeat at least
+60 seconds old, and evidence of a reboot, process exit or PID reuse.
+Linux checks the boot ID and process start ticks in `/proc`. macOS checks
+the boot session and process start time via `sysctl`. The claimant re-reads
+each stale claim before removing it and requires a fresh listing showing
+exclusive ownership before accessing the journal. A second host cannot
+take over solely on the basis of elapsed time. Successful takeovers emit
+a `reclaimed` progress event for each released claim ID.
+
+`recover --list-locks` lists just the writer prefix and reads claim objects
+without taking a writer lock or opening the index. For manual recovery,
+`recover --release-lock CLAIM` still accepts an exact ID, including an
+older claim. It refuses an active local writer.
 
 ### S3 transaction batches
 
@@ -865,6 +910,13 @@ and snapshots. Missing or corrupt pages stop recovery. Recorded keys may
 include uploads that never started. Deleting an absent key is harmless.
 The prepared header contains the complete `created` and `retire` lists,
 so recovery after preparation needs no page reads.
+
+Rollback and recovery use `DeleteObjects` for up to 1,000 validated keys
+per request. A per-key error, even in a successful HTTP response, stops
+cleanup and leaves the journal available for retry. If multi-delete is
+unavailable, cleanup falls back to individual deletes. The one-minute
+rollback deadline is independent of the original operation. Explicit
+recovery can continue beyond that deadline.
 
 After a staging rollback, recovery sets `batches.cleaning` before deleting
 recorded pages. A retry can then finish cleanup even if some pages are gone.
@@ -1591,7 +1643,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | --- | --- |
 | `internal/fs/snapshot_test.go`, `cmd/phase_eight_test.go` | Snapshot retention, interrupted publication, lost manifests, encrypted migration and transfers, tamper detection, read-only tar restore, local and mock S3 recovery. |
 | `cmd/config_command_test.go` | Strict validation, effective defaults and overrides, alias resolution, credential redaction on both output streams and offline inspection. |
-| `cmd/config_encrypt_test.go` | Credential encryption and tamper detection, safe file replacement, noninteractive failures and one unlock across two S3 buckets. |
+| `cmd/config_encrypt_test.go` | Credential encryption and tamper detection, safe file replacement, file and environment precedence, separate repository passwords, noninteractive failures and one unlock across two S3 buckets. |
 | `internal/storage/location_test.go`, `cmd/repository_url_test.go`, `cmd/repository_alias_test.go` | Named repositories, literal `@` paths, URL parsing, legacy path selection, configuration, read-only access, comparison operands and local merge exclusions. |
 | `internal/archiveformat/index_test.go`, `internal/fs/metadata_test.go`, `cmd/metadata_test.go` | Damaged indexes, unsupported versions, typed entry round trips, safe refusal, rebuild validation and recovery. |
 | `internal/fs/backup_test.go`, `restore_test.go`, `rebuild_test.go` | Versions, sharing, restoration patterns, independent index reconstruction. |
@@ -1607,6 +1659,7 @@ go test ./internal/storage ./internal/fs ./cmd -run S3
 | `internal/fs/stats_test.go`, `cmd/stats_test.go` | Sharing calculations, paginated S3 sizes and request counts, compression expansion, report formatting. |
 | `internal/fs/workers_test.go`, `cmd/workers_test.go` | Bounded parallelism, deduplication, progress order, rollback, cancellation, worker settings. |
 | `internal/storage/transfer_test.go` | S3 copy fallback after temporary failures, permission denial and unsupported operations. |
+| `internal/storage/writer_test.go`, `internal/fs/transaction_test.go`, `cmd/recover_test.go` | S3 writer process exit, PID reuse, reboot, heartbeat conditions, outstanding requests, competing claims, read-only lock listings and legacy release. |
 | `internal/fs/fsck_test.go`, `cmd/fsck_test.go` | Corruption cascades, orphan recovery, stale plans, index discrepancies, I/O failures, confirmation, progress totals/percentages, clean rechecks. |
 | `internal/storage/*_test.go` | Backend contracts, fan-out layout, size fallback, pruning, no-follow inventory. |
 | `internal/storage/s3_test.go`, `internal/fs/s3_test.go`, `cmd/s3_test.go` | Endpoint/region/credential configuration, signed HTTP requests, pagination, prefix isolation, errors, full S3 command flow, corruption repair, orphan recovery. |

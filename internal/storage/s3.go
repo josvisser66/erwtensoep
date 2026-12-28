@@ -27,6 +27,7 @@ type S3Backend struct {
 	ctx           context.Context
 	transactionID string
 	client        *s3.Client
+	http          *writerHTTP
 	endpoint      string // Server-side copies require the same S3 service.
 	bucket        string
 	prefix        string // Empty at bucket root, otherwise ends in exactly one slash.
@@ -214,6 +215,9 @@ func newS3Backend(location string, options S3Options) (*S3Backend, error) {
 		provider = func(context.Context) (aws.Credentials, error) { return creds, nil }
 	}
 	endpoint = strings.TrimSuffix(endpoint, "/")
+	transport := &writerHTTP{Client: &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse // Require the configured provider endpoint.
+	}}}
 	client := s3.New(s3.Options{
 		Region: region, BaseEndpoint: aws.String(endpoint), UsePathStyle: true,
 		Credentials: aws.NewCredentialsCache(provider),
@@ -222,14 +226,12 @@ func newS3Backend(location string, options S3Options) (*S3Backend, error) {
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
 		RetryMaxAttempts:           3,
-		HTTPClient: &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse // Require the configured provider endpoint.
-		}},
+		HTTPClient:                 transport,
 	})
 	if prefix != "" {
 		prefix += "/"
 	}
-	return &S3Backend{ctx: context.Background(), client: client, endpoint: endpoint, bucket: bucket, prefix: prefix}, nil
+	return &S3Backend{ctx: context.Background(), client: client, http: transport, endpoint: endpoint, bucket: bucket, prefix: prefix}, nil
 }
 
 func (b *S3Backend) objectKey(key string) (string, error) {

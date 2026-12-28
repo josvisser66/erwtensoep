@@ -16,15 +16,15 @@ import (
 	"josvisser.nl/erwtensoep/internal/testutil/s3test"
 )
 
-func testPasswords(values ...string) passwordPrompt {
-	return func(string) ([]byte, error) {
+func testPasswords(values ...string) storage.Password {
+	return promptedPassword(func(string) ([]byte, error) {
 		if len(values) == 0 {
 			return nil, errors.New("unexpected password prompt")
 		}
 		password := values[0]
 		values = values[1:]
 		return []byte(password), nil
-	}
+	}, "configuration", "Configuration")
 }
 
 func TestEncryptConfigRoundTrip(t *testing.T) {
@@ -59,7 +59,7 @@ func TestEncryptConfigRoundTrip(t *testing.T) {
 	if one.AccessKey == two.AccessKey {
 		t.Fatal("equal plaintexts produced identical ciphertext")
 	}
-	key := &configKey{prompt: testPasswords(password)}
+	key := &configKey{password: testPasswords(password)}
 	aad := credentialPath{"", "s3-buckets", "one"}.associatedData("access-key")
 	if _, err := key.open(two.AccessKey, aad); err == nil {
 		t.Fatal("accepted a key moved between buckets")
@@ -122,7 +122,7 @@ func TestConfigEncryptFile(t *testing.T) {
 	if _, err := encryptConfigFile(path, testPasswords("first", "second")); err == nil || read() != plain {
 		t.Fatal("mismatched passwords changed the file")
 	}
-	if _, err := encryptConfigFile(path, func(string) ([]byte, error) {
+	if _, err := encryptConfigFile(path, func(bool) ([]byte, error) {
 		write("{}")
 		return []byte("test"), nil
 	}); err == nil || read() != "{}" {
@@ -159,6 +159,108 @@ func TestConfigEncryptFile(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
 		t.Fatal("temporary file or backup left behind")
+	}
+}
+
+func TestConfigPasswordSources(t *testing.T) {
+	t.Parallel()
+	bin, home, src := repositoryTestBinary(t), t.TempDir(), t.TempDir()
+	server := s3test.NewForBucket(t, "backups", "private-id")
+	const pass, wrong = "  private-config password  ", "private-wrong"
+	configPath := filepath.Join(home, ".erwtensoep.json")
+	plain := fmt.Sprintf(`{"archive-dir":"s3://backups/home","s3-buckets":{"backups":{
+		"server":%q,"credentials":{"access-key":"private-id","secret-key":"private-secret"}}}}`, server.URL)
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readConfig := func() string {
+		t.Helper()
+		data, err := os.ReadFile(configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	run := func(env, problem string, args ...string) string {
+		t.Helper()
+		c := exec.Command(bin, args...)
+		c.Dir = home
+		c.Env = []string{"HOME=" + home, "XDG_CACHE_HOME=" + home, "ERWTENSOEP_CONFIG_PASSWORD=" + env}
+		out, err := c.CombinedOutput()
+		for _, secret := range []string{"private-", encryptedPrefix, "Configuration password: "} {
+			if bytes.Contains(out, []byte(secret)) {
+				t.Fatal("credential, password or interactive prompt in output")
+			}
+		}
+		if (err != nil) != (problem != "") || !strings.Contains(string(out), problem) {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+
+	write(configPath, plain)
+	run("", "ERWTENSOEP_CONFIG_PASSWORD cannot be empty", "config", "encrypt")
+	run(pass, "nonempty path", "--config-password-file=", "config", "encrypt")
+	run(pass, "configuration password file", "config", "encrypt", "--config-password-file", "missing")
+	if readConfig() != plain {
+		t.Fatal("failed password selection modified configuration")
+	}
+	run(pass, "", "config", "encrypt")
+	encrypted := readConfig()
+	if strings.Count(encrypted, encryptedPrefix) != 2 || strings.Contains(encrypted, "private-") {
+		t.Fatal("environment-based encryption left plaintext in the configuration")
+	}
+
+	// Unused credentials and inspection must not touch either source.
+	run("", "", "config", "encrypt", "--config-password-file", "missing")
+	run("", "", "config", "--check", "--config-password-file", "missing")
+	run("", "", "-a", "memory://", "--config-password-file", "missing", "ls")
+	run(wrong, "incorrect configuration password", "ls")
+	write(filepath.Join(home, "config.pass"), wrong+"\n")
+	run(pass, "incorrect configuration password", "--config-password-file", "config.pass", "ls")
+	run(pass, "configuration password file", "--config-password-file", "missing", "ls")
+	if len(server.Requests()) != 0 {
+		t.Fatal("contacted S3 before successful unlock")
+	}
+
+	// The file wins even with a conflicting environment variable. Preserve
+	// spaces around the password, removing only the line ending.
+	write(filepath.Join(home, "config.pass"), pass+"\r\n")
+	write(filepath.Join(home, "repo.pass"), "private-repository\n")
+	write(filepath.Join(src, "saved"), "some data")
+	run(wrong, "", "--config-password-file", "config.pass", "--password-file", "repo.pass", "merge", "--encrypt", src)
+	if out := run(pass, "", "ls", "--password-file", "repo.pass"); !strings.Contains(out, "saved") {
+		t.Fatalf("failed to read encrypted S3 archive: %s", out)
+	}
+	run(pass, "repository password required", "ls")
+
+	// A fresh file encrypted with the file flag also unlocks via the environment.
+	write(configPath, plain)
+	run(wrong, "", "config", "encrypt", "--config-password-file", "config.pass")
+	if strings.Count(readConfig(), encryptedPrefix) != 2 {
+		t.Fatal("file-based encryption did not protect both keys")
+	}
+	run(pass, "", "recover", "--list-locks")
+}
+
+func TestPasswordFileContents(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.pass")
+	full := strings.Repeat("a", 64<<10)
+	for _, tc := range []struct{ data, want, problem string }{
+		{"", "", "empty"}, {"\r\n", "", "empty"}, {" secret \n", " secret ", ""},
+		{"secret\r\n", "secret", ""}, {"secret\n\n", "secret\n", ""},
+		{full, full, ""}, {full + "x", "", "64 KiB"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readPasswordFile(path, "configuration")
+		if string(got) != tc.want || (err != nil) != (tc.problem != "") || err != nil && !strings.Contains(err.Error(), tc.problem) {
+			t.Fatalf("password file of length %d returned %d bytes, error %v", len(tc.data), len(got), err)
+		}
 	}
 }
 
@@ -264,7 +366,7 @@ func TestConfigEncryptedCredentialsOnDemand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := &configKey{prompt: testPasswords("test password")}
+	key := &configKey{password: testPasswords("test password")}
 	cfg.deferEncryptedCredentials("", key)
 	cfg.Compare.deferEncryptedCredentials("compare", key)
 	var walk storage.ArchiveWalkOptions

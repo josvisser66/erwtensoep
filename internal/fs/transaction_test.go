@@ -239,6 +239,8 @@ func TestTransactionRecoveryRejectsUnsafeJournal(t *testing.T) {
 
 func transactionS3(t *testing.T) (*s3test.Server, *storage.S3Backend) {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("AWS_ACCESS_KEY_ID", s3test.AccessKey)
 	t.Setenv("AWS_SECRET_ACCESS_KEY", s3test.SecretKey)
 	t.Setenv("AWS_SESSION_TOKEN", "")
@@ -248,6 +250,21 @@ func transactionS3(t *testing.T) (*s3test.Server, *storage.S3Backend) {
 		t.Fatal(err)
 	}
 	return server, b
+}
+
+func TestS3WriterReceiptExcludedFromMerge(t *testing.T) {
+	_, b := transactionS3(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	if err := os.WriteFile(filepath.Join(home, "backup"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{ArchiveDir: t.TempDir(), Storage: b, MaxSize: math.MaxInt64, SuperblockWriteThreshold: math.MaxInt64}
+	sb := openTransactionTest(t, &opts)
+	if n, failed, err := sb.Merge(home); err != nil || n != 1 || failed != 0 || len(sb.Entries) != 1 || sb.Entries["backup"] == nil {
+		t.Fatalf("merge of home included temporary writer state: %d %d %v %+v", n, failed, err, sb.Entries)
+	}
 }
 
 func TestTransactionS3ClaimRecovery(t *testing.T) {
@@ -284,6 +301,20 @@ func TestTransactionS3ClaimRecovery(t *testing.T) {
 	}
 	if _, err := Recover(&opts, strings.Repeat("0", 32)); err == nil {
 		t.Fatal("released different claim")
+	}
+	if _, err := Recover(&opts, token); !errors.Is(err, storage.ErrWriterBusy) {
+		t.Fatalf("manual release bypassed a live local writer: %v", err)
+	}
+	// Leave the journal behind and simulate a stopped legacy writer. Its
+	// token-only claim must still require and accept the exact release ID.
+	if err := tx.lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PutBlob(".erwtensoep-writers/"+token, []byte(token)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Recover(&opts, ""); !errors.Is(err, storage.ErrWriterBusy) {
+		t.Fatalf("released legacy claim automatically: %v", err)
 	}
 	if n, err := Recover(&opts, token); err != nil || n != 1 {
 		t.Fatalf("recover interrupted S3 staging: %d %v", n, err)
